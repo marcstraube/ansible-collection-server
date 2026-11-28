@@ -151,13 +151,9 @@
     - nginx
     - nginx:configure
 
-- name: Main | Import sites tasks
-  ansible.builtin.import_tasks: sites.yml
-  when: nginx_enabled | bool
-  tags:
-    - nginx
-    - nginx:configure
-
+# Before the sites: sites.yml ends with the test of the complete
+# configuration, and nginx -t fails on a log or other path a site names when
+# its directory does not exist yet.
 - name: Main | Import writable paths tasks
   ansible.builtin.import_tasks: writable_paths.yml
   when: nginx_enabled | bool
@@ -165,6 +161,13 @@
     - nginx
     - nginx:configure
     - nginx:writable-paths
+
+- name: Main | Import sites tasks
+  ansible.builtin.import_tasks: sites.yml
+  when: nginx_enabled | bool
+  tags:
+    - nginx
+    - nginx:configure
 
 - name: Main | Import service tasks
   ansible.builtin.import_tasks: service.yml
