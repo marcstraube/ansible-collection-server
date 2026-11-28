@@ -866,6 +866,123 @@
           {{ __side_effect_validate_copies.files | map(attribute='path') | join(', ') }}
         success_msg: 'The configuration check removed its copies'
 
+# A site file is written without a check of its own. With nginx.conf
+# unchanged, a broken site must fail the run at the configuration test, and
+# nginx keeps serving the previous configuration.
+- name: Side Effect | Site configuration test
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __side_effect_check_site:
+      name: 'test-config-check'
+      server_names:
+        - 'config-check.example.com'
+      root: '/var/www/html'
+      locations:
+        - path: '= /config-check'
+          config: 'return 200 "previous";'
+
+  tasks:
+    - name: Side Effect | Include nginx role with a valid site  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        nginx_enabled: true
+        nginx_sites:
+          - '{{ __side_effect_check_site }}'
+
+    - name: Side Effect | Reload nginx with the valid site
+      ansible.builtin.meta: flush_handlers
+
+    - name: Side Effect | Read nginx.conf before the broken site
+      ansible.builtin.stat:
+        path: /etc/nginx/nginx.conf
+        checksum_algorithm: sha256
+      register: __side_effect_check_conf_before
+
+    - name: Side Effect | Run with a site nginx rejects
+      block:
+        - name: Side Effect | Include nginx role with an invalid directive in a site  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_sites:
+              - >-
+                {{ __side_effect_check_site
+                   | combine({'locations': [{'path': '= /config-check', 'config': 'return 200 "next";'}],
+                              'extra_config': 'not_a_directive on;'}) }}
+      rescue:
+        - name: Side Effect | Record the rejected site
+          ansible.builtin.set_fact:
+            __side_effect_check_task: '{{ ansible_failed_task.name | default("") }}'
+            __side_effect_check_error: '{{ ansible_failed_result.msg | default("") }}'
+
+    - name: Side Effect | Read nginx.conf after the broken site
+      ansible.builtin.stat:
+        path: /etc/nginx/nginx.conf
+        checksum_algorithm: sha256
+      register: __side_effect_check_conf_after
+
+    - name: Side Effect | Read the broken site
+      ansible.builtin.slurp:
+        src: /etc/nginx/sites-available/test-config-check.conf
+      register: __side_effect_check_site_file
+
+    - name: Side Effect | Gather service facts after the broken site
+      ansible.builtin.service_facts:
+
+    - name: Side Effect | Request the site after the broken site
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1/config-check'
+        headers:
+          Host: 'config-check.example.com'
+        return_content: true
+        status_code:
+          - 200
+          - 404
+      register: __side_effect_check_response
+      until: __side_effect_check_response.content | default('') == 'previous'
+      retries: 5
+      delay: 1
+      # The assert below reports a wrong response with its own message
+      failed_when: false
+
+    - name: Side Effect | Assert the run failed at the configuration test
+      ansible.builtin.assert:
+        that:
+          - __side_effect_check_task | default('') == 'Validate | Assert nginx accepts the configuration'
+          - >-
+            __side_effect_check_error | default('')
+            is search('\[emerg\] unknown directive "not_a_directive" in '
+                      ~ '/etc/nginx/sites-enabled/test-config-check\.conf:[0-9]+')
+          - __side_effect_check_error | default('') is search('still serves the previous configuration')
+          - __side_effect_check_conf_after.stat.checksum == __side_effect_check_conf_before.stat.checksum
+          - __side_effect_check_site_file.content | b64decode is search('not_a_directive on;')
+          - ansible_facts['services']['nginx.service']['state'] == 'running'
+          - __side_effect_check_response.content == 'previous'
+        fail_msg: >-
+          The broken site did not fail the configuration test as expected
+          (failed task: {{ __side_effect_check_task | default('none') }},
+          error: {{ __side_effect_check_error | default('none') }},
+          nginx: {{ ansible_facts['services']['nginx.service']['state'] | default('unknown') }},
+          response: {{ __side_effect_check_response.content | default('') }})
+        success_msg: 'The run fails at the configuration test and nginx keeps serving the previous configuration'
+
+    - name: Side Effect | Remove the broken site
+      ansible.builtin.file:
+        path: '/etc/nginx/{{ item }}/test-config-check.conf'
+        state: absent
+      loop:
+        - 'sites-enabled'
+        - 'sites-available'
+
+    # The rescued run left its reload notified; flushing it now loads the
+    # configuration without the site.
+    - name: Side Effect | Reload nginx without the broken site
+      ansible.builtin.meta: flush_handlers
+
 # On Debian the packages are already updated; the role restarts the master
 # that still runs the replaced binary.
 - name: Side Effect | Update

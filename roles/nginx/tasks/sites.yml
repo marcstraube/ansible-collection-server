@@ -223,3 +223,9 @@
   loop_control:
     label: '{{ item.name }}'
   notify: Reload Nginx
+
+# Last task of the configuration: main.yml imports the sites after the other
+# configuration files, and the second pass with tasks_from: sites.yml tests
+# its HTTPS servers as well.
+- name: Sites | Import validate tasks
+  ansible.builtin.import_tasks: validate.yml

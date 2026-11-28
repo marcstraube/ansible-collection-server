@@ -689,6 +689,26 @@ firewalld_zone_ports:
       - '3306/tcp'
 ```
 
+### Configuration Test
+
+`nginx.conf` is checked before it replaces the old file. Sites, upstreams and
+the stream configuration are only valid together with the rest of the
+configuration, so every run tests the complete configuration on disk with
+`nginx -t` once all files are written and the writable paths the role creates
+(entries with `owner`, `group` or `mode`) exist, before nginx is reloaded.
+The test also runs in the second pass of the site tasks
+(`tasks_from: sites.yml`) and catches files changed outside the role.
+
+When the test fails, the run fails without a reload and shows the `[emerg]`
+lines of `nginx -t`, usually with file and line. nginx keeps serving the
+configuration it loaded last, but the broken file stays on disk and nginx
+would not start again after a restart or reboot. Correct the variable that
+renders the file, or the file if it was changed outside the role, and run
+the role again. After a fix outside the role the rerun changes no file of
+the role and the reload notifications of the failed run are lost, so reload
+nginx by hand (`systemctl reload nginx`). Check mode writes no files and
+skips the test.
+
 ## References
 
 Related roles:
