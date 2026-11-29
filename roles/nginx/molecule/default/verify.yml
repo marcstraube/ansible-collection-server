@@ -269,6 +269,15 @@
         fail_msg: 'nginx -t warns about redefined protocol options: {{ __nginx_test.stderr }}'
         success_msg: 'The default site and the sites on port 443 use the same listen options'
 
+    # The mime.types of Arch Linux needs a types hash larger than 2048;
+    # a too small one makes nginx warn and optimize the hash on every start
+    - name: Verify | Assert the types hash fits the mime.types of the platform
+      ansible.builtin.assert:
+        that:
+          - "'types_hash' not in __nginx_test.stderr"
+        fail_msg: 'nginx -t warns about the types hash: {{ __nginx_test.stderr }}'
+        success_msg: 'The types hash fits the mime.types of the platform'
+
     #
     # HTTP/2 (default on, test-http2-off switches it off)
     #

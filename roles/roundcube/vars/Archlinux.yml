@@ -1,4 +1,7 @@
 ---
+# Default of roundcube_install_dir, below the web root of the platform
+__roundcube_default_install_dir: '/srv/http/roundcube'
+
 # Pool user of the php-fpm package
 __roundcube_default_fpm_user: 'http'
 __roundcube_default_fpm_group: 'http'

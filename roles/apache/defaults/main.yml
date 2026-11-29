@@ -356,8 +356,8 @@ apache_log_ignore_patterns: []
 # otherwise it stays off. Override explicitly to force either behaviour.
 apache_acme_challenge_enabled: '{{ certbot_enabled | default(false) | bool }}'
 
-# Shared webroot serving /.well-known/acme-challenge/ (match certbot_webroot_path)
-apache_acme_webroot: '/var/www/letsencrypt'
+# Webroot of the challenge, the one certbot writes to
+apache_acme_webroot: "{{ certbot_webroot_path | default('/var/www/letsencrypt') }}"
 
 #
 # Virtual Hosts

@@ -1,4 +1,7 @@
 ---
+# Default of postfixadmin_install_dir, below the web root of the platform
+__postfixadmin_default_install_dir: '/var/www/postfixadmin'
+
 # Pool user of the php-fpm package
 __postfixadmin_default_fpm_user: 'apache'
 __postfixadmin_default_fpm_group: 'apache'

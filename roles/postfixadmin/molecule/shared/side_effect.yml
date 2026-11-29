@@ -14,7 +14,12 @@
     - vars/accounts_changed.yml
 
   vars:
-    __side_effect_dir: '/var/www/postfixadmin'
+    # The role default per platform: below the web root of the platform
+    __side_effect_dirs:
+      Archlinux: '/srv/http/postfixadmin'
+      Debian: '/var/www/postfixadmin'
+      RedHat: '/var/www/postfixadmin'
+    __side_effect_dir: '{{ __side_effect_dirs[ansible_facts["os_family"]] }}'
     __side_effect_config: '/etc/postfixadmin/config.local.php'
     __side_effect_query: '/root/molecule-query.php'
     __side_effect_mariadb_sockets:

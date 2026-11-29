@@ -76,7 +76,7 @@ See [defaults/main.yml](defaults/main.yml) for all available variables.
 | -------------------------------- | ----------------------- | ------------------------------------------ |
 | `roundcube_enabled`              | `false`                 | Enable the roundcube role                  |
 | `roundcube_version`              | pinned release          | Release pinned in `defaults/main.yml`      |
-| `roundcube_install_dir`          | `'/var/www/roundcube'`  | Releases; web root `current/public_html`   |
+| `roundcube_install_dir`          | per platform            | Releases; web root `current/public_html`   |
 | `roundcube_db_type`              | `'postgresql'`          | `postgresql`, `mariadb` or `sqlite`        |
 | `roundcube_db_password`          | `''`                    | **REQUIRED** (not with SQLite)             |
 | `roundcube_des_key`              | `''`                    | **REQUIRED** — session key, 32+ characters |
@@ -86,6 +86,9 @@ See [defaults/main.yml](defaults/main.yml) for all available variables.
 | `roundcube_password_db_password` | `''`                    | **REQUIRED** with the password plugin      |
 | `roundcube_session_storage`      | `'db'`                  | `db` or `redis` (Valkey)                   |
 | `roundcube_apparmor_enabled`     | `true`                  | Rules for the php-fpm AppArmor profile     |
+
+`roundcube_install_dir` lies below the web root of the platform:
+`/srv/http/roundcube` on Arch Linux, `/var/www/roundcube` on Debian and EL.
 
 Set the mail hosts to the names in the certificates of Dovecot and
 Postfix: the role verifies certificate and host name, and a certificate of
@@ -131,7 +134,7 @@ proxy for the play with `environment` (`https_proxy`).
 | ------------------------- | ----------------------- | --------------------------------------------- |
 | `roundcube_version`       | pinned release          | Release, or `latest`                          |
 | `roundcube_checksum`      | checksum of the pin     | `sha256:<hash>` of the complete archive       |
-| `roundcube_install_dir`   | `'/var/www/roundcube'`  | `releases/<version>` and the `current` link   |
+| `roundcube_install_dir`   | per platform            | `releases/<version>` and the `current` link   |
 | `roundcube_php_cli`       | `'php'`                 | PHP binary for the schema and the maintenance |
 | `roundcube_php_fpm_user`  | `''` (platform default) | PHP-FPM pool user (`temp`, `logs`)            |
 | `roundcube_php_fpm_group` | `''` (platform default) | PHP-FPM pool group (`config.inc.php`)         |
@@ -139,7 +142,7 @@ proxy for the play with `environment` (`https_proxy`).
 ### Release Layout
 
 ```text
-/var/www/roundcube/
+/var/www/roundcube/     roundcube_install_dir (Arch Linux: /srv/http/roundcube)
 ├── current -> releases/1.7.6
 └── releases/
     ├── 1.7.5/          previous release, kept for a rollback
@@ -774,6 +777,8 @@ nginx_sites:
     server_names:
       - 'webmail.example.com'
     type: 'custom'
+    # roundcube_install_dir/current/public_html on Debian and EL; Arch
+    # Linux: /srv/http/roundcube/current/public_html
     root: '/var/www/roundcube/current/public_html'
     index: 'index.php'
     # roundcube_max_message_size plus the encoding overhead
@@ -819,6 +824,8 @@ apache_vhosts:
     redirect_to_https: true
 apache_vhosts_ssl:
   - server_name: 'webmail.example.com'
+    # roundcube_install_dir/current/public_html on Debian and EL; Arch
+    # Linux: /srv/http/roundcube/current/public_html
     document_root: '/var/www/roundcube/current/public_html'
     # The roundcube pool on EL; Debian 13 (PHP 8.4):
     # unix:/run/php/php8.4-fpm-roundcube.sock, Arch Linux:

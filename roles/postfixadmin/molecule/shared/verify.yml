@@ -8,7 +8,12 @@
   gather_facts: true
 
   vars:
-    __verify_dir: '/var/www/postfixadmin'
+    # The role default per platform: below the web root of the platform
+    __verify_dirs:
+      Archlinux: '/srv/http/postfixadmin'
+      Debian: '/var/www/postfixadmin'
+      RedHat: '/var/www/postfixadmin'
+    __verify_dir: '{{ __verify_dirs[ansible_facts["os_family"]] }}'
     __verify_config: '/etc/postfixadmin/config.local.php'
     __verify_query: '/root/molecule-query.php'
     __verify_fcgi: '/root/molecule-fcgi-request.py'
@@ -47,10 +52,10 @@
     __verify_apparmor_log: '/root/molecule-apparmor-parser.log'
     __verify_apparmor_reload: '-r /etc/apparmor.d/php-fpm'
     __verify_apparmor_expected:
-      - '"/var/www/postfixadmin/" r,'
-      - '"/var/www/postfixadmin/**" r,'
-      - '"/var/www/postfixadmin/templates_c/" rw,'
-      - '"/var/www/postfixadmin/templates_c/**" rwk,'
+      - '"{{ __verify_dir }}/" r,'
+      - '"{{ __verify_dir }}/**" r,'
+      - '"{{ __verify_dir }}/templates_c/" rw,'
+      - '"{{ __verify_dir }}/templates_c/**" rwk,'
       - '"/etc/postfixadmin/config.local.php" r,'
       - '"/run/mysqld/mysqld.sock" rw,'
 
@@ -134,8 +139,8 @@
       register: __verify_leftover
       failed_when: __verify_leftover.stat.exists
       loop:
-        - '/var/www/.postfixadmin.new'
-        - '/var/www/.postfixadmin.old'
+        - '{{ __verify_dir | dirname }}/.postfixadmin.new'
+        - '{{ __verify_dir | dirname }}/.postfixadmin.old'
 
     #
     # PHP-FPM: PostfixAdmin runs in its dedicated pool. The FastCGI client

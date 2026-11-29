@@ -28,8 +28,9 @@ roundcube_checksum: 'sha256:cc9358a27cda7b3e62c4b6758897bc0f132fe58420d02b2e842b
 
 # Directory of the releases and of the 'current' link. The role owns
 # releases/ and current; an update keeps the previously active release next
-# to the new one for a rollback.
-roundcube_install_dir: '/var/www/roundcube'
+# to the new one for a rollback. Default: the web root of the platform (Arch
+# Linux '/srv/http/roundcube', Debian and EL '/var/www/roundcube').
+roundcube_install_dir: '{{ __roundcube_default_install_dir }}'
 
 # PHP command line binary the role runs the Roundcube scripts with (schema,
 # maintenance). Use the binary of the version PHP-FPM runs, e.g. 'php8.4'.

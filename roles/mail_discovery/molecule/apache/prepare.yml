@@ -20,7 +20,7 @@
           - 'autodiscover.example.com'
           - 'mta-sts.example.com'
           - '{{ mail_discovery_web_host }}'
-        document_root: '/var/www/mail-discovery'
+        document_root: '{{ __molecule_web_root }}'
         certificate_file: '/etc/letsencrypt/live/autoconfig.example.com/fullchain.pem'
         certificate_key_file: '/etc/letsencrypt/live/autoconfig.example.com/privkey.pem'
         certificate_chain_file: ''
@@ -30,7 +30,7 @@
         server_alias:
           - 'autodiscover.example.org'
           - 'mta-sts.example.org'
-        document_root: '/var/www/mail-discovery'
+        document_root: '{{ __molecule_web_root }}'
         certificate_file: '/etc/letsencrypt/live/autoconfig.example.org/fullchain.pem'
         certificate_key_file: '/etc/letsencrypt/live/autoconfig.example.org/privkey.pem'
         certificate_chain_file: ''
@@ -39,7 +39,7 @@
       # Not part of the README: redirects the MTA-STS policy of example.net,
       # so verify.yml proves the HTTP check does not follow the redirect
       - server_name: 'mta-sts.example.net'
-        document_root: '/var/www/mail-discovery'
+        document_root: '{{ __molecule_web_root }}'
         certificate_file: '/etc/letsencrypt/live/autoconfig.example.com/fullchain.pem'
         certificate_key_file: '/etc/letsencrypt/live/autoconfig.example.com/privkey.pem'
         certificate_chain_file: ''

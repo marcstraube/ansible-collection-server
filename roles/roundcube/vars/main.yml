@@ -328,6 +328,7 @@ __roundcube_system_dirs:
   - '/opt'
   - '/root'
   - '/srv'
+  - '/srv/http'
   - '/tmp'
   - '/usr'
   - '/var'

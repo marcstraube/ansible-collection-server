@@ -19,7 +19,7 @@
     # The release of the role default (loaded in the first task), so a
     # version bump needs no change here
     __verify_release: '{{ __verify_defaults.roundcube_version }}'
-    __verify_install_dir: '/var/www/roundcube'
+    __verify_install_dir: '{{ __molecule_install_dir }}'
     __verify_release_dir: '{{ __verify_install_dir }}/releases/{{ __verify_release }}'
     __verify_web: >-
       {{ ansible_facts['python']['executable'] }} -I {{ __verify_dir }}/webmail.py
@@ -39,10 +39,10 @@
     __verify_apparmor_log: '/root/molecule-apparmor-parser.log'
     __verify_apparmor_reload: '-r /etc/apparmor.d/php-fpm'
     __verify_apparmor_expected:
-      - '"/var/www/roundcube/releases/" r,'
-      - '"/var/www/roundcube/releases/**" r,'
-      - '"/var/www/roundcube/releases/*/{temp,logs}/" rw,'
-      - '"/var/www/roundcube/releases/*/{temp,logs}/**" rwk,'
+      - '"{{ __verify_install_dir }}/releases/" r,'
+      - '"{{ __verify_install_dir }}/releases/**" r,'
+      - '"{{ __verify_install_dir }}/releases/*/{temp,logs}/" rw,'
+      - '"{{ __verify_install_dir }}/releases/*/{temp,logs}/**" rwk,'
       - '"/etc/roundcube/config.inc.php" r,'
       - '/etc/{,apache2/,httpd/,nginx/}mime.types r,'
       - '"/etc/ssl/certs/molecule-mail.pem" r,'
@@ -597,14 +597,18 @@
           vars:
             roundcube_backup_dir: '/var/backups'
           message: 'roundcube_backup_dir: /var/backups is a system directory'
+        - name: 'backup directory in the web root of Arch Linux'
+          vars:
+            roundcube_backup_dir: '/srv/http'
+          message: 'roundcube_backup_dir: /srv/http is a system directory'
         - name: 'backup directory in the configuration directory of the role'
           vars:
             roundcube_backup_dir: '/etc/roundcube'
           message: 'roundcube_backup_dir: /etc/roundcube is or lies in /etc/roundcube, a path of the role itself'
         - name: 'backup directory below the releases of the role'
           vars:
-            roundcube_backup_dir: '/var/www/roundcube/backups'
-          message: 'is or lies in /var/www/roundcube, a path of the role itself'
+            roundcube_backup_dir: '{{ __verify_install_dir }}/backups'
+          message: 'is or lies in {{ __verify_install_dir }}, a path of the role itself'
         - name: 'shared backup directory'
           vars:
             roundcube_backup_dir: '/srv/molecule-shared'

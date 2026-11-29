@@ -5,7 +5,7 @@
 
 - name: Verify | Set expectations
   ansible.builtin.set_fact:
-    __verify_web_root: '/var/www/mail-discovery'
+    __verify_web_root: '{{ __molecule_web_root }}'
     __verify_pop3: '{{ mail_discovery_pop3_enabled | bool }}'
     __verify_apple: '{{ mail_discovery_apple_profile_enabled | bool }}'
     __verify_mta_sts: '{{ mail_discovery_mta_sts_enabled | bool }}'

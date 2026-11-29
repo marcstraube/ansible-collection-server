@@ -11,6 +11,14 @@ __molecule_web_user:
   Debian: 'www-data'
   RedHat: 'nginx'
 
+# roundcube_install_dir of the role default per platform: below the web
+# root of the platform
+__molecule_install_dirs:
+  Archlinux: '/srv/http/roundcube'
+  Debian: '/var/www/roundcube'
+  RedHat: '/var/www/roundcube'
+__molecule_install_dir: '{{ __molecule_install_dirs[ansible_facts["os_family"]] }}'
+
 # Socket of the dedicated PHP-FPM pool, the same on every platform
 __molecule_fpm_socket: '/run/roundcube-fpm.sock'
 
@@ -99,7 +107,7 @@ nginx_sites:
       - 'localhost'
       - 'webmail.example.com'
     type: 'custom'
-    root: '/var/www/roundcube/current/public_html'
+    root: '{{ __molecule_install_dir }}/current/public_html'
     index: 'index.php'
     client_max_body_size: '25m'
     locations:
