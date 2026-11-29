@@ -26,8 +26,9 @@ postfixadmin_checksum: 'sha256:39302590bcda082aea2591b34c13df451621442b98594e730
 
 # Directory of the installed release; the web server root is its public/
 # subdirectory. The role owns the directory and replaces it on a version
-# change.
-postfixadmin_install_dir: '/var/www/postfixadmin'
+# change. Default: the web root of the platform (Arch Linux
+# '/srv/http/postfixadmin', Debian and EL '/var/www/postfixadmin').
+postfixadmin_install_dir: '{{ __postfixadmin_default_install_dir }}'
 
 # PHP command line binary the role runs PostfixAdmin with (schema upgrade,
 # accounts). Use the binary of the version PHP-FPM runs, e.g. 'php8.4'.

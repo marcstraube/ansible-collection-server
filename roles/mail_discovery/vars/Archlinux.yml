@@ -1,0 +1,3 @@
+---
+# Default of mail_discovery_web_root, below the web root of the platform
+__mail_discovery_default_web_root: '/srv/http/mail-discovery'

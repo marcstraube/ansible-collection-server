@@ -48,7 +48,7 @@
 - name: Verify | Assert the rules are part of the profile
   ansible.builtin.assert:
     that:
-      - __verify_apparmor_compiled.stdout is search('"/var/www/postfixadmin/templates_c/[*][*]" rwk,')
+      - __verify_apparmor_compiled.stdout is search('"' ~ __verify_dir ~ '/templates_c/[*][*]" rwk,')
 
 #
 # A profile that does not load: rules of another application that do not

@@ -63,7 +63,7 @@ See [defaults/main.yml](defaults/main.yml) for all available variables.
 | ---------------------------------- | ------------------------- | --------------------------------------------- |
 | `postfixadmin_enabled`             | `false`                   | Enable the postfixadmin role                  |
 | `postfixadmin_version`             | pinned release            | Release pinned in `defaults/main.yml`         |
-| `postfixadmin_install_dir`         | `'/var/www/postfixadmin'` | Installed release; web root is `public/`      |
+| `postfixadmin_install_dir`         | per platform              | Installed release; web root is `public/`      |
 | `postfixadmin_php_cli`             | `'php'`                   | PHP binary of the PHP-FPM version             |
 | `postfixadmin_db_type`             | `'postgresql'`            | `postgresql` or `mariadb`                     |
 | `postfixadmin_db_password`         | `''`                      | **REQUIRED** — password of the database owner |
@@ -74,6 +74,10 @@ See [defaults/main.yml](defaults/main.yml) for all available variables.
 | `postfixadmin_totp`                | `false`                   | Offer TOTP two-factor login                   |
 | `postfixadmin_apparmor_enabled`    | `true`                    | Rules for the php-fpm AppArmor profile        |
 | `postfixadmin_sogo_view_enabled`   | `false`                   | View for the SOGo user source                 |
+
+`postfixadmin_install_dir` lies below the web root of the platform:
+`/srv/http/postfixadmin` on Arch Linux, `/var/www/postfixadmin` on Debian
+and EL.
 
 ### Version Pinning
 
@@ -109,7 +113,7 @@ not work offline). Alternatively set an HTTP proxy for the play with
 | ---------------------------- | ------------------------- | ------------------------------------------- |
 | `postfixadmin_version`       | pinned release            | Release, or `latest`                        |
 | `postfixadmin_checksum`      | checksum of the pin       | `sha256:<hash>` of the archive              |
-| `postfixadmin_install_dir`   | `'/var/www/postfixadmin'` | Directory of the release, owned by the role |
+| `postfixadmin_install_dir`   | per platform              | Directory of the release, owned by the role |
 | `postfixadmin_php_cli`       | `'php'`                   | PHP binary for schema upgrade and accounts  |
 | `postfixadmin_php_fpm_user`  | `''` (platform default)   | PHP-FPM pool user (`templates_c`)           |
 | `postfixadmin_php_fpm_group` | `''` (platform default)   | PHP-FPM pool group (`config.local.php`)     |
@@ -147,8 +151,8 @@ its schema forward only, and the `.ansible-release` marker in
 1. Restore the database dump taken before the update (commands under
    [Backup](#backup); for a remote database, the operator's backup).
 2. Remove `postfixadmin_install_dir` completely, e.g.
-   `rm -rf /var/www/postfixadmin`. `config.local.php` in `/etc/postfixadmin`
-   and the dumps stay.
+   `rm -rf /var/www/postfixadmin` (Arch Linux: `/srv/http/postfixadmin`).
+   `config.local.php` in `/etc/postfixadmin` and the dumps stay.
 3. Run the role with `postfixadmin_version` and `postfixadmin_checksum` of
    the older release (the release in the name of the dump).
 
@@ -741,6 +745,8 @@ nginx_sites:
     server_names:
       - 'postfixadmin.example.com'
     type: 'php'
+    # postfixadmin_install_dir/public on Debian and EL; Arch Linux:
+    # /srv/http/postfixadmin/public
     root: '/var/www/postfixadmin/public'
     index: 'index.php'
     php:
@@ -770,6 +776,8 @@ apache_vhosts:
     redirect_to_https: true
 apache_vhosts_ssl:
   - server_name: 'postfixadmin.example.com'
+    # postfixadmin_install_dir/public on Debian and EL; Arch Linux:
+    # /srv/http/postfixadmin/public
     document_root: '/var/www/postfixadmin/public'
     # The postfixadmin pool on EL; Debian 13 (PHP 8.4):
     # unix:/run/php/php8.4-fpm-postfixadmin.sock, Arch Linux:
@@ -875,9 +883,10 @@ gunzip -c /var/backups/postfixadmin/postfixadmin-4.0.5-<ts>.sql.gz | mariadb pos
 ```
 
 Then remove `postfixadmin_install_dir` completely, e.g.
-`rm -rf /var/www/postfixadmin` (otherwise the role refuses the older
-release), and run the role with `postfixadmin_version` and
-`postfixadmin_checksum` of the release in the name of the dump (see
+`rm -rf /var/www/postfixadmin` (Arch Linux: `/srv/http/postfixadmin`;
+otherwise the role refuses the older release), and run the role with
+`postfixadmin_version` and `postfixadmin_checksum` of the release in the
+name of the dump (see
 [Updates](#updates)). A database on another host (or a server the
 `postgres` user or `root` cannot reach through the socket, e.g. in a
 container; set `postfixadmin_backup_enabled: false` there) has to be backed

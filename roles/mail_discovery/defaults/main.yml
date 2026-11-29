@@ -18,8 +18,10 @@ mail_discovery_enabled: false
 # autoconfig.<domain> and autodiscover.<domain> sites, holding nothing
 # else). Created as root:root 0755 when missing; an existing one is left as
 # it is and must be owned by root and not writable by group or others, or
-# the role fails before any change.
-mail_discovery_web_root: '/var/www/mail-discovery'
+# the role fails before any change. Default: the web root of the platform
+# (Arch Linux '/srv/http/mail-discovery', Debian and EL
+# '/var/www/mail-discovery').
+mail_discovery_web_root: '{{ __mail_discovery_default_web_root }}'
 
 # Mail domains the files and DNS records are published for
 # Example:

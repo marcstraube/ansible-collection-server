@@ -346,10 +346,10 @@
     group: root
     mode: '{{ item.mode }}'
   loop: &verify_foreign_roots
-    - path: /var/www/mail-discovery-group-writable
+    - path: '{{ __molecule_web_root }}-group-writable'
       owner: root
       mode: '0775'
-    - path: /var/www/mail-discovery-foreign-owner
+    - path: '{{ __molecule_web_root }}-foreign-owner'
       owner: nobody
       mode: '0755'
   loop_control:
@@ -361,7 +361,7 @@
       ansible.builtin.include_role:
         name: '{{ playbook_dir }}/../..'
       vars:
-        mail_discovery_web_root: /var/www/mail-discovery-group-writable
+        mail_discovery_web_root: '{{ __molecule_web_root }}-group-writable'
   rescue:
     - name: Verify | Record the failure with a group-writable web root
       ansible.builtin.set_fact:
@@ -376,7 +376,7 @@
       ansible.builtin.include_role:
         name: '{{ playbook_dir }}/../..'
       vars:
-        mail_discovery_web_root: /var/www/mail-discovery-foreign-owner
+        mail_discovery_web_root: '{{ __molecule_web_root }}-foreign-owner'
   rescue:
     - name: Verify | Record the failure with a web root of another owner
       ansible.builtin.set_fact:
@@ -504,7 +504,7 @@
 # platform with MTA-STS off no policy was written
 - name: Verify | Check MTA-STS policy after the validation runs
   ansible.builtin.stat:
-    path: /var/www/mail-discovery/.well-known/mta-sts.txt
+    path: '{{ __molecule_web_root }}/.well-known/mta-sts.txt'
   register: __verify_mta_sts_after_validation
   when: not mail_discovery_mta_sts_enabled | bool
 

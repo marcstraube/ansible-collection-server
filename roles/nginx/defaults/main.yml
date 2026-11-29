@@ -83,8 +83,9 @@ nginx_tcp_nodelay: true
 # Keep-alive timeout (seconds)
 nginx_keepalive_timeout: 65
 
-# Maximum size of types hash table
-nginx_types_hash_max_size: 2048
+# Maximum size of the types hash table; large enough for the mime.types of
+# every platform (Arch Linux ships more types than fit into 2048)
+nginx_types_hash_max_size: 4096
 
 # Hide nginx version in headers and error pages
 nginx_server_tokens: false

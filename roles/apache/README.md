@@ -371,14 +371,16 @@ in `<Directory>` context.
 
 ### ACME / Let's Encrypt
 
-| Variable                        | Default                  | Description                                 |
-| ------------------------------- | ------------------------ | ------------------------------------------- |
-| `apache_acme_challenge_enabled` | tracks `certbot_enabled` | Serve ACME challenge, exclude from redirect |
-| `apache_acme_webroot`           | `'/var/www/letsencrypt'` | Webroot for `/.well-known/acme-challenge/`  |
+| Variable                        | Default                       | Description                                 |
+| ------------------------------- | ----------------------------- | ------------------------------------------- |
+| `apache_acme_challenge_enabled` | tracks `certbot_enabled`      | Serve ACME challenge, exclude from redirect |
+| `apache_acme_webroot`           | tracks `certbot_webroot_path` | Webroot for `/.well-known/acme-challenge/`  |
 
 When enabled, every HTTP and reverse-proxy vhost gets an
-`Alias /.well-known/acme-challenge/` into `apache_acme_webroot`, a `RewriteCond`
-that excludes that path from any `redirect_to_https`, and — for proxy vhosts — a
+`Alias /.well-known/acme-challenge/` into `apache_acme_webroot`
+(`/var/www/letsencrypt` when `certbot_webroot_path` is not set in the
+inventory), a `RewriteCond` that excludes that path from any
+`redirect_to_https`, and — for proxy vhosts — a
 `ProxyPass /.well-known/acme-challenge/ !` so the challenge is served locally
 rather than forwarded. The webroot directory is created automatically. The
 default tracks `certbot_enabled`, so certbot's webroot authenticator works
@@ -661,7 +663,6 @@ automatically.
     name: marcstraube.server.apache
   vars:
     apache_acme_challenge_enabled: true
-    apache_acme_webroot: '/var/www/letsencrypt'
     apache_vhosts:
       - server_name: 'www.example.com'
         listen_port: 80

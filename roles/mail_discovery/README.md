@@ -83,10 +83,14 @@ See [defaults/main.yml](defaults/main.yml) for all available variables.
 
 | Variable                            | Default                     | Description                           |
 | ----------------------------------- | --------------------------- | ------------------------------------- |
-| `mail_discovery_web_root`           | `'/var/www/mail-discovery'` | Directory the files are rendered into |
+| `mail_discovery_web_root`           | per platform                | Directory the files are rendered into |
 | `mail_discovery_domains`            | `[]`                        | Mail domains served (required)        |
 | `mail_discovery_display_name`       | `''`                        | Provider name; empty: first domain    |
 | `mail_discovery_display_short_name` | `''`                        | Short name; empty: display name       |
+
+`mail_discovery_web_root` lies below the web root of the platform:
+`/srv/http/mail-discovery` on Arch Linux, `/var/www/mail-discovery` on Debian
+and EL.
 
 The role checks its settings before any change and fails with a message per
 setting: `mail_discovery_domains` must be a non-empty list of domain names,
@@ -368,6 +372,8 @@ nginx_sites:
       - 'autodiscover.example.com'
       - 'mta-sts.example.com'
       - 'web.example.com'
+    # mail_discovery_web_root on Debian and EL; Arch Linux:
+    # /srv/http/mail-discovery
     root: '/var/www/mail-discovery'
     ssl:
       enabled: true
@@ -395,6 +401,8 @@ apache_vhosts_ssl:
       - 'autodiscover.example.com'
       - 'mta-sts.example.com'
       - 'web.example.com'
+    # mail_discovery_web_root on Debian and EL; Arch Linux:
+    # /srv/http/mail-discovery
     document_root: '/var/www/mail-discovery'
     certificate_file: '/etc/letsencrypt/live/autoconfig.example.com/fullchain.pem'
     certificate_key_file: '/etc/letsencrypt/live/autoconfig.example.com/privkey.pem'
@@ -577,9 +585,9 @@ MX hosts need a separate run of the role with their own web root and sites.
 ### SELinux
 
 On EL the files need the type `httpd_sys_content_t` to be served by nginx or
-Apache. Below `/var/www` (the default web root) the policy assigns it, and the
-role's files get it when they are created. For a web root elsewhere, add a
-file context rule and relabel before the role runs, e.g.:
+Apache. Below `/var/www` (the default web root on EL) the policy assigns it,
+and the role's files get it when they are created. For a web root elsewhere,
+add a file context rule and relabel before the role runs, e.g.:
 
 ```bash
 semanage fcontext -a -t httpd_sys_content_t '/srv/mail-discovery(/.*)?'

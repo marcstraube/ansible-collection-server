@@ -115,6 +115,7 @@ system-update,nginx`) to restart nginx after it.
 | `nginx_worker_processes`     | `'auto'` | Worker processes (auto = CPU cores) |
 | `nginx_worker_connections`   | `1024`   | Max connections per worker          |
 | `nginx_keepalive_timeout`    | `65`     | Keep-alive timeout (seconds)        |
+| `nginx_types_hash_max_size`  | `4096`   | Maximum size of types hash table    |
 | `nginx_server_tokens`        | `false`  | Hide Nginx version in headers       |
 | `nginx_client_max_body_size` | `'64m'`  | Client body size limit              |
 

@@ -160,7 +160,7 @@
 # a new one through the role).
 - name: Prepare | Create web root
   ansible.builtin.file:
-    path: '{{ mail_discovery_web_root | default("/var/www/mail-discovery") }}'
+    path: '{{ __molecule_web_root }}'
     state: directory
     owner: root
     group: root

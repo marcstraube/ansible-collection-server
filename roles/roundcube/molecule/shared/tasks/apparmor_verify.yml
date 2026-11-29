@@ -48,7 +48,10 @@
 - name: Verify | Assert the rules are part of the profile
   ansible.builtin.assert:
     that:
-      - __verify_apparmor_compiled.stdout is search('"/var/www/roundcube/releases/[*]/{temp,logs}/[*][*]" rwk,')
+      - __verify_apparmor_compiled.stdout is search(__verify_rule)
+  vars:
+    __verify_rule: >-
+      "{{ __verify_install_dir }}/releases/[*]/{temp,logs}/[*][*]" rwk,
 
 #
 # A profile that does not load: rules of another application that do not

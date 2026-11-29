@@ -6,6 +6,16 @@
 # off at least once in each scenario.
 
 mail_discovery_enabled: true
+
+# mail_discovery_web_root of the role default per platform: below the web
+# root of the platform. The role variable stays unset, so the default is
+# what the scenarios test.
+__molecule_web_roots:
+  Archlinux: '/srv/http/mail-discovery'
+  Debian: '/var/www/mail-discovery'
+  RedHat: '/var/www/mail-discovery'
+__molecule_web_root: '{{ __molecule_web_roots[ansible_facts["os_family"]] }}'
+
 mail_discovery_domains:
   - 'example.com'
   - 'example.org'

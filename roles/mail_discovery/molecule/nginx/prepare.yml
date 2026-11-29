@@ -19,7 +19,7 @@
           - 'autodiscover.example.com'
           - 'mta-sts.example.com'
           - '{{ mail_discovery_web_host }}'
-        root: '/var/www/mail-discovery'
+        root: '{{ __molecule_web_root }}'
         ssl:
           enabled: true
           certificate: '/etc/letsencrypt/live/autoconfig.example.com/fullchain.pem'
@@ -38,7 +38,7 @@
           - 'autoconfig.example.org'
           - 'autodiscover.example.org'
           - 'mta-sts.example.org'
-        root: '/var/www/mail-discovery'
+        root: '{{ __molecule_web_root }}'
         ssl:
           enabled: true
           certificate: '/etc/letsencrypt/live/autoconfig.example.org/fullchain.pem'
@@ -61,11 +61,11 @@
         server_names:
           - 'control.example.net'
         listen: 8080
-        root: '/var/www/mail-discovery'
+        root: '{{ __molecule_web_root }}'
       - name: 'mail-discovery-redirect'
         server_names:
           - 'mta-sts.example.net'
-        root: '/var/www/mail-discovery'
+        root: '{{ __molecule_web_root }}'
         ssl:
           enabled: true
           certificate: '/etc/letsencrypt/live/autoconfig.example.com/fullchain.pem'
