@@ -1,5 +1,156 @@
 ---
-# Targeted update: the first play rolls the Apache packages back to an older
+# A vhost Apache rejects must fail the run at the configuration test, before
+# any reload: Apache keeps serving the previous configuration, the main
+# configuration stays unchanged and the broken file stays on disk. The role
+# runs with the test vhost alone; exclusive mode prunes the converged vhosts.
+# The play runs first, so its restarts precede the package update whose
+# restarts verify.yml counts, and the converge playbook restores the
+# converged state after it.
+- name: Side Effect | Vhost configuration test
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __side_effect_check_vhost:
+      server_name: 'config-check.example.com'
+      document_root: '/var/www/testsite'
+      custom_config: 'ErrorDocument 404 "previous"'
+    # Only the vhost changes, and only its response and an invalid directive
+    __side_effect_check_vhost_broken:
+      server_name: 'config-check.example.com'
+      document_root: '/var/www/testsite'
+      custom_config: |
+        ErrorDocument 404 "next"
+        NotADirective on
+    __side_effect_check_vars: &side_effect_check_vars
+      apache_enabled: true
+      apache_vhosts_exclusive: true
+      # prepare.yml plants it; verify.yml expects it to survive
+      apache_vhosts_keep:
+        - 'zz-keep.example.local.conf'
+      # The modules stay as converged, so the runs of this play only change
+      # the vhosts
+      apache_ssl_enabled: true
+      apache_http2_enabled: true
+      apache_acme_challenge_enabled: true
+      apache_modules_enabled:
+        - 'auth_basic'
+    __side_effect_check_conf: >-
+      {{ '/etc/apache2/apache2.conf' if ansible_facts['os_family'] == 'Debian'
+         else '/etc/httpd/conf/httpd.conf' }}
+    # apachectl reads the vhosts from sites-enabled on Debian
+    __side_effect_check_vhost_dir: >-
+      {{ {'Debian': '/etc/apache2/sites-enabled', 'RedHat': '/etc/httpd/conf.d',
+          'Archlinux': '/etc/httpd/conf/vhosts'}[ansible_facts['os_family']] }}
+    __side_effect_check_service: >-
+      {{ 'apache2' if ansible_facts['os_family'] == 'Debian' else 'httpd' }}.service
+
+  tasks:
+    - name: Side Effect | Include apache role with a valid vhost  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        <<: *side_effect_check_vars
+        apache_vhosts:
+          - '{{ __side_effect_check_vhost }}'
+
+    - name: Side Effect | Reload Apache with the valid vhost
+      ansible.builtin.meta: flush_handlers
+
+    - name: Side Effect | Read the main configuration before the broken vhost
+      ansible.builtin.stat:
+        path: '{{ __side_effect_check_conf }}'
+        checksum_algorithm: sha256
+      register: __side_effect_check_conf_before
+
+    - name: Side Effect | Run with a vhost Apache rejects
+      block:
+        - name: Side Effect | Include apache role with an invalid directive in a vhost  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            <<: *side_effect_check_vars
+            apache_vhosts:
+              - '{{ __side_effect_check_vhost_broken }}'
+      rescue:
+        - name: Side Effect | Record the rejected vhost
+          ansible.builtin.set_fact:
+            __side_effect_check_task: '{{ ansible_failed_task.name | default("") }}'
+            # The validate task shows the stderr lines of apachectl as a list
+            __side_effect_check_error: >-
+              {{ ansible_failed_result.msg | default('')
+                 if ansible_failed_result.msg | default('') is string
+                 else ansible_failed_result.msg | join(' ') }}
+
+    - name: Side Effect | Read the main configuration after the broken vhost
+      ansible.builtin.stat:
+        path: '{{ __side_effect_check_conf }}'
+        checksum_algorithm: sha256
+      register: __side_effect_check_conf_after
+
+    - name: Side Effect | Read the broken vhost
+      ansible.builtin.slurp:
+        src: '{{ __side_effect_check_vhost_dir }}/config-check.example.com.conf'
+      register: __side_effect_check_vhost_file
+
+    - name: Side Effect | Gather service facts after the broken vhost
+      ansible.builtin.service_facts:
+
+    - name: Side Effect | Request the vhost after the broken vhost
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1/config-check'
+        headers:
+          Host: 'config-check.example.com'
+        return_content: true
+        status_code:
+          - 404
+      register: __side_effect_check_response
+      until: __side_effect_check_response.content | default('') | trim == 'previous'
+      retries: 5
+      delay: 1
+      # The assert below reports a wrong response with its own message
+      failed_when: false
+
+    - name: Side Effect | Assert the run failed at the configuration test
+      ansible.builtin.assert:
+        that:
+          - __side_effect_check_task | default('') == 'Validate | Display configuration test result'
+          - >-
+            __side_effect_check_error | default('')
+            is search('Syntax error on line [0-9]+ of '
+                      ~ (__side_effect_check_vhost_dir ~ '/config-check.example.com.conf') | regex_escape)
+          - __side_effect_check_error | default('') is search("Invalid command 'NotADirective'")
+          - __side_effect_check_conf_after.stat.checksum == __side_effect_check_conf_before.stat.checksum
+          - __side_effect_check_vhost_file.content | b64decode is search('NotADirective on')
+          - ansible_facts['services'][__side_effect_check_service]['state'] == 'running'
+          - __side_effect_check_response.content | default('') | trim == 'previous'
+        fail_msg: >-
+          The broken vhost did not fail the configuration test as expected
+          (failed task: {{ __side_effect_check_task | default('none') }},
+          error: {{ __side_effect_check_error | default('none') }},
+          Apache: {{ ansible_facts['services'][__side_effect_check_service]['state'] | default('unknown') }},
+          response: {{ __side_effect_check_response.content | default('') }})
+        success_msg: 'The run fails at the configuration test and Apache keeps serving the previous configuration'
+
+    # The documented recovery: correct the variable and run the role again.
+    # The rescued run left its reload notified; the corrected vhost replaces
+    # the broken file before the flush loads it.
+    - name: Side Effect | Include apache role with the corrected vhost  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        <<: *side_effect_check_vars
+        apache_vhosts:
+          - '{{ __side_effect_check_vhost }}'
+
+    - name: Side Effect | Reload Apache with the corrected vhost
+      ansible.builtin.meta: flush_handlers
+
+# Exclusive mode prunes the test vhost again
+- name: Side Effect | Restore the converged state
+  ansible.builtin.import_playbook: converge.yml
+
+# Targeted update: the Roll back play moves the Apache packages back to an older
 # build. A minimum the repository does not offer must fail before any
 # change, a mapping without a key for the host must fail, and on Debian a
 # configuration the new binary rejects must fail the update without a
@@ -230,6 +381,216 @@
   vars:
     apache_packages_state: 'latest'
     apache_packages_minimum: '{{ __side_effect_version_current }}'
+
+# Every invalid writable path entry must fail the validation in main.yml,
+# which runs before any change.
+- name: Side Effect | Writable path validation
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    - name: Side Effect | Run with a relative path
+      block:
+        - name: Side Effect | Include apache role with a relative path  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            apache_enabled: true
+            apache_writable_paths:
+              - path: 'var/www/relative'
+      rescue:
+        - name: Side Effect | Record the error for a relative path
+          ansible.builtin.set_fact:
+            __side_effect_writable_errors: >-
+              {{ __side_effect_writable_errors | default({})
+                 | combine({'relative': __side_effect_writable_error}) }}
+          vars:
+            # The assert loops over the entries; the message is in the item
+            __side_effect_writable_error: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | first | default('') }}
+
+    - name: Side Effect | Run with a trailing slash
+      block:
+        - name: Side Effect | Include apache role with a trailing slash  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            apache_enabled: true
+            apache_writable_paths:
+              - path: '/var/www/trailing/'
+      rescue:
+        - name: Side Effect | Record the error for a trailing slash
+          ansible.builtin.set_fact:
+            __side_effect_writable_errors: >-
+              {{ __side_effect_writable_errors | default({})
+                 | combine({'trailing': __side_effect_writable_error}) }}
+          vars:
+            # The assert loops over the entries; the message is in the item
+            __side_effect_writable_error: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | first | default('') }}
+
+    - name: Side Effect | Run with a '..' component
+      block:
+        - name: Side Effect | Include apache role with a '..' component  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            apache_enabled: true
+            apache_writable_paths:
+              - path: '/var/www/../etc'
+      rescue:
+        - name: Side Effect | Record the error for a '..' component
+          ansible.builtin.set_fact:
+            __side_effect_writable_errors: >-
+              {{ __side_effect_writable_errors | default({})
+                 | combine({'dotdot': __side_effect_writable_error}) }}
+          vars:
+            # The assert loops over the entries; the message is in the item
+            __side_effect_writable_error: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | first | default('') }}
+
+    - name: Side Effect | Run with an entry without a path
+      block:
+        - name: Side Effect | Include apache role with an entry without a path  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            apache_enabled: true
+            apache_writable_paths:
+              - type: 'httpd_log_t'
+      rescue:
+        - name: Side Effect | Record the error for an entry without a path
+          ansible.builtin.set_fact:
+            __side_effect_writable_errors: >-
+              {{ __side_effect_writable_errors | default({})
+                 | combine({'nopath': __side_effect_writable_error}) }}
+          vars:
+            # The assert loops over the entries; the message is in the item
+            __side_effect_writable_error: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | first | default('') }}
+
+    - name: Side Effect | Run with an unsupported type
+      block:
+        - name: Side Effect | Include apache role with an unsupported type  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            apache_enabled: true
+            apache_writable_paths:
+              - path: '/var/www/type'
+                type: 'httpd_sys_content_t'
+      rescue:
+        - name: Side Effect | Record the error for an unsupported type
+          ansible.builtin.set_fact:
+            __side_effect_writable_errors: >-
+              {{ __side_effect_writable_errors | default({})
+                 | combine({'type': __side_effect_writable_error}) }}
+          vars:
+            # The assert loops over the entries; the message is in the item
+            __side_effect_writable_error: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | first | default('') }}
+
+    - name: Side Effect | Run with a numeric mode
+      block:
+        - name: Side Effect | Include apache role with a numeric mode  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            apache_enabled: true
+            apache_writable_paths:
+              - path: '/var/www/mode'
+                mode: 750
+      rescue:
+        - name: Side Effect | Record the error for a numeric mode
+          ansible.builtin.set_fact:
+            __side_effect_writable_errors: >-
+              {{ __side_effect_writable_errors | default({})
+                 | combine({'mode': __side_effect_writable_error}) }}
+          vars:
+            # The assert loops over the entries; the message is in the item
+            __side_effect_writable_error: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | first | default('') }}
+
+    - name: Side Effect | Assert every invalid writable path failed the validation
+      ansible.builtin.assert:
+        that:
+          - __errors['relative'] | default('') is search('must be absolute')
+          - __errors['trailing'] | default('') is search('must be absolute')
+          - __errors['dotdot'] | default('') is search('must be absolute')
+          - __errors['nopath'] | default('') is search('needs a path')
+          - __errors['type'] | default('') is search('must be one of')
+          - __errors['mode'] | default('') is search('must be a quoted octal string')
+        fail_msg: 'Unexpected validation results: {{ __errors }}'
+        success_msg: 'The validation rejects every invalid writable path'
+      vars:
+        __errors: '{{ __side_effect_writable_errors | default({}) }}'
+
+# A per-vhost http2 that is not a boolean must fail the validation in
+# main.yml, which runs before any change.
+- name: Side Effect | HTTP/2 validation
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    - name: Side Effect | Run with a string as http2 of an SSL vhost
+      block:
+        - name: Side Effect | Include apache role with a string as http2  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            apache_enabled: true
+            apache_vhosts_ssl:
+              - server_name: 'string.example.local'
+                certificate_file: '/etc/ssl/test/present.crt'
+                certificate_key_file: '/etc/ssl/test/present.key'
+                http2: 'off'
+      rescue:
+        - name: Side Effect | Record the HTTP/2 validation failure
+          ansible.builtin.set_fact:
+            __side_effect_http2_error: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | first | default('') }}
+
+    - name: Side Effect | Run with a typo as HTTP/2 server default
+      block:
+        - name: Side Effect | Include apache role with a typo in apache_http2_enabled  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            apache_enabled: true
+            apache_http2_enabled: 'flase'
+      rescue:
+        - name: Side Effect | Record the HTTP/2 server default failure
+          ansible.builtin.set_fact:
+            __side_effect_http2_default_error: '{{ ansible_failed_result.msg | default("") }}'
+
+    - name: Side Effect | Assert a string as http2 failed the validation
+      ansible.builtin.assert:
+        that:
+          - >-
+            __side_effect_http2_error | default('')
+            is search("http2 of vhost 'string.example.local' must be true or false")
+          - >-
+            __side_effect_http2_default_error | default('')
+            is search('apache_http2_enabled must be true or false')
+        fail_msg: >-
+          A string as http2 or a typo in apache_http2_enabled did not fail the validation
+          (errors: {{ __side_effect_http2_error | default('none') }};
+          {{ __side_effect_http2_default_error | default('none') }})
+        success_msg: 'A per-vhost http2 that is not a boolean or a typo in the server default fails the run'
 
 - name: Side Effect | Clean up
   hosts: all

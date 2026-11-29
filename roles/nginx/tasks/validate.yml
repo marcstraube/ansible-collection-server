@@ -1,0 +1,51 @@
+---
+# The template of nginx.conf checks the main file, but the sites, upstreams
+# and the stream configuration are written without a check, and the reload
+# handler does not fail on a configuration nginx rejects: the master keeps
+# the old one and the next restart fails. The complete configuration on disk
+# is therefore tested once, after every file is written and before any
+# handler reloads nginx; this also catches files changed outside the role.
+# Check mode writes nothing, so the test would only see the old files and
+# is skipped.
+
+- name: Validate | Test the nginx configuration
+  ansible.builtin.command:
+    argv:
+      - nginx
+      - -t
+      - -c
+      - '{{ __nginx_config_file }}'
+  changed_when: false
+  # The result is evaluated by the assert below, which builds a readable
+  # message from the [emerg] lines instead of the raw command output.
+  failed_when: false
+  register: __nginx_configtest
+  when: not ansible_check_mode
+
+# A failed test leaves the files on disk; nginx keeps serving the previous
+# configuration until the next restart, which would fail.
+- name: Validate | Assert nginx accepts the configuration
+  ansible.builtin.assert:
+    that:
+      - __nginx_configtest.rc == 0
+    fail_msg: >-
+      nginx rejects the configuration on disk:
+      {{ __nginx_errors | join('; ') if __nginx_errors | length > 0 else __nginx_output }}.
+      nginx was not reloaded and still serves the previous configuration,
+      but the files on disk are broken and nginx fails at its next restart.
+      Correct the variables that render the named file (or the file, if it
+      was changed outside the role) and run the role again; after a fix
+      outside the role, reload nginx by hand, as the reload notifications of
+      the failed run are lost.
+    quiet: true
+  vars:
+    # nginx -t names the file and line, after a timestamp and the process
+    # or after "nginx:" before the error log is open:
+    # "<date> <time> [emerg] <pid>#<tid>: ... in <file>:<line>"
+    __nginx_errors: >-
+      {{ __nginx_configtest.stderr_lines | default([]) | select('search', '\[(emerg|alert|crit)\]')
+         | map('regex_replace', '^.*?\[(emerg|alert|crit)\] (?:[0-9#]+: )?', '[\1] ') | list }}
+    # Without output, for example when nginx cannot be run, the module message
+    __nginx_output: >-
+      {{ __nginx_configtest.stderr | default('', true) or __nginx_configtest.msg | default('') }}
+  when: not ansible_check_mode
