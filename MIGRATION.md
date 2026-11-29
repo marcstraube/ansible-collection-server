@@ -220,6 +220,24 @@ Nothing while the key options stay the same. After the upgrade:
   `/etc/letsencrypt/cli.ini` left from earlier role versions: certbot still
   reads it, and its key options would replace the saved ones.
 
+### Collection — requires `community.general` 13.4.0 or later
+
+The collection now depends on `community.general` 13.4.0 or later (before:
+8.0.0). On Debian the `apache` role enables and disables modules with
+`apache2_module` and `ignore_configcheck`, so that a run can repair a vhost
+the configuration test rejected; versions before 13.4.0 fail on a broken
+configuration even with that option.
+
+#### Required action
+
+Nothing when `ansible-galaxy` installs the dependencies. Where an older
+`community.general` is installed, for example from the Ansible package of the
+distribution, upgrade it:
+
+```bash
+ansible-galaxy collection install 'community.general>=13.4.0' --upgrade
+```
+
 ## v1.1.4 - 2026-11-19
 
 ### `certbot` — services reload once per renewal run, without a restart
