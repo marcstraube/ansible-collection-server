@@ -29,7 +29,8 @@
 #                    static import would define the role's handlers again,
 #                    carrying its certbot condition, and that later definition
 #                    would skip every reload and restart in runs without a new
-#                    certificate.
+#                    certificate. apache then tests its complete configuration
+#                    again before the reload (tasks_from: validate.yml).
 # This avoids ever serving a site with a self-signed placeholder certificate.
 #
 # Certificates deployed by marcstraube.common.pki in an earlier play (the base
@@ -76,6 +77,28 @@
   ansible.builtin.include_role:
     name: marcstraube.server.apache
     tasks_from: vhosts.yml
+    apply:
+      tags:
+        - web
+        - apache
+        - apache:vhosts
+  tags:
+    - web
+    - apache
+    - apache:vhosts
+  when:
+    - apache_enabled | bool
+    - __certbot_obtain | default({}) is changed
+
+# The second pass reloads Apache with the new SSL vhosts, so the complete
+# configuration is tested first, under the same conditions and tags. The
+# test is not part of vhosts.yml: in the role's main flow it has to run
+# after the prune of orphaned vhosts, which follows vhosts.yml, as an SSL
+# vhost orphaned by switching SSL off still uses mod_ssl until it is pruned.
+- name: Web | Test the apache configuration after the second vhost pass
+  ansible.builtin.include_role:
+    name: marcstraube.server.apache
+    tasks_from: validate.yml
     apply:
       tags:
         - web

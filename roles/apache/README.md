@@ -12,7 +12,9 @@ reverse proxy, PHP-FPM integration, and security hardening.
 
 - ansible-core >= 2.19
 - `ansible.posix` collection (for firewalld integration)
-- `community.general` collection
+- `community.general` collection 13.4.0 or later (on Debian, `apache2_module`
+  must handle a configuration the [configuration test](#configuration-test)
+  rejected)
 
 ## Supported Platforms
 
@@ -677,6 +679,32 @@ molecule test
 ```
 
 Driver: `podman` | Platforms: Arch Linux, Debian Trixie, Rocky 9, Rocky 10
+
+## Notes
+
+### Configuration Test
+
+The main configuration and the vhosts are only valid together: switching
+SSL off, for example, removes `mod_ssl` from the main configuration while an
+SSL vhost that is no longer listed still uses it until exclusive mode prunes
+it. Every run therefore tests the complete configuration on disk with
+`apachectl configtest` once all files are written, the writable paths exist
+and orphaned vhosts are pruned, before Apache is reloaded or restarted. The
+web server playbook runs the test again after its second vhost pass
+(`tasks_from: vhosts.yml`), which deploys the SSL vhosts once certbot has
+issued their certificates. The test also catches files changed outside the
+role.
+
+When the test fails, the run fails without a reload or restart and shows the
+output of `apachectl configtest`, usually with file and line. Apache keeps
+serving the configuration it loaded last, but the broken file stays on disk
+and Apache would not start again after a restart or reboot. Correct the
+variable that renders the file, or the file if it was changed outside the
+role, and run the role again. After a fix outside the role the rerun changes
+no file of the role and the reload notifications of the failed run are lost,
+so reload Apache by hand (`systemctl reload apache2` on Debian,
+`systemctl reload httpd` on Arch Linux and EL). Check mode writes no files
+and skips the test.
 
 ## References
 

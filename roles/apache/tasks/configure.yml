@@ -125,14 +125,20 @@
 # the omission; on Debian Apache refuses to start with an "Invalid command
 # 'ProxyTimeout'" instead.
 #
-# On Debian the module tasks run before the main configuration is deployed:
-# apache2_module runs apache2ctl configtest before each change, and a new
-# apache2.conf that already uses ProxyTimeout would fail that test while the
-# proxy modules are still disabled.
+# On Debian the module tasks run before the main configuration is deployed,
+# so the modules a new apache2.conf uses (ProxyTimeout) are enabled first.
+#
+# The module tasks skip apache2_module's own configuration check: the
+# complete configuration is tested once in validate.yml, after all files and
+# the prune of orphaned vhosts and before any handler. A check per module
+# would only block the recovery from a broken vhost, and a switch that drops
+# modules the vhosts to be pruned still use, before vhosts.yml can rewrite
+# or the prune remove the file.
 - name: Configure | Enable required modules (Debian)
   community.general.apache2_module:
     name: '{{ item }}'
     state: present
+    ignore_configcheck: true
   loop: '{{ __apache_modules }}'
   loop_control:
     label: '{{ item }}'
@@ -169,12 +175,13 @@
 # apache_modules_disabled.
 # force: a2dismod asks for confirmation before disabling modules Debian marks
 # as essential (authn_file, authz_user, autoindex); this list never contains
-# one the configuration needs.
+# one the configuration needs. The configuration check is skipped as above.
 - name: Configure | Disable unneeded modules (Debian)
   community.general.apache2_module:
     name: '{{ item }}'
     state: absent
     force: true
+    ignore_configcheck: true
   loop: >-
     {{ (__apache_modules_package_defaults + __apache_modules_feature_disable
         + apache_modules_disabled) | unique
@@ -188,7 +195,7 @@
 # a2enmod refuses to enable an MPM while another one is enabled, so the
 # others go first. Both tasks skip apache2_module's configtest: between them
 # no MPM is loaded, which apache2ctl rejects by design. The configuration is
-# validated as a whole further down.
+# validated as a whole in validate.yml.
 - name: Configure | Disable other MPM modules (Debian)
   community.general.apache2_module:
     name: 'mpm_{{ item }}'

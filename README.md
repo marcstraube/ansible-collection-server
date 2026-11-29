@@ -23,8 +23,8 @@ for the base system (podman, pki, firewalld, fail2ban).
 ## Requirements
 
 - ansible-core >= 2.19
-- Collections: `marcstraube.common`, `community.crypto`, `community.general`,
-  `community.postgresql`, `ansible.mariadb`, `containers.podman`,
+- Collections: `marcstraube.common`, `community.crypto`, `community.general`
+  (13.4.0 or later), `community.postgresql`, `ansible.mariadb`, `containers.podman`,
   `ansible.posix` (installed automatically with the collection)
 
 ## Included Roles
