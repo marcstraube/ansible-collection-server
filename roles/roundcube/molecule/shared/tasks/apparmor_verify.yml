@@ -2,8 +2,8 @@
 # The AppArmor rules on the host of apparmor_host.yml (Arch, Debian): the
 # rules of converge, the compiled profile, a profile that does not load
 # (new rules and a removal, each with the reload repeated by the next run),
-# the toggle (the whole role), a host without AppArmor or without the
-# profile, a disabled profile and one in force-complain, check mode and
+# the toggle and AppArmor inactive (both the whole role), a host without
+# the profile, a disabled profile and one in force-complain, check mode and
 # paths that need quoting. The variants run tasks/apparmor.yml alone. Ends
 # with the rules and the log of converge in place.
 - name: Verify | Read the AppArmor rules
@@ -183,17 +183,69 @@
     __verify_apparmor_case: 'removal'
 
 #
-# No rules without AppArmor (/sys/kernel/security/apparmor) or without
-# the profile
+# AppArmor inactive (the first run on Arch Linux, before the boot with the
+# kernel parameter): the whole role writes the rules the toggle off removed,
+# loads nothing and marks the reload as pending; the next run with
+# AppArmor active reloads the profile once
 #
 
-- name: Verify | Run the AppArmor tasks on a host without them
-  ansible.builtin.include_tasks: apparmor_missing.yml
+- name: Verify | Read the calls of apparmor_parser before the inactive run
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_log }}'
+  register: __verify_apparmor_before_inactive
+
+- name: Verify | Include roundcube role with AppArmor inactive  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+  vars:
+    __roundcube_apparmor_active_path: '/nonexistent/molecule-apparmor'
+
+- name: Verify | Read the calls of apparmor_parser after the inactive run
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_log }}'
+  register: __verify_apparmor_after_inactive
+
+- name: Verify | Stat the rules and the pending reload after the inactive run
+  ansible.builtin.stat:
+    path: '{{ item }}'
   loop:
-    - /sys/kernel/security/apparmor
-    - /etc/apparmor.d/php-fpm
-  loop_control:
-    loop_var: __verify_apparmor_missing
+    - '{{ __verify_apparmor_rules }}'
+    - '{{ __verify_apparmor_pending }}'
+  register: __verify_apparmor_inactive
+
+- name: Verify | Assert the rules were written while AppArmor is inactive
+  ansible.builtin.assert:
+    that:
+      - __verify_apparmor_inactive.results | map(attribute='stat.exists') == [true, true]
+      - __verify_apparmor_after_inactive.content == __verify_apparmor_before_inactive.content
+      - __roundcube_apparmor_deployed is changed
+      - __roundcube_apparmor_reload is skipped
+    fail_msg: '{{ __verify_apparmor_after_inactive.content | b64decode }}'
+
+- name: Verify | Include the AppArmor tasks with AppArmor active again  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+
+- name: Verify | Check the reload after AppArmor became active
+  ansible.builtin.include_tasks: apparmor_reloaded.yml
+  vars:
+    __verify_apparmor_case: 'inactive'
+
+# Back to the state of the toggle off for the cases below
+- name: Verify | Remove the rules of the inactive run
+  ansible.builtin.file:
+    path: '{{ __verify_apparmor_rules }}'
+    state: absent
+
+#
+# No rules without the profile
+#
+
+- name: Verify | Run the AppArmor tasks on a host without the profile
+  ansible.builtin.include_tasks: apparmor_missing.yml
+  vars:
+    __verify_apparmor_missing: /etc/apparmor.d/php-fpm
 
 #
 # Disabled profile and force-complain

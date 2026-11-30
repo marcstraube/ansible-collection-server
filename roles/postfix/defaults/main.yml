@@ -331,7 +331,8 @@ postfix_dns_domains: []
 
 # Public addresses of the MTA for the A, AAAA and PTR records of
 # postfix_myhostname. Empty: the default IPv4 and IPv6 address of the host
-# (wrong behind NAT).
+# if it is public (a private or link-local one has no records; behind NAT
+# set the public addresses here).
 postfix_dns_addresses: []
 
 # Expected SPF record of the mail domains ('' skips the SPF check)

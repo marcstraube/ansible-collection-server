@@ -149,6 +149,8 @@ __dovecot_rspamd_controller_local: >-
 # files for the profiles below (templates/apparmor-dovecot.j2).
 #
 
+# Exists while AppArmor is active (securityfs)
+__dovecot_apparmor_active_path: '/sys/kernel/security/apparmor'
 __dovecot_apparmor_profile_dir: '/etc/apparmor.d'
 __dovecot_apparmor_rules_dir: '{{ __dovecot_apparmor_profile_dir }}/local'
 

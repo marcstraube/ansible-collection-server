@@ -321,15 +321,19 @@ rspamd_dkim_domains:
 signers for at least 2048; the role warns about a smaller key.
 
 The role creates one RSA key per domain and selector with `rspamadm
-dkim_keygen` in `/var/lib/rspamd/dkim/<domain>.<selector>.key` (owner the
-service user, mode `0600`, directory `root:<service group>` `0750`) when the
-file does not exist. It never replaces a key: `rspamadm dkim_keygen` itself
-overwrites an existing file, the role does not call it then. The public
-record goes into `<domain>.<selector>.txt` next to it. For a key placed by
-hand (`<domain>.<selector>.key`, an RSA key in PEM) the role rebuilds that
-file from the private key with `openssl` on every run while it is missing,
-and installs `openssl` for it; a key of another type (Ed25519) fails the
-run with a request to write the record file by hand.
+dkim_keygen` in `/etc/rspamd/dkim/<domain>.<selector>.key` (`root:<service
+group>`, mode `0640`, directory `root:<service group>` `0750`) when the file
+does not exist. rspamd reads the keys, but cannot replace or delete them.
+They are kept out of the data directory `/var/lib/rspamd`: the tmpfiles.d of
+the Arch Linux package hands everything below it to the service user at
+every boot (see [Data and Log Directories](#data-and-log-directories)). It
+never replaces a key: `rspamadm dkim_keygen` itself overwrites an existing
+file, the role does not call it then. The public record goes into
+`<domain>.<selector>.txt` next to it. For a key placed by hand
+(`<domain>.<selector>.key`, an RSA key in PEM) the role rebuilds that file
+from the private key with `openssl` on every run while it is missing, and
+installs `openssl` for it; a key of another type (Ed25519) fails the run
+with a request to write the record file by hand.
 
 Mail from authenticated users and from `rspamd_signing_networks` is signed
 with the key of the domain of its `From` header (subdomains with the key of
@@ -550,8 +554,11 @@ milter and XCLIENT for the loopback interface, and a dnsmasq test resolver
 for the instance and the controller (published on `15511`-`15514`; the
 controller needs `dnspython`). It runs a check before converge and after
 idempotence and checks `rspamadm configtest`, owner and mode of the files
-and keys, GTUBE and EICAR rejected through Postfix and the milter (EICAR as
-attachment, found by clamd), a clean message from an outside client
+and keys, the tmpfiles.d of the package replaced on Arch Linux only (Debian
+and EL ship none; applied with `systemd-tmpfiles --create`, the data and
+log directories and the keys keep their modes and owners), GTUBE and EICAR
+rejected through Postfix and the milter (EICAR as attachment, found by
+clamd), a clean message from an outside client
 delivered with `X-Spam-Status: No` and an SPF pass and without signature, a
 message failing DMARC of a domain with `p=quarantine` rejected by
 `rspamd_dmarc_actions` (`rspamadm configdump dmarc` shows the actions, one
@@ -760,13 +767,25 @@ and 10 carry an SELinux module for rspamd (no rspamd types in
 (`unconfined_service_t`): the unlabeled ports 11332 and 11334 need no label
 and rspamd may connect to Valkey and clamd. The role labels nothing.
 
+### Data and Log Directories
+
+The role keeps `/var/lib/rspamd` and `/var/log/rspamd` at
+`<service user>:<service group>` `0750`. The Arch Linux package ships
+`/usr/lib/tmpfiles.d/rspamd.conf`, which systemd-tmpfiles applies at every
+boot and package update: it sets both directories to `0755` and hands
+everything below them to the service user. The role replaces it with
+`/etc/tmpfiles.d/rspamd.conf` (same name, which takes precedence) with the
+same lines and mode `0750`; the recursive ownership stays, as both
+directories hold only files of the service. The role writes the file on
+every host whose package ships one; the packages of Debian and EL do not.
+
 ### Platform Differences
 
 | Platform | Differences the role covers                                               |
 | -------- | ------------------------------------------------------------------------- |
 | Debian   | Repository of the rspamd project (deb822); first install without a start  |
 | EL       | Repository of the rspamd project, EPEL dependencies; service user created |
-| Arch     | Distribution package, service user `rspamd`                               |
+| Arch     | Distribution package, service user `rspamd`, tmpfiles.d replaced          |
 
 On Debian the package starts rspamd during its first install with the
 packaged configuration (controller password `q1`, trusted from the loopback

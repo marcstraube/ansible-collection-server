@@ -406,6 +406,25 @@
     - '{{ __rspamd_log_dir }}'
   when: not __rspamd_check_mode_install | default(false) | bool
 
+# The tmpfiles.d of the Arch Linux package sets both directories to 0755
+# at every boot and package update and hands everything below them to the
+# service user. A file of the same name in /etc/tmpfiles.d replaces it; the
+# one of the role keeps the modes of the task above. The packages of Debian
+# and EL ship none.
+- name: Install | Check the tmpfiles.d of the package
+  ansible.builtin.stat:
+    path: '{{ __rspamd_tmpfiles_package }}'
+  register: __rspamd_tmpfiles_package_stat
+
+- name: Install | Replace the tmpfiles.d of the package
+  ansible.builtin.template:
+    src: tmpfiles.conf.j2
+    dest: '{{ __rspamd_tmpfiles_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: __rspamd_tmpfiles_package_stat.stat.exists
+
 # Re-read the installed packages, the facts gathered before the update show
 # the old versions.
 - name: Install | Gather package facts after the update

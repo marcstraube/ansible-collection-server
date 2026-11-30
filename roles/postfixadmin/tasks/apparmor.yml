@@ -3,11 +3,14 @@
 # includes every file of /etc/apparmor.d/php-fpm.d, where the role puts the
 # rules of PostfixAdmin. The profile comes with the apparmor package (Arch
 # Linux, enforced) or with apparmor-profiles (Debian, complain mode); a host
-# without AppArmor or without the profile needs no rules.
+# without the profile needs no rules. The rules are written whenever the
+# profile exists: on Arch Linux AppArmor becomes active only with the boot
+# after the common apparmor role set the kernel parameter, and that boot
+# loads the profile with them. Only the reload needs AppArmor active.
 
 - name: AppArmor | Check if AppArmor is active
   ansible.builtin.stat:
-    path: /sys/kernel/security/apparmor
+    path: '{{ __postfixadmin_apparmor_active_path }}'
   register: __postfixadmin_apparmor_active
 
 - name: AppArmor | Check if the php-fpm profile exists
@@ -16,11 +19,13 @@
   register: __postfixadmin_apparmor_profile_stat
 
 - name: AppArmor | Manage the rules of PostfixAdmin
-  when:
-    - __postfixadmin_apparmor_active.stat.exists
-    - __postfixadmin_apparmor_profile_stat.stat.exists
+  when: __postfixadmin_apparmor_profile_stat.stat.exists
   vars:
     __postfixadmin_apparmor_disabled: '{{ __postfixadmin_apparmor_mode.results[0].stat.exists }}'
+    # Nothing loads the profile while AppArmor is inactive or the profile is
+    # disabled; the boot or the enabling loads it with the rules on disk
+    __postfixadmin_apparmor_loaded: >-
+      {{ __postfixadmin_apparmor_active.stat.exists and not __postfixadmin_apparmor_disabled | bool }}
   block:
     # A disabled profile is not loaded; one in force-complain is loaded in
     # complain mode
@@ -89,8 +94,20 @@
         - __postfixadmin_apparmor_disabled | bool
         - __postfixadmin_apparmor_deployed is changed or __postfixadmin_apparmor_removed is changed
 
-    # A reload that failed or did not happen (an interrupted run) is
-    # repeated on the next run, also when the rules are unchanged then
+    - name: AppArmor | Report the rules while AppArmor is inactive
+      ansible.builtin.debug:
+        msg: >-
+          AppArmor is not active ({{ __postfixadmin_apparmor_active_path }} does not
+          exist); the rules in {{ __postfixadmin_apparmor_rules | dirname }} apply
+          once it is, usually with the next boot.
+      when:
+        - not __postfixadmin_apparmor_active.stat.exists
+        - __postfixadmin_apparmor_deployed is changed or __postfixadmin_apparmor_removed is changed
+
+    # A reload that failed or did not happen (an interrupted run, AppArmor
+    # not active yet) is repeated on the next run with AppArmor active, also
+    # when the rules are unchanged then: the first active run loads and
+    # validates the rules written while AppArmor was inactive
     - name: AppArmor | Check for a pending reload
       ansible.builtin.stat:
         path: '{{ __postfixadmin_apparmor_pending }}'
@@ -111,7 +128,7 @@
     # PHP-FPM needs them. Running workers get the replaced profile at once.
     - name: AppArmor | Load the rules
       when:
-        - not __postfixadmin_apparmor_disabled | bool
+        - __postfixadmin_apparmor_loaded | bool
         - >-
           __postfixadmin_apparmor_deployed is changed or __postfixadmin_apparmor_removed is changed
           or __postfixadmin_apparmor_pending_stat.stat.exists

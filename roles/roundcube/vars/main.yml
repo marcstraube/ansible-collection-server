@@ -287,6 +287,8 @@ __roundcube_logrotate_file: '/etc/logrotate.d/roundcube'
 # directory it includes
 __roundcube_apparmor_profile: '/etc/apparmor.d/php-fpm'
 __roundcube_apparmor_rules: '/etc/apparmor.d/php-fpm.d/roundcube'
+# Exists while AppArmor is active (securityfs)
+__roundcube_apparmor_active_path: '/sys/kernel/security/apparmor'
 # Marker of a reload that has not succeeded yet (the parser skips dot files)
 __roundcube_apparmor_pending: '/etc/apparmor.d/php-fpm.d/.roundcube.reload-pending'
 

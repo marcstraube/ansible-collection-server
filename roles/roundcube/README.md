@@ -640,10 +640,11 @@ AppArmor as active, and an `apparmor_parser` that compiles without loading),
 verify checks the rules of converge, that the profile compiles with them, the
 single reload, a profile that does not load (the run fails, the rules before
 the run stay, a new rules file is removed) with new rules and with the toggle
-off (the whole role), the reload the next run repeats in both cases, a host
-without AppArmor or without the profile, a disabled profile (no reload), a
-profile in force-complain (`-C`), check mode, and paths with spaces, special
-characters and a symlink.
+off (the whole role), the reload the next run repeats in both cases,
+AppArmor inactive (the whole role: the rules are written, nothing is
+reloaded, the next active run reloads), a host without the profile, a
+disabled profile (no reload), a profile in force-complain (`-C`), check
+mode, and paths with spaces, special characters and a symlink.
 The `postgresql` scenario and EL (with a stand-in profile in `mariadb`) get no
 rules. AppArmor does not enforce anything in the containers: whether the
 rules are sufficient is not part of the scenarios.
@@ -863,11 +864,11 @@ The `apparmor` package of Arch Linux ships the profile `php-fpm`
 (`/etc/apparmor.d/php-fpm`) in enforce mode. It grants PHP-FPM no files of
 an application: without rules of its own Roundcube answers with HTTP 403
 (`Unable to open primary script`). Debian ships the same profile in complain
-mode with the optional package `apparmor-profiles`. Where AppArmor is active
-and the profile exists, the role writes the rules of Roundcube to
-`/etc/apparmor.d/php-fpm.d/roundcube`, which the profile includes, and reloads
-the profile (`apparmor_parser -r`); running workers get the new rules at
-once. EL uses SELinux and gets no rules.
+mode with the optional package `apparmor-profiles`. Where the profile
+exists, the role writes the rules of Roundcube to
+`/etc/apparmor.d/php-fpm.d/roundcube`, which the profile includes; where AppArmor
+is active, it also reloads the profile (`apparmor_parser -r`), and running
+workers get the new rules at once. EL uses SELinux and gets no rules.
 
 | Path                                                                 | Access            |
 | -------------------------------------------------------------------- | ----------------- |
@@ -899,6 +900,13 @@ logs a warning on every request when it may not read it.
   the role writes or removes the file and reports that the rules apply once
   the profile is enabled. A profile in `/etc/apparmor.d/force-complain` is
   reloaded in complain mode (`apparmor_parser -r -C`).
+- While AppArmor is not active (on Arch Linux until the first boot with the
+  AppArmor kernel parameter), the rules are in place from the first run and
+  take effect once AppArmor is active: the boot that activates it loads the
+  profile with them. The role reloads nothing then, reports that the rules
+  apply once AppArmor is active and sets the marker of the pending reload:
+  the first run with AppArmor active reloads the profile once, which also
+  shows a rule that does not load.
 - The rules name the real paths: the role resolves symlinks (a CA file, a
   directory above the installation) when it runs.
 - All PHP-FPM pools of the host share the profile, so the rules apply to
