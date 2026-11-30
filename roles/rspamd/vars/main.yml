@@ -28,8 +28,15 @@ __rspamd_log_dir: '/var/log/rspamd'
 __rspamd_staging_dir: '{{ __rspamd_config_dir }}/ansible-staging'
 
 # DKIM keys of the role, '<domain>.<selector>.key' with the public record
-# in '<domain>.<selector>.txt'
-__rspamd_dkim_dir: '{{ __rspamd_db_dir }}/dkim'
+# in '<domain>.<selector>.txt'. Outside the data directory: the tmpfiles.d
+# of the Arch Linux package hands everything below it to the service user
+# at every boot.
+__rspamd_dkim_dir: '{{ __rspamd_config_dir }}/dkim'
+
+# tmpfiles.d of the package (Arch Linux) and the file of the role with the
+# same name, which replaces it
+__rspamd_tmpfiles_package: '/usr/lib/tmpfiles.d/rspamd.conf'
+__rspamd_tmpfiles_file: '/etc/tmpfiles.d/rspamd.conf'
 
 # openssl rebuilds the public DKIM record of a key without one; the
 # package has this name on every platform

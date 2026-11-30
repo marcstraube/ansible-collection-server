@@ -172,25 +172,107 @@
           - (__verify_extra.content | b64decode) is search('openphish_enabled = false;')
         fail_msg: '{{ __verify_extra.content | b64decode }}'
 
-    - name: Verify | Stat the DKIM keys
+    #
+    # tmpfiles.d
+    #
+    # The Arch Linux package ships a tmpfiles.d that sets the data and log
+    # directories to 0755 and hands everything below them to the service
+    # user; the role replaces it. Applied as at boot, the directories and
+    # the DKIM keys keep the modes and owners of the role. The packages of
+    # Debian and EL ship none.
+    #
+
+    - name: Verify | Stat the tmpfiles.d of the package and of the role
       ansible.builtin.stat:
         path: '{{ item }}'
       loop:
-        - /var/lib/rspamd/dkim
-        - /var/lib/rspamd/dkim/example.com.molecule.key
-        - /var/lib/rspamd/dkim/example.org.2026.key
-        - /var/lib/rspamd/dkim/example.com.molecule.txt
-      register: __verify_dkim
+        - /usr/lib/tmpfiles.d/rspamd.conf
+        - /etc/tmpfiles.d/rspamd.conf
+      register: __verify_tmpfiles
 
-    - name: Verify | Assert the DKIM keys belong to the service user only
+    - name: Verify | Assert the role replaced the tmpfiles.d of the package where it ships one
       ansible.builtin.assert:
         that:
-          - __verify_dkim.results[0].stat.mode == '0750'
-          - __verify_dkim.results[0].stat.gr_name == __verify_user
-          - __verify_dkim.results[1].stat.mode == '0600'
-          - __verify_dkim.results[1].stat.pw_name == __verify_user
-          - __verify_dkim.results[2].stat.mode == '0600'
-          - __verify_dkim.results[3].stat.exists
+          - __verify_tmpfiles.results | map(attribute='stat.exists') | list
+            == ([true, true] if ansible_facts['os_family'] == 'Archlinux' else [false, false])
+          - __verify_tmpfiles.results[1].stat.mode | default('0644') == '0644'
+        fail_msg: "{{ __verify_tmpfiles.results | map(attribute='stat') | list | to_json }}"
+
+    # The lines the file of the role replaces; a change of the package file
+    # shows up here instead of being masked by the replacement
+    - name: Verify | Read the tmpfiles.d of the package
+      ansible.builtin.slurp:
+        src: /usr/lib/tmpfiles.d/rspamd.conf
+      register: __verify_tmpfiles_package
+      when: __verify_tmpfiles.results[0].stat.exists
+
+    - name: Verify | Assert the lines of the tmpfiles.d of the package
+      ansible.builtin.assert:
+        that:
+          - __verify_lines
+            == ['d /run/rspamd 0755 rspamd rspamd -',
+                'd /var/lib/rspamd 0755 rspamd rspamd -',
+                'Z /var/lib/rspamd - rspamd rspamd -',
+                'd /var/log/rspamd 0755 rspamd rspamd -',
+                'Z /var/log/rspamd - rspamd rspamd -']
+        fail_msg: '{{ __verify_lines }}'
+      vars:
+        __verify_lines: >-
+          {{ (__verify_tmpfiles_package.content | b64decode).splitlines()
+             | reject('match', '\s*#') | map('regex_replace', '\s+', ' ') | map('trim') | select | list }}
+      when: __verify_tmpfiles.results[0].stat.exists
+
+    - name: Verify | Read the tmpfiles.d of the role
+      ansible.builtin.slurp:
+        src: /etc/tmpfiles.d/rspamd.conf
+      register: __verify_tmpfiles_role
+      when: __verify_tmpfiles.results[1].stat.exists
+
+    - name: Verify | Assert the lines of the tmpfiles.d of the role
+      ansible.builtin.assert:
+        that:
+          - __verify_lines
+            == ['d /run/rspamd 0755 rspamd rspamd -',
+                'd /var/lib/rspamd 0750 rspamd rspamd -',
+                'Z /var/lib/rspamd - rspamd rspamd -',
+                'd /var/log/rspamd 0750 rspamd rspamd -',
+                'Z /var/log/rspamd - rspamd rspamd -']
+        fail_msg: '{{ __verify_lines }}'
+      vars:
+        __verify_lines: >-
+          {{ (__verify_tmpfiles_role.content | b64decode).splitlines()
+             | reject('match', '#') | select | list }}
+      when: __verify_tmpfiles.results[1].stat.exists
+
+    # By name: the file of the highest priority, as at boot
+    - name: Verify | Apply the tmpfiles.d of rspamd
+      ansible.builtin.command:
+        argv: [systemd-tmpfiles, --create, rspamd.conf]
+      changed_when: false
+      when: __verify_tmpfiles.results[1].stat.exists
+
+    - name: Verify | Stat the data and log directories and the DKIM keys
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /var/lib/rspamd
+        - /var/log/rspamd
+        - /etc/rspamd/dkim
+        - /etc/rspamd/dkim/example.com.molecule.key
+        - /etc/rspamd/dkim/example.org.2026.key
+        - /etc/rspamd/dkim/example.com.molecule.txt
+      register: __verify_dkim
+
+    - name: Verify | Assert the directories and the DKIM keys keep the modes and owners of the role
+      ansible.builtin.assert:
+        that:
+          - __verify_dkim.results[0:2] | map(attribute='stat.mode') | list == ['0750', '0750']
+          - __verify_dkim.results[0:2] | map(attribute='stat.pw_name') | unique == [__verify_user]
+          - __verify_dkim.results[0:2] | map(attribute='stat.gr_name') | unique == [__verify_user]
+          - __verify_dkim.results[2:5] | map(attribute='stat.mode') | list == ['0750', '0640', '0640']
+          - __verify_dkim.results[2:6] | map(attribute='stat.pw_name') | unique == ['root']
+          - __verify_dkim.results[2:6] | map(attribute='stat.gr_name') | unique == [__verify_user]
+          - __verify_dkim.results[5].stat.mode == '0644'
         fail_msg: "{{ __verify_dkim.results | map(attribute='stat') | list | to_json }}"
 
     - name: Verify | Gather service facts
@@ -466,7 +548,7 @@
 
     - name: Verify | Read the public records
       ansible.builtin.slurp:
-        src: '/var/lib/rspamd/dkim/{{ item }}.txt'
+        src: '/etc/rspamd/dkim/{{ item }}.txt'
       loop:
         - example.com.molecule
         - example.org.2026
@@ -660,7 +742,7 @@
 
     - name: Verify | Checksum the keys before the second run
       ansible.builtin.stat:
-        path: '/var/lib/rspamd/dkim/{{ item }}'
+        path: '/etc/rspamd/dkim/{{ item }}'
         checksum_algorithm: sha256
       loop:
         - example.com.molecule.key
@@ -671,7 +753,7 @@
     # the record from the private key
     - name: Verify | Remove the public record of example.com
       ansible.builtin.file:
-        path: /var/lib/rspamd/dkim/example.com.molecule.txt
+        path: /etc/rspamd/dkim/example.com.molecule.txt
         state: absent
 
     - name: Verify | Run the role again  # noqa: role-name[path]
@@ -680,7 +762,7 @@
 
     - name: Verify | Checksum the keys after the second run
       ansible.builtin.stat:
-        path: '/var/lib/rspamd/dkim/{{ item }}'
+        path: '/etc/rspamd/dkim/{{ item }}'
         checksum_algorithm: sha256
       loop:
         - example.com.molecule.key
@@ -689,7 +771,7 @@
 
     - name: Verify | Read the rebuilt public record of example.com
       ansible.builtin.slurp:
-        src: /var/lib/rspamd/dkim/example.com.molecule.txt
+        src: /etc/rspamd/dkim/example.com.molecule.txt
       register: __verify_dkim_rebuilt
 
     - name: Verify | Assert the rebuilt record matches the one of dkim_keygen

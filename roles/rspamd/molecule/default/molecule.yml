@@ -2,9 +2,9 @@
 # rspamd with Valkey (marcstraube.server.valkey), clamd
 # (marcstraube.common.clamav) and a Postfix that uses the milter, all on one
 # instance (prepare.yml). A check run precedes converge, another one follows
-# idempotence; side_effect runs the targeted package update; verify sends
-# GTUBE, a clean message, EICAR, a message that fails DMARC and a message
-# from the signing network through Postfix, trains Bayes through the
+# idempotence; side_effect runs the targeted package update; verify applies
+# the tmpfiles.d, sends GTUBE, a clean message, EICAR, a message that fails
+# DMARC and a message from the signing network through Postfix, trains Bayes through the
 # controller, checks the DMARC actions, the password handling, the rejected
 # settings and configuration and the DNS report. Each platform
 # publishes the test resolver of the instance (dnsmasq on port 53) on its

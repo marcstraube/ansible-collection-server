@@ -2,10 +2,12 @@
 # One RSA key per domain and selector, created with rspamadm dkim_keygen
 # when it does not exist; an existing key is never replaced. A new selector
 # creates a new key next to the old one. The public record goes into
-# '<domain>.<selector>.txt' for the DNS report. The directory is closed to
-# everyone but root and the service group, the keys belong to the service
-# user (rspamd reads them in its workers). Check mode on a new host has no
-# rspamadm and no service user.
+# '<domain>.<selector>.txt' for the DNS report. The directory and the keys
+# belong to root and are readable by the service group only: rspamd reads
+# the keys in its workers, but cannot replace or delete them. They live in
+# /etc/rspamd, outside the data directory, whose contents the tmpfiles.d of
+# the Arch Linux package hands to the service user at every boot. Check
+# mode on a new host has no rspamadm and no service user.
 
 - name: DKIM | Create the key directory
   ansible.builtin.file:
@@ -56,13 +58,13 @@
   when: not ansible_check_mode
 
 # Check mode skips a key that would only be created by the real run
-- name: DKIM | Restrict the keys to the service user
+- name: DKIM | Restrict the keys to root and the service group
   ansible.builtin.file:
     path: '{{ __rspamd_dkim_dir }}/{{ item.item.domain | lower }}.{{ item.item.selector }}.key'
     state: file
-    owner: '{{ __rspamd_user }}'
+    owner: root
     group: '{{ __rspamd_group }}'
-    mode: '0600'
+    mode: '0640'
   loop: '{{ __rspamd_dkim_keygen.results | default([]) | rejectattr("skipped", "defined") | list }}'
   loop_control:
     label: '{{ item.item.selector }}._domainkey.{{ item.item.domain | lower }}'

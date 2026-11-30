@@ -1,0 +1,13 @@
+{{ ansible_managed | comment }}
+# Replaces {{ __rspamd_tmpfiles_package }} of the package: the same lines,
+# with the data and log directories closed to others. The recursive Z lines
+# stay: since the DKIM keys are in {{ __rspamd_dkim_dir }}, both directories
+# hold only files of the service (statistics, history, hyperscan cache,
+# log), and Z hands back the ones a command run as root created.
+{# The lines of the package file are pinned in molecule/default/verify.yml,
+   so a change of it fails the scenario. #}
+d /run/rspamd 0755 {{ __rspamd_user }} {{ __rspamd_group }} -
+d {{ __rspamd_db_dir }} 0750 {{ __rspamd_user }} {{ __rspamd_group }} -
+Z {{ __rspamd_db_dir }} - {{ __rspamd_user }} {{ __rspamd_group }} -
+d {{ __rspamd_log_dir }} 0750 {{ __rspamd_user }} {{ __rspamd_group }} -
+Z {{ __rspamd_log_dir }} - {{ __rspamd_user }} {{ __rspamd_group }} -
