@@ -9,12 +9,15 @@
 # it needs that file and leaves it alone otherwise. Removed rules apply as
 # soon as the profile is reloaded, before Dovecot is reconfigured later in
 # the run. Debian 13 ships the profiles as extra
-# profiles only (not in /etc/apparmor.d); a host without AppArmor or without
-# the profiles needs no rules.
+# profiles only (not in /etc/apparmor.d); a host without the profiles needs
+# no rules. The rules are written whenever a profile exists: on Arch Linux
+# AppArmor becomes active only with the boot after the common apparmor role
+# set the kernel parameter, and that boot loads the profiles with them. Only
+# the reload needs AppArmor active.
 
 - name: AppArmor | Check if AppArmor is active
   ansible.builtin.stat:
-    path: /sys/kernel/security/apparmor
+    path: '{{ __dovecot_apparmor_active_path }}'
   register: __dovecot_apparmor_active
 
 - name: AppArmor | Check which Dovecot profiles exist
@@ -22,7 +25,6 @@
     path: '{{ __dovecot_apparmor_profile_dir }}/{{ item }}'
   loop: '{{ __dovecot_apparmor_profiles }}'
   register: __dovecot_apparmor_profile_stat
-  when: __dovecot_apparmor_active.stat.exists
 
 - name: AppArmor | Manage the rules for Dovecot
   when: __dovecot_apparmor_existing | length > 0
@@ -106,8 +108,10 @@
              | map(attribute='item') | reject('in', __dovecot_apparmor_owned)
              | select('in', __dovecot_apparmor_wanted) | list }}
 
-    # Marked before any file changes, so an interrupted run reloads the
-    # profiles on the next run; cleared at the end
+    # Marked before any file changes, also while AppArmor is inactive, so
+    # the next run with AppArmor active reloads (and validates) the
+    # profiles after an interrupted run or rules written while it was
+    # inactive; cleared after a successful reload
     - name: AppArmor | Check for a pending reload
       ansible.builtin.stat:
         path: '{{ __dovecot_apparmor_pending }}'
@@ -183,11 +187,24 @@
           {{ __dovecot_apparmor_changed | select('in', __dovecot_apparmor_disabled) | list }}
       when: __dovecot_apparmor_changed_disabled | length > 0
 
+    - name: AppArmor | Report the rules while AppArmor is inactive
+      ansible.builtin.debug:
+        msg: >-
+          AppArmor is not active ({{ __dovecot_apparmor_active_path }} does not
+          exist); the rules in {{ __dovecot_apparmor_rules_dir }} apply once it
+          is, usually with the next boot.
+      when:
+        - not __dovecot_apparmor_active.stat.exists
+        - __dovecot_apparmor_changed | length > 0
+
     # Runs immediately, not as a handler: the rules are in place before
     # Dovecot starts or reloads. Running processes get the replaced
     # profiles at once. A profile that does not load leaves the others
-    # loaded with their new rules.
+    # loaded with their new rules. Nothing to load while AppArmor is
+    # inactive: the boot that activates it loads the profiles with the
+    # rules on disk, and the marker makes the next run reload them.
     - name: AppArmor | Load the rules
+      when: __dovecot_apparmor_active.stat.exists
       vars:
         __dovecot_apparmor_reloads: >-
           {{ (__dovecot_apparmor_existing if __dovecot_apparmor_pending_stat.stat.exists

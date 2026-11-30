@@ -41,6 +41,8 @@ __postfixadmin_config_file: '{{ __postfixadmin_config_dir }}/config.local.php'
 # directory it includes
 __postfixadmin_apparmor_profile: '/etc/apparmor.d/php-fpm'
 __postfixadmin_apparmor_rules: '/etc/apparmor.d/php-fpm.d/postfixadmin'
+# Exists while AppArmor is active (securityfs)
+__postfixadmin_apparmor_active_path: '/sys/kernel/security/apparmor'
 # Marker of a reload that has not succeeded yet (the parser skips dot files)
 __postfixadmin_apparmor_pending: '/etc/apparmor.d/php-fpm.d/.postfixadmin.reload-pending'
 

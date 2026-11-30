@@ -3,9 +3,9 @@
 # profiles (Arch Linux): the rules of converge, the compiled profiles,
 # profiles that do not load (new, unchanged and removed rules, with the
 # reload repeated by the next run), files of the administrator, the toggle
-# (the whole role), a host without AppArmor or without a profile, a
-# disabled profile and one in force-complain, check mode and the rules
-# that depend on the variables. The variants run tasks/apparmor.yml alone.
+# and AppArmor inactive (both the whole role), a host without a profile, a
+# disabled profile and one in force-complain, check mode and the rules that
+# depend on the variables. The variants run tasks/apparmor.yml alone.
 # Every step that breaks the host restores it in an always section, so a
 # failed assertion leaves the instance usable for the next verify. Ends
 # with the rules and the log of converge in place.
@@ -182,17 +182,66 @@
     state: absent
 
 #
-# No rules without AppArmor (/sys/kernel/security/apparmor) or without the
-# profile
+# AppArmor inactive (the first run on Arch Linux, before the boot with the
+# kernel parameter): the whole role writes the rules the toggle off removed,
+# loads nothing and marks the reload as pending; the next run with
+# AppArmor active reloads every profile once
 #
 
-- name: Verify | Run the AppArmor tasks on a host without them
+- name: Verify | Read the calls of apparmor_parser before the inactive run
+  ansible.builtin.slurp:
+    src: '{{ __verify_apparmor_log }}'
+  register: __verify_apparmor_before_inactive
+
+- name: Verify | Include dovecot role with AppArmor inactive  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+  vars:
+    __dovecot_apparmor_active_path: '/nonexistent/molecule-apparmor'
+
+- name: Verify | Read the AppArmor rules after the inactive run
+  ansible.builtin.include_tasks: apparmor_rules.yml
+
+- name: Verify | Stat the pending reload after the inactive run
+  ansible.builtin.stat:
+    path: '{{ __verify_apparmor_pending }}'
+  register: __verify_apparmor_inactive_pending
+
+- name: Verify | Assert the rules were written while AppArmor is inactive
+  ansible.builtin.assert:
+    that:
+      - __verify_apparmor_rules == __verify_apparmor_converge
+      - __dovecot_apparmor_deployed.results | selectattr('changed') | map(attribute='item') | sort
+        == __verify_apparmor_expected.keys() | sort
+      - __verify_apparmor_calls == (__verify_apparmor_before_inactive.content | b64decode).splitlines()
+      - __verify_apparmor_inactive_pending.stat.exists
+    fail_msg: '{{ __verify_apparmor_rules | to_json }} {{ __verify_apparmor_calls | to_json }}'
+
+- name: Verify | Include the AppArmor tasks with AppArmor active again  # noqa: role-name[path]
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../..'
+    tasks_from: apparmor.yml
+
+- name: Verify | Check the reload after AppArmor became active
+  ansible.builtin.include_tasks: apparmor_reloaded.yml
+  vars:
+    __verify_apparmor_case: 'inactive'
+
+# Back to the state of the toggle off for the cases below
+- name: Verify | Remove the rules of the inactive run
+  ansible.builtin.file:
+    path: '{{ __verify_apparmor_dir }}/{{ item }}'
+    state: absent
+  loop: '{{ __verify_apparmor_profiles }}'
+
+#
+# No rules without the profile
+#
+
+- name: Verify | Run the AppArmor tasks on a host without the lmtp profile
   ansible.builtin.include_tasks: apparmor_missing.yml
-  loop:
-    - /sys/kernel/security/apparmor
-    - /etc/apparmor.d/usr.lib.dovecot.lmtp
-  loop_control:
-    loop_var: __verify_apparmor_missing
+  vars:
+    __verify_apparmor_missing: /etc/apparmor.d/usr.lib.dovecot.lmtp
 
 #
 # Disabled profile and force-complain

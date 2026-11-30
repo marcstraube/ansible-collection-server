@@ -717,12 +717,13 @@ file, profiles that do not load (new rules that loaded stay, the others go
 back to their state before the run, removed rules stay removed) and the
 reload of every profile the next run repeats, the toggle off (the whole
 role) with a file of the administrator that stays, a file of the
-administrator the role needs (the run fails before any change), a host
-without AppArmor or without a profile, a disabled profile (no reload), a
-profile in force-complain (`-C`), check mode, and the rules that depend on
-the variables (mail root, TLS files, database socket and CA files, spam
-training off, no global Sieve scripts) with spaces, special characters and
-a symlink in the paths. Every step that breaks the instance restores it
+administrator the role needs (the run fails before any change), AppArmor
+inactive (the whole role: the rules are written, nothing is reloaded, the
+next active run reloads), a host without a profile, a disabled profile (no
+reload), a profile in force-complain (`-C`), check mode, and the rules that
+depend on the variables (mail root, TLS files, database socket and CA
+files, spam training off, no global Sieve scripts) with spaces, special
+characters and a symlink in the paths. Every step that breaks the instance restores it
 also when an assertion fails. Debian (no Dovecot profiles), EL
 (a stand-in profile) and the `postgresql` scenario get no rules. AppArmor
 does not enforce anything in the containers: whether the rules are
@@ -854,10 +855,10 @@ enforce mode (`/etc/apparmor.d/usr.sbin.dovecot`,
 configuration they deny files the processes need: without rules of its own
 LMTP cannot read the global Sieve scripts, and every delivery is deferred
 (`451 4.2.0 Temporarily unable to access necessary Sieve scripts`). Every
-profile includes `/etc/apparmor.d/local/<profile>` if it exists. Where
-AppArmor is active and a profile exists, the role writes its rules to these
-files and reloads the profiles (`apparmor_parser -r`) before Dovecot starts
-or reloads; running processes get the new rules at once. Debian 13 ships the
+profile includes `/etc/apparmor.d/local/<profile>` if it exists. Where a
+profile exists, the role writes its rules to these files; where AppArmor is
+active, it also reloads the profiles (`apparmor_parser -r`) before Dovecot
+starts or reloads, and running processes get the new rules at once. Debian 13 ships the
 profiles as extra profiles only (`/usr/share/apparmor/extra-profiles`, not
 loaded); EL uses SELinux. Neither gets rules.
 
@@ -940,6 +941,13 @@ TCP listeners and the `dovecot_submission_host` connection need no rules
   the role writes or removes its file and reports that the rules apply once
   the profile is enabled. A profile in `/etc/apparmor.d/force-complain` is
   reloaded in complain mode (`apparmor_parser -r -C`).
+- While AppArmor is not active (on Arch Linux until the first boot with the
+  AppArmor kernel parameter), the rules are in place from the first run and
+  take effect once AppArmor is active: the boot that activates it loads the
+  profiles with them. The role reloads nothing then, reports that the rules
+  apply once AppArmor is active and sets the marker of the pending reload:
+  the first run with AppArmor active reloads the profiles once, which also
+  shows a rule that does not load.
 - The rules name the real paths: the role resolves symlinks (mail root,
   TLS and CA files, socket directory) when it runs. A TLS or CA file that
   is a symlink gets a rule for the configured path and one for its target
