@@ -168,9 +168,11 @@ postfix_submission_enabled: true
 # Port 465 with implicit TLS
 postfix_submissions_enabled: true
 
-# Remove the Received header with the address of the client from mail sent
-# through submission
-postfix_submission_hide_client: false
+# Remove the headers with the address of the client from mail sent through
+# submission: the Received header of the authenticated client and the headers
+# webmail software adds with the address of the browser (see README). The
+# address stays in the mail log.
+postfix_submission_hide_client: true
 
 # Cipher properties whose suites submission and submissions refuse up to
 # TLS 1.2 (smtpd_tls_mandatory_exclude_ciphers of the two services, OpenSSL

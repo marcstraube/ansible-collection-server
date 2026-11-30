@@ -3,8 +3,9 @@
 # mariadb role of this collection; Postfix and Dovecot connect through the
 # socket of the platform ('localhost'), verify also runs the Postfix
 # lookups over TCP with TLS (db.example.com, certificate verified). The
-# Received header of submission stays (postfix_submission_hide_client
-# off), the postgresql scenario removes it.
+# headers with the client address stay on mail from submission
+# (postfix_submission_hide_client off), the postgresql scenario removes
+# them.
 driver:
   name: podman
 platforms:
