@@ -583,9 +583,13 @@ and their removal, the submission login and the LMTP delivery in the mail log,
 and the DNS report (the TLSA record of the test certificate, compared with
 the hash community.crypto computes, present next to a second record of
 another key, left out for a certificate that cannot be read, and the
-`reuse_key` check of a certbot certificate fixture). `mariadb` also runs the lookups over TCP with TLS
-(`db.example.com`, `tls_verify_cert`) against a MariaDB server with the test
-certificate, for a user that may only connect with TLS.
+`reuse_key` check of a certbot certificate fixture; without
+`postfix_dns_addresses`, a link-local IPv6 and a private IPv4 address of the
+host get no address and PTR records, and the report says why, a host
+without IPv6 gets no note for it). `mariadb`
+also runs the lookups over TCP with TLS (`db.example.com`, `tls_verify_cert`)
+against a MariaDB server with the test certificate, for a user that may only
+connect with TLS.
 
 `split` reads the lookups over TCP with TLS (`verify-full`), delivers over
 the LMTP TCP listener, authenticates through the SASL TCP listener, and checks
@@ -725,8 +729,15 @@ controller with `community.general.dig`, reported as `PRESENT`, `MISSING` or
 | PTR of every address          | `postfix_myhostname` (forward-confirmed reverse DNS)       |
 | `_25._tcp.<myhostname>. TLSA` | `3 1 1 <hash>` with `postfix_dns_tlsa_enabled`             |
 
-`postfix_dns_addresses` defaults to the default IPv4 and IPv6 address of the
-host, which is wrong behind NAT: set the public addresses there. The PTR
+Without `postfix_dns_addresses` the role takes the default IPv4 and IPv6
+address of the host, but only a public one. A private, shared
+(carrier-grade NAT), loopback or link-local IPv4 address and a unique
+local, loopback or link-local IPv6 address never hold a valid record: on a
+host whose global IPv6 address is not active yet, the default IPv6 address
+is the link-local `fe80::` one. A family whose address is not public gets
+no address and PTR records, and the report says so; a family the host has
+no address of gets none either, without a note. Behind NAT, set the public
+addresses in `postfix_dns_addresses`; the role takes them as they are. The PTR
 record belongs to the owner of the address (provider, hoster). An empty
 answer looks the same for a missing record and a resolver that does not
 answer; when nothing at all is found the role warns about the resolver. When

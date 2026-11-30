@@ -69,6 +69,7 @@
   ansible.builtin.set_fact:
     __postfix_dns_report: >-
       {{ __postfix_dns_records | map('combine', {'status': 'unchecked', 'found': []}) | list }}
+    __postfix_dns_notes: '{{ __postfix_dns_address_notes }}'
     __postfix_dns_error: ''
 
 - name: DNS | Check records
@@ -164,6 +165,14 @@
       {%- endfor -%}
       {{ ns.lines }}
   when: __postfix_dns_records | length > 0
+
+# Without postfix_dns_addresses only the public default addresses of the
+# host count (never a link-local or private one); a family without one gets
+# no address and PTR records
+- name: DNS | Report the address records left out
+  ansible.builtin.debug:
+    msg: '{{ __postfix_dns_notes }}'
+  when: __postfix_dns_notes | length > 0
 
 - name: DNS | Warn about the failed check
   ansible.builtin.debug:

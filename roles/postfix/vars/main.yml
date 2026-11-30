@@ -322,12 +322,54 @@ __postfix_milter_probes: >-
 # DNS
 #
 
+# The default IPv4 and IPv6 address of the host
+__postfix_dns_host_addresses: >-
+  {{ ([ansible_facts['default_ipv4']['address'] | default('')]
+      + [ansible_facts['default_ipv6']['address'] | default('')]) | select | list }}
+
+# Addresses that never hold a public record
+__postfix_dns_local_patterns:
+  # IPv4: this network, private (RFC 1918), loopback
+  - '^(0|10|127)[.]'
+  - '^172[.](1[6-9]|2[0-9]|3[01])[.]'
+  - '^192[.]168[.]'
+  # IPv4: shared address space (RFC 6598, carrier-grade NAT), link-local
+  - '^100[.](6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])[.]'
+  - '^169[.]254[.]'
+  # IPv6: unspecified, loopback, IPv4-mapped
+  - '^::1?$'
+  - '^::ffff:'
+  # IPv6: unique local (fc00::/7), link-local (fe80::/10)
+  - '^f[cd]'
+  - '^fe[89ab]'
+__postfix_dns_local_regex: "{{ '(?i)' ~ __postfix_dns_local_patterns | join('|') }}"
+
 # Addresses the A, AAAA and PTR records must hold: postfix_dns_addresses, or
-# the default IPv4 and IPv6 address of the host
+# the default addresses of the host that are public
 __postfix_dns_addresses: >-
   {{ postfix_dns_addresses if postfix_dns_addresses | length > 0
-     else ([ansible_facts['default_ipv4']['address'] | default('')]
-           + [ansible_facts['default_ipv6']['address'] | default('')]) | select | list }}
+     else __postfix_dns_host_addresses | reject('match', __postfix_dns_local_regex) | list }}
+
+# Families whose default address is not public (postfix_dns_addresses
+# empty): their address and PTR records are left out, and the report says
+# why. A family the host has no address of gets no note.
+__postfix_dns_address_notes: >-
+  {%- set ns = namespace(notes=[]) -%}
+  {%- if postfix_dns_addresses | length == 0 -%}
+  {%- for family, type in [['IPv4', 'A'], ['IPv6', 'AAAA']] -%}
+  {%- set local = __postfix_dns_host_addresses | select('match', __postfix_dns_local_regex)
+        | select('search', ':' if family == 'IPv6' else '^[^:]*$') | list -%}
+  {%- if local | length > 0
+        and __postfix_dns_addresses | select('search', ':' if family == 'IPv6' else '^[^:]*$')
+            | list | length == 0 -%}
+  {%- set ns.notes = ns.notes + ['The host has no public ' ~ family ~ ' address ('
+        ~ local | join(', ') ~ ' is not public): the ' ~ type ~ ' and PTR records of '
+        ~ family ~ ' are left out.'
+        ~ ' Set postfix_dns_addresses to the public addresses of the MTA.'] -%}
+  {%- endif -%}
+  {%- endfor -%}
+  {%- endif -%}
+  {{ ns.notes }}
 
 # Packages of the TLSA hash (postfix_dns_tlsa_enabled)
 __postfix_dns_tlsa_packages:

@@ -980,6 +980,82 @@
           - __postfix_dns_report | length == 11
         fail_msg: '{{ __postfix_dns_error }} {{ __postfix_dns_report }}'
 
+    # Without postfix_dns_addresses: the default addresses of the host, of
+    # which only public ones count. A link-local IPv6 address (as on a host
+    # whose global address is not active yet) gets no AAAA and PTR record,
+    # a private IPv4 address no A and PTR record; the report says why.
+    - name: Verify | Run DNS check with the default addresses of the host  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: dns.yml
+      vars:
+        mta_enabled: false
+        postfix_dns_addresses: []
+        __postfix_dns_host_addresses: ['192.0.2.20', 'fe80::20']
+
+    - name: Verify | Assert the link-local address was left out
+      ansible.builtin.assert:
+        that:
+          - __postfix_dns_error == ''
+          - __verify_report == __verify_expected
+          - __postfix_dns_notes | length == 1
+          - __postfix_dns_notes[0] is search('no public IPv6 address [(]fe80::20 is not public[)]')
+          - __postfix_dns_notes[0] is search('AAAA and PTR records of IPv6 are left out')
+        fail_msg: '{{ __postfix_dns_notes | to_json }} {{ __postfix_dns_report | to_json }}'
+      vars:
+        __verify_report: >-
+          {{ dict(__postfix_dns_report | map(attribute='type')
+                  | zip(__postfix_dns_report | map(attribute='name')) | map('join', ' ')
+                  | zip(__postfix_dns_report | map(attribute='status'))) }}
+        __verify_expected:
+          MX example.com: 'present'
+          TXT example.com: 'present'
+          MX example.org: 'different'
+          TXT example.org: 'different'
+          MX missing.example.com: 'missing'
+          TXT missing.example.com: 'missing'
+          A mail.example.com: 'present'
+          PTR 192.0.2.20: 'present'
+          TLSA _25._tcp.mail.example.com: 'present'
+
+    - name: Verify | Run DNS check with a private IPv4 address only  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: dns.yml
+      vars:
+        mta_enabled: false
+        postfix_dns_check_enabled: false
+        postfix_dns_addresses: []
+        __postfix_dns_host_addresses: ['10.0.2.100']
+
+    # No IPv6 address at all: no note for IPv6
+    - name: Verify | Assert no address records were expected
+      ansible.builtin.assert:
+        that:
+          - __postfix_dns_report | selectattr('type', 'in', ['A', 'AAAA', 'PTR']) | list | length == 0
+          - __postfix_dns_notes | length == 1
+          - __postfix_dns_notes[0] is search('no public IPv4 address [(]10.0.2.100 is not public[)]')
+        fail_msg: '{{ __postfix_dns_notes | to_json }} {{ __postfix_dns_report | to_json }}'
+
+    - name: Verify | Run DNS check with a public IPv4 address only  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: dns.yml
+      vars:
+        mta_enabled: false
+        postfix_dns_check_enabled: false
+        postfix_dns_addresses: []
+        __postfix_dns_host_addresses: ['192.0.2.20']
+
+    - name: Verify | Assert the records of the IPv4 address without a note
+      ansible.builtin.assert:
+        that:
+          - __postfix_dns_report | selectattr('type', 'in', ['A', 'AAAA', 'PTR'])
+            | map(attribute='record') | list
+            == ['mail.example.com. IN A 192.0.2.20', '192.0.2.20 IN PTR mail.example.com.']
+          - __postfix_dns_notes | length == 0
+        fail_msg: '{{ __postfix_dns_notes | to_json }} {{ __postfix_dns_report | to_json }}'
+
     #
     # Package Update (side_effect.yml)
     #
