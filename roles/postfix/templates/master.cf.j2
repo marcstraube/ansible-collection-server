@@ -43,7 +43,8 @@
 {% endif %}
 {% if postfix_submission_hide_client | bool %}
 {{ service('submission-cleanup', 'unix', 'n', '-', '-', '0', 'cleanup',
-           ['header_checks=regexp:' ~ __postfix_submission_header_checks_file]) }}
+           ['header_checks=regexp:' ~ __postfix_submission_header_checks_file,
+            'mime_header_checks=', 'nested_header_checks=']) }}
 {% endif %}
 {{ service('pickup', 'unix', 'n', '-', '60', '1', 'pickup') }}
 {{ service('cleanup', 'unix', 'n', '-', '-', '0', 'cleanup') }}

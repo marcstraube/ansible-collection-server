@@ -258,7 +258,7 @@ domains:
 | ---------------------------------------- | --------- | ---------------------------------------------------- |
 | `postfix_submission_enabled`             | `true`    | Port 587 with STARTTLS                               |
 | `postfix_submissions_enabled`            | `true`    | Port 465 with implicit TLS                           |
-| `postfix_submission_hide_client`         | `false`   | Remove the `Received` header with the client address |
+| `postfix_submission_hide_client`         | `true`    | Remove the headers with the client address           |
 | `postfix_sender_permissions`             | `{}`      | Further logins per sender address (shared mailboxes) |
 | `postfix_submission_tls_exclude_ciphers` | see below | Cipher properties refused on 465/587 up to TLS 1.2   |
 
@@ -270,6 +270,32 @@ domains and the entries of `postfix_sender_permissions`. A catch-all alias
 (`@example.com`) makes its targets owners of every address of the domain
 without an owner of its own. Port 25 has no authentication, and
 `postfix_mynetworks` never relays through submission.
+
+Mail from submission carries the address of the client it was sent from:
+Postfix records it in the `Received` header of the authenticated session,
+and webmail software that submits for its users adds the address of the
+browser in a header of its own. Every recipient could read it, so the two
+ports pass their mail through a cleanup service of their own
+(`submission-cleanup`) that removes these headers:
+
+- `Received` of the authenticated client (`with ESMTPSA` and its variants)
+- `X-Forward` (SOGo)
+- `X-Originating-IP` (other webmail software)
+- `Received` of an HTTP request (`with HTTP`, Roundcube with
+  `http_received_header`)
+
+The list is complete: a header other software adds with the address passes
+unchanged and is turned off there. The address stays in the mail log: smtpd
+logs the client of every session with its login, and the service logs each
+removed webmail header as a `strip:` record with the queue ID. Mail that
+arrives on port 25 keeps these headers, and so does a message attached to
+submitted mail (a forwarded message, an abuse report).
+
+The service has `header_checks` of its own and empty `mime_header_checks`
+and `nested_header_checks`: these three set in `postfix_extra_main_cf` apply
+to the other mail, not to mail from submission (`body_checks` apply to
+both). `postfix_submission_hide_client: false` sends the mail of the two
+ports through the common cleanup service and keeps the headers.
 
 A shared mailbox (`support@example.com`, see the dovecot role) owns its own
 address. Read access to it never allows sending as it; the logins that may
@@ -454,6 +480,8 @@ of `marcstraube.common.pki`; for renewals of the certbot timer set
 
 A parameter of `postfix_extra_main_cf` replaces the one the role writes; a
 list is joined with a comma and a space, `true`/`false` become `yes`/`no`.
+Header checks set here do not reach mail from submission while
+`postfix_submission_hide_client` is on (see [Submission](#submission)).
 
 The role renders `main.cf` and `master.cf` into
 `/etc/postfix/ansible-staging` and checks them there before they replace the
@@ -569,7 +597,9 @@ replacing the entry of the package alias file (and the package entry restored
 in side effect), submission on 587 and 465 (`AUTH` before STARTTLS refused,
 wrong password, sender of another user, alias, alias domain, shared mailbox
 with and without `postfix_sender_permissions`, no relaying from `mynetworks`
-without login), the removed or kept `Received` header, the quota-status
+without login), the removed or kept headers with the client address on both
+ports (kept on port 25 and in an attached message in both cases, the removed
+webmail headers in the mail log), the quota-status
 rejection, TLS 1.1 refused and TLS 1.2 accepted on 465 and 587 (the TLS
 library of EL refuses TLS 1.1 on the client side; there the configuration is
 checked), the excluded cipher suites of 465 and 587 only (`postconf -P`), a

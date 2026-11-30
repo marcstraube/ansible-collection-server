@@ -296,12 +296,44 @@
     - name: Verify | Run the SMTP sessions
       ansible.builtin.include_tasks: tasks/smtp.yml
       vars:
+        # Every message carries the headers webmail software adds with the
+        # address of the browser
         __verify_message: |
           From: {sender}
           To: {rcpt}
           Subject: {subject}
+          X-Forward: 192.0.2.10
+          X-Originating-IP: [192.0.2.10]
+          Received: from [192.0.2.10] by webmail.example.com with HTTP (HTTP/1.1 POST); Mon, 2 Jan 2023 12:00:00 +0000
 
           Test message of the postfix molecule scenario.
+        # A forwarded message: the attached one has headers with a client
+        # address of its own
+        __verify_message_forward: |
+          From: {sender}
+          To: {rcpt}
+          Subject: {subject}
+          X-Forward: 192.0.2.10
+          X-Originating-IP: [192.0.2.10]
+          Received: from [192.0.2.10] by webmail.example.com with HTTP (HTTP/1.1 POST); Mon, 2 Jan 2023 12:00:00 +0000
+          MIME-Version: 1.0
+          Content-Type: multipart/mixed; boundary="verify"
+
+          --verify
+          Content-Type: text/plain
+
+          Forwarded message of the postfix molecule scenario.
+          --verify
+          Content-Type: message/rfc822
+
+          Received: from [192.0.2.20] by mail.example.net with ESMTPSA id 0123456789; Mon, 2 Jan 2023 12:00:00 +0000
+          From: carol@example.net
+          To: alice@example.com
+          Subject: attached
+          X-Originating-IP: [192.0.2.20]
+
+          Attached message.
+          --verify--
         __verify_sessions:
           # Port 25 from the internet: existing mailbox, alias, alias domain,
           # unknown recipient, relaying
@@ -360,7 +392,7 @@
             auth: ['alice@example.com', "{{ __molecule_passwords['alice@example.com'] }}"]
             mail_from: 'alice@example.com'
             rcpt: ['bob@example.com', 'dave@example.net']
-            data: "{{ __verify_message | replace('{sender}', 'alice@example.com')
+            data: "{{ __verify_message_forward | replace('{sender}', 'alice@example.com')
                       | replace('{rcpt}', 'bob@example.com') | replace('{subject}', 'submission-' ~ __verify_run) }}"
           submissions:
             host: '127.0.0.1'
@@ -602,20 +634,72 @@
              | select('search', 'postfix/lmtp.[0-9]+.: [0-9A-Za-z]+: to=<bob@example[.]com>, .*status=sent ')
              | list }}
 
-    - name: Verify | Read the headers of the submitted message
+    - name: Verify | Read the headers of the submitted messages
       ansible.builtin.command:
-        argv: [doveadm, fetch, '-u', 'bob@example.com', hdr, header, subject, 'submission-{{ __verify_run }}']
+        argv: [doveadm, fetch, '-u', 'bob@example.com', hdr, header, subject, '{{ item }}-{{ __verify_run }}']
+      loop: [submission, submissions]
       register: __verify_submitted_header
       changed_when: false
 
-    - name: Verify | Assert the Received header of the client
+    # The Received header of the authenticated client and the headers of
+    # webmail software, on 587 and 465: all removed or all kept
+    - name: Verify | Assert the headers with the client address
       ansible.builtin.assert:
         that:
-          - >-
-            (__verify_submitted_header.stdout is not search('with (E|UTF8)SMTPS?A '))
-            if postfix_submission_hide_client | bool
-            else (__verify_submitted_header.stdout is search('with (E|UTF8)SMTPS?A '))
-        fail_msg: '{{ __verify_submitted_header.stdout }}'
+          - (item.stdout is search('with (E|UTF8)SMTPS?A ')) != __verify_hidden
+          - (item.stdout is search('(?m)^X-Forward:')) != __verify_hidden
+          - (item.stdout is search('(?m)^X-Originating-IP:')) != __verify_hidden
+          - (item.stdout is search('with HTTP [(]')) != __verify_hidden
+        fail_msg: '{{ item.stdout }}'
+      loop: '{{ __verify_submitted_header.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+      vars:
+        __verify_hidden: '{{ postfix_submission_hide_client | bool }}'
+
+    # STRIP logs the removed webmail headers with the queue ID
+    - name: Verify | Assert the removed webmail headers are in the mail log
+      ansible.builtin.assert:
+        that:
+          - (__verify_strip_lines | select('search', 'header X-Forward:[ ]192[.]0[.]2[.]10') | list | length >= 2)
+            == __verify_hidden
+          - (__verify_strip_lines | select('search', 'header X-Originating-IP:[ ]') | list | length >= 2)
+            == __verify_hidden
+          - (__verify_strip_lines | select('search', 'header Received:[ ]from .192[.]0[.]2[.]10. ') | list
+             | length >= 2) == __verify_hidden
+        fail_msg: '{{ __verify_strip_lines | join(" | ") }}'
+      vars:
+        __verify_hidden: '{{ postfix_submission_hide_client | bool }}'
+        __verify_strip_lines: >-
+          {{ __verify_mail_log.stdout_lines | select('search', 'postfix/cleanup.[0-9]+.: [0-9A-Za-z]+: strip: ')
+             | list }}
+
+    - name: Verify | Read the body of the submitted message
+      ansible.builtin.command:
+        argv: [doveadm, fetch, '-u', 'bob@example.com', body, header, subject, 'submission-{{ __verify_run }}']
+      register: __verify_submitted_body
+      changed_when: false
+
+    - name: Verify | Assert the attached message keeps its headers
+      ansible.builtin.assert:
+        that:
+          - __verify_submitted_body.stdout is search('(?m)^Received:.* with ESMTPSA id 0123456789;')
+          - __verify_submitted_body.stdout is search('(?m)^X-Originating-IP:[ ]\\[192[.]0[.]2[.]20\\]')
+        fail_msg: '{{ __verify_submitted_body.stdout }}'
+
+    - name: Verify | Read the headers of the message from port 25
+      ansible.builtin.command:
+        argv: [doveadm, fetch, '-u', 'alice@example.com', hdr, header, subject, 'inbound-{{ __verify_run }}']
+      register: __verify_inbound_header
+      changed_when: false
+
+    - name: Verify | Assert mail from port 25 keeps the headers
+      ansible.builtin.assert:
+        that:
+          - __verify_inbound_header.stdout is search('(?m)^X-Forward:[ ]192[.]0[.]2[.]10$')
+          - __verify_inbound_header.stdout is search('(?m)^X-Originating-IP:[ ]\\[192[.]0[.]2[.]10\\]$')
+          - __verify_inbound_header.stdout is search('by webmail[.]example[.]com with HTTP [(]')
+        fail_msg: '{{ __verify_inbound_header.stdout }}'
 
     # defer_transports keeps mail for other domains in the queue
     - name: Verify | Read the queue
