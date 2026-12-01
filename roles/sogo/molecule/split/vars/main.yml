@@ -12,8 +12,6 @@ __molecule_passwords:
   support@example.com: 'support-Secret-42'
   dave@example.com: 'dave-Secret-42'
 __molecule_carol_new_password: 'carol-Changed-77'
-__molecule_sieve_admin: 'sieveadmin'
-__molecule_sieve_admin_password: 'sieve-Admin-42'
 
 # The client of verify talks to nginx on the SOGo container by its name
 __molecule_mail_host: 'sogo-split-sogo'
@@ -111,9 +109,6 @@ dovecot_shared_mailboxes:
   - owner: 'support@example.com'
     user: 'alice@example.com'
     rights: 'lrws'
-dovecot_master_users:
-  - name: '{{ __molecule_sieve_admin }}'
-    password: '{{ __molecule_sieve_admin_password }}'
 
 #
 # SOGo host: nginx, podman and SOGo
@@ -183,8 +178,6 @@ sogo_mail_domain: 'example.com'
 sogo_imap_server: 'imaps://sogo-split-backend:993'
 sogo_smtp_server: 'smtp://sogo-split-backend:587/?tls=YES'
 sogo_sieve_server: 'sieve://sogo-split-backend:4190/?tls=YES'
-sogo_sieve_admin_username: '{{ __molecule_sieve_admin }}'
-sogo_sieve_admin_password: '{{ __molecule_sieve_admin_password }}'
 # Off by default (README); the scenarios test the password change
 sogo_password_change_enabled: true
 # Low limits keep the brute-force test of verify short

@@ -1,8 +1,8 @@
 ---
 # Backend (Debian 13): PostgreSQL with TLS, PostfixAdmin, Postfix and
-# Dovecot with the test CA, the master user and the test resolver. SOGo host
-# (Rocky Linux 10): podman with the tmpfs storage of the sogo user, the test
-# CA in the trust store and nginx with the certificate of its name.
+# Dovecot with the test CA and the test resolver. SOGo host (Rocky Linux
+# 10): podman with the tmpfs storage of the sogo user, the test CA in the
+# trust store and nginx with the certificate of its name.
 - name: Prepare — Backend
   hosts: backend
   gather_facts: true

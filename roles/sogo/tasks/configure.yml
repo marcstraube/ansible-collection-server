@@ -3,9 +3,9 @@
 # run creates are skipped there (the directory task reports the change).
 #
 # The configuration directory is readable by the sogo group only: sogo.conf
-# holds the database passwords, sieve.creds the Sieve administrator. On
-# Rocky Linux the container mounts the directory read-only; the host group
-# sogo maps onto the sogo group of the image there.
+# holds the database passwords. On Rocky Linux the container mounts the
+# directory read-only; the host group sogo maps onto the sogo group of the
+# image there.
 
 - name: Configure | Create the configuration directory
   ansible.builtin.file:
@@ -48,25 +48,6 @@
   when:
     - __sogo_defaults_file | length > 0
     - not __sogo_check_mode_install | default(false) | bool
-
-- name: Configure | Deploy the Sieve administrator credentials
-  ansible.builtin.copy:
-    content: '{{ sogo_sieve_admin_username }}:{{ sogo_sieve_admin_password }}'
-    dest: '{{ __sogo_sieve_creds_file }}'
-    owner: root
-    group: '{{ __sogo_group }}'
-    mode: '0640'
-  no_log: true
-  when:
-    - __sogo_sieve_admin_set | bool
-    - not __sogo_check_mode_install | default(false) | bool
-    - not (ansible_check_mode and (__sogo_config_dir_result | default({})) is changed)
-
-- name: Configure | Remove the Sieve administrator credentials
-  ansible.builtin.file:
-    path: '{{ __sogo_sieve_creds_file }}'
-    state: absent
-  when: not __sogo_sieve_admin_set | bool
 
 # libpq takes TLS settings from the environment only (SOGo has no setting
 # for them); the drop-in adds it to the unit of the package

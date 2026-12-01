@@ -1,16 +1,15 @@
 ---
-# Test environment of the postgresql and mariadb scenarios, everything on one
-# instance as on a single mail host: the database server of molecule_db_type,
-# PostfixAdmin with the test accounts, the SOGo view and the read-only user
-# of SOGo (roles of this collection, PHP through marcstraube.common.php),
-# Postfix, Dovecot with ManageSieve, a shared mailbox and the Sieve
-# administrator, nginx with the site of the README, the test CA in the trust
-# store and the test resolver. Rocky Linux gets podman
-# (marcstraube.common.podman) and a tmpfs for the podman storage of the sogo
-# user; Arch Linux the AUR build user. Debian starts with the oldest SOGo
-# release of the mirror (with package files of the release before it from
-# snapshot.debian.org when the mirror has one release only), so side_effect
-# has an update to install.
+# Test environment of the postgresql and mariadb scenarios, everything on
+# one instance as on a single mail host: the database server of
+# molecule_db_type, PostfixAdmin with the test accounts, the SOGo view and
+# the read-only user of SOGo (roles of this collection, PHP through
+# marcstraube.common.php), Postfix, Dovecot with ManageSieve and a shared
+# mailbox, nginx with the site of the README, the test CA in the trust store
+# and the test resolver. Rocky Linux gets podman (marcstraube.common.podman)
+# and a tmpfs for the podman storage of the sogo user; Arch Linux the AUR
+# build user. Debian starts with the oldest SOGo release of the mirror (with
+# package files of the release before it from snapshot.debian.org when the
+# mirror has one release only), so side_effect has an update to install.
 - name: Prepare
   hosts: all
   gather_facts: true

@@ -4,9 +4,8 @@
 # Dovecot in a second one (Debian 13) on a podman network. SOGo reaches the
 # databases over TCP with TLS (sslmode verify-full against the test CA; the
 # PostgreSQL server accepts the SOGo users only with TLS), IMAP, submission
-# and ManageSieve of the other container with TLS by its name, and the
-# Sieve administrator is a Dovecot master user there. verify runs the
-# checks of the postgresql scenario with the database and Dovecot on the
+# and ManageSieve of the other container with TLS by its name. verify runs
+# the checks of the postgresql scenario with the database and Dovecot on the
 # second container. Both containers run in one job: the scenario needs both
 # platforms at once.
 driver:

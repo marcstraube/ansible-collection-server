@@ -6,9 +6,6 @@
 Description={{ __sogo_job.description }}
 Documentation=https://www.sogo.nu/support/documentation.html
 After=network.target {{ __sogo_service_name }}
-{% if __sogo_job.name == 'sogo-vacation-messages' %}
-ConditionPathExists={{ __sogo_sieve_creds_file }}
-{% endif %}
 
 [Service]
 Type=oneshot

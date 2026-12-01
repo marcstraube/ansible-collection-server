@@ -21,8 +21,8 @@ SOGo reaches Dovecot and Postfix with TLS by default, the databases with
 - Debian installs the distribution package, Arch Linux builds the AUR
   packages, Rocky Linux runs a local container image with the Debian package
   under the `sogo` user (rootless podman)
-- The periodic jobs (session expiry, e-mail alarms, the end of out-of-office
-  replies, the optional backup) run as systemd timers
+- The periodic jobs (session expiry, e-mail alarms, the optional backup) run
+  as systemd timers
 - memcached is installed and enabled when SOGo uses it on the same host
 - The web server is not managed by the role: sogod listens on
   `127.0.0.1:20000`, the web server of the host serves the static
@@ -366,47 +366,20 @@ and mode); the run shows no diff of it, because it holds passwords.
 | `sogo_session_timeout`               | `60`    | Minutes without activity until a session ends      |
 | `sogo_expire_sessions_timer_enabled` | `true`  | `sogo-tool expire-sessions` every minute           |
 | `sogo_ealarms_timer_enabled`         | `true`  | E-mail alarms (`sogo-ealarms-notify` every minute) |
-| `sogo_autoreply_timer_enabled`       | `true`  | `sogo-tool update-autoreply` every 5 minutes       |
-| `sogo_sieve_admin_username`          | `''`    | Sieve administrator for `update-autoreply`         |
-| `sogo_sieve_admin_password`          | `''`    | Its password (store it in the vault)               |
 
 The jobs run as systemd timers (`sogo-expire-sessions.timer`,
-`sogo-ealarms-notify.timer`, `sogo-vacation-messages.timer`) under the `sogo`
-user instead of the cron files of the packages (Arch Linux has no cron by
-default); the commented cron file of the Debian package stays unused. On
-Rocky Linux every job runs in a container of the image of its own, with
-the mounts and the environment of the service.
+`sogo-ealarms-notify.timer`) under the `sogo` user instead of the cron files
+of the packages (Arch Linux has no cron by default); the commented cron file
+of the Debian package stays unused. On Rocky Linux every job runs in a
+container of the image of its own, with the mounts and the environment of
+the service.
 
-`sogo-tool update-autoreply` activates out-of-office replies on their start
-date and ends them on their end date. It logs in to ManageSieve as every user
-with vacation settings, so it needs an administrator that may log in as
-another user: a Dovecot master user. The dovecot role creates it with
-`dovecot_master_users` (see
-[Master Users](https://github.com/marcstraube/ansible-collection-server/blob/main/roles/dovecot/README.md#master-users));
-set the same name and password here:
-
-```yaml
-# Dovecot host
-dovecot_managesieve_enabled: true
-dovecot_master_users:
-  - name: 'sieveadmin'
-    password: '{{ vault_sogo_sieve_admin_password }}'
-    # The addresses SOGo connects from
-    allow_nets:
-      - '192.0.2.25'
-
-# SOGo host
-sogo_sieve_admin_username: 'sieveadmin'
-sogo_sieve_admin_password: '{{ vault_sogo_sieve_admin_password }}'
-```
-
-By default the master user may log in to ManageSieve only (the Molecule
-scenarios check that an IMAP master login is refused). Within ManageSieve it
-can still log in as every user and, with a `redirect` filter, forward the
-future mail of every user; restrict it to the addresses of SOGo with
-`allow_nets`. Its password is in `/etc/sogo/sieve.creds` (`0640`,
-`root:sogo`): readable by root and the group `sogo`. Without the
-credentials the timer is stopped and the file removed.
+Out-of-office replies need no job: SOGo writes their start and end dates as
+`currentdate` tests into the Sieve script when the Sieve server offers the
+`date` and `relational` extensions, as Dovecot 2.4 does on every platform of
+the dovecot role. `sogo-tool update-autoreply`, which SOGo needs only for a
+Sieve server without them, does not run; the role does not enable the
+`sogo-vacation-messages` units of the AUR package.
 
 ### Backup
 
@@ -454,31 +427,30 @@ the inventory):
 ansible-playbook site.yml --tags sogo -e sogo_restore=sogo-20260101-030000
 ```
 
-The role first takes a fresh backup (the backup script never rotates the
-set named for the restore; with nothing to save, as on an empty database,
-the restore goes on without one), then restores every user file of the set
-with `sogo-tool restore`: all folders, replacing their current content
-(`-F ALL`), and the preferences (`-p`, with the Sieve administrator also
-the Sieve script). A user of the set that the user source no longer knows
-is skipped (unless the output reports an error besides the "user '…' not
-found" line, so a user named `errors@example.com` is still just skipped);
-the run lists the skipped users in a warning. When no user of
-the set could be restored, the run fails: an unreachable user source
-answers "not found" for every user. A failure of the backup taken first
-aborts the restore before anything is changed. The folders get new IDs,
-and memcached would still hand out the old ones (SOGo answers 404 for the
-restored objects): whenever a restore command ran, the role restarts a
+The role first takes a fresh backup (the backup script never rotates the set
+named for the restore; with nothing to save, as on an empty database, the
+restore goes on without one), then restores every user file of the set with
+`sogo-tool restore`: all folders, replacing their current content
+(`-F ALL`), and the preferences (`-p`). A user of the set that the user
+source no longer knows is skipped (unless the output reports an error
+besides the "user '…' not found" line, so a user named `errors@example.com`
+is still just skipped); the run lists the skipped users in a warning. When
+no user of the set could be restored, the run fails: an unreachable user
+source answers "not found" for every user. A failure of the backup taken
+first aborts the restore before anything is changed. The folders get new
+IDs, and memcached would still hand out the old ones (SOGo answers 404 for
+the restored objects): whenever a restore command ran, the role restarts a
 memcached on this host, restarts SOGo and waits for it, also when a later
-user failed, and then sends `flush_all` to a memcached on another host
-(the run fails when that host does not answer OK within 20 seconds, with
-the answer, "timed out" or "closed the connection" in the message). The
-message also says whether the restore is complete. When no user failed for
-real and at least one was restored, it is: do **not** run it again (it
-would take another backup and restore once more). When a user failed for
-real, the message names those users; when no user was restored at all, it
-names the users the user source does not know: then the restore is not
-complete, fix the cause and run it again. Either way, flush the cache by
-hand from a host that reaches memcached, or restart memcached there:
+user failed, and then sends `flush_all` to a memcached on another host (the
+run fails when that host does not answer OK within 20 seconds, with the
+answer, "timed out" or "closed the connection" in the message). The message
+also says whether the restore is complete. When no user failed for real and
+at least one was restored, it is: do **not** run it again (it would take
+another backup and restore once more). When a user failed for real, the
+message names those users; when no user was restored at all, it names the
+users the user source does not know: then the restore is not complete, fix
+the cause and run it again. Either way, flush the cache by hand from a host
+that reaches memcached, or restart memcached there:
 
 ```bash
 printf 'flush_all\r\nquit\r\n' | nc mc.example.com 11211
@@ -488,6 +460,14 @@ When a user fails for real, the run ends with that error, also when other
 users of the set were unknown (with a failed flush to another host, with the
 flush message naming the failed users). A set without any user file is refused
 before anything changes.
+
+The restore of the preferences brings back the filters, forwarding and
+out-of-office reply in SOGo, not the Sieve script SOGo generated from them:
+that script is a file in the home of the user in the mail storage of Dovecot
+(`~/sieve`), outside the backup set, and stays as it is. Restore the mail
+storage from the same point in time as the set, or let the user save the
+preferences in SOGo once, which writes the script again. The run names the
+users whose preferences it restored in a message.
 
 A single user or folder
 is restored by hand with the same tool (on Rocky Linux with the command
@@ -499,15 +479,15 @@ sudo -u sogo sogo-tool restore -f Calendar/personal /var/lib/sogo/backups/sogo-2
 
 ## Tags
 
-| Tag              | Description                                           |
-| ---------------- | ----------------------------------------------------- |
-| `sogo`           | All tasks of the role                                 |
-| `sogo:install`   | Packages or image, targeted update, memcached         |
-| `sogo:database`  | Database and owner (`sogo_db_create`)                 |
-| `sogo:configure` | `sogo.conf`, defaults, Sieve credentials, trust store |
-| `sogo:backup`    | Backup script and units                               |
-| `sogo:restore`   | Restore of `sogo_restore`                             |
-| `sogo:service`   | Units, timers, service                                |
+| Tag              | Description                                   |
+| ---------------- | --------------------------------------------- |
+| `sogo`           | All tasks of the role                         |
+| `sogo:install`   | Packages or image, targeted update, memcached |
+| `sogo:database`  | Database and owner (`sogo_db_create`)         |
+| `sogo:configure` | `sogo.conf`, defaults, trust store            |
+| `sogo:backup`    | Backup script and units                       |
+| `sogo:restore`   | Restore of `sogo_restore`                     |
+| `sogo:service`   | Units, timers, service                        |
 
 ## Example Playbook
 
@@ -529,8 +509,6 @@ sudo -u sogo sogo-tool restore -f Calendar/personal /var/lib/sogo/backups/sogo-2
         sogo_imap_server: 'imaps://mail.example.com:993'
         sogo_smtp_server: 'smtp://mail.example.com:587/?tls=YES'
         sogo_sieve_server: 'sieve://mail.example.com:4190/?tls=YES'
-        sogo_sieve_admin_username: 'sieveadmin'
-        sogo_sieve_admin_password: '{{ vault_sogo_sieve_admin_password }}'
         sogo_timezone: 'Europe/Berlin'
     - role: marcstraube.server.nginx
 ```
@@ -557,10 +535,10 @@ Trixie, Rocky 9, Rocky 10), `split` (Rocky 10 and Debian Trixie, two
 containers)
 
 Prepare sets up the database, PostfixAdmin with test accounts and the SOGo
-view, Postfix, Dovecot with ManageSieve, a shared mailbox and a master user,
-nginx with the site of [Web Server](#web-server), a test CA in the trust
-store and a dnsmasq test resolver (`mail.example.com`). Arch Linux builds the
-AUR packages in converge, which takes a while; Rocky Linux keeps the podman
+view, Postfix, Dovecot with ManageSieve and a shared mailbox, nginx with the
+site of [Web Server](#web-server), a test CA in the trust store and a
+dnsmasq test resolver (`mail.example.com`). Arch Linux builds the AUR
+packages in converge, which takes a while; Rocky Linux keeps the podman
 storage of the `sogo` user on a tmpfs. Debian starts with the oldest SOGo
 release of the repositories.
 
@@ -574,13 +552,14 @@ resource and the `.well-known` redirects through nginx, the login of a
 PostfixAdmin account with an `{ARGON2ID}` hash and a rejected password, a
 password change in SOGo stored as `{ARGON2ID}` that Dovecot accepts (and the
 old password refused), the IMAP folders and the shared mailbox through SOGo,
-a message sent through SOGo and delivered to the recipient, a CalDAV event, a
-CardDAV contact, a filter written through ManageSieve, the timers and one run
-of every job, and the update: on Debian the new release with one restart by
-the role, on Rocky Linux the new image in the container and in the web
-resources, on Arch Linux no change. `postgresql` also checks ActiveSync,
-`mariadb` the database connection with TLS (the reader of the view may only
-connect with TLS) and the backup with its rotation.
+a message sent through SOGo and delivered to the recipient, a CalDAV event,
+a CardDAV contact, a filter and an out-of-office reply with its end date
+written through ManageSieve, the timers and one run of every job, and the
+update: on Debian the new release with one restart by the role, on Rocky
+Linux the new image in the container and in the web resources, on Arch Linux
+no change. `postgresql` also checks ActiveSync, `mariadb` the database
+connection with TLS (the reader of the view may only connect with TLS) and
+the backup with its rotation.
 
 `split` runs the same checks with SOGo in the container of Rocky Linux 10
 and PostgreSQL, PostfixAdmin, Postfix and Dovecot in a Debian container: the
@@ -835,14 +814,13 @@ fails the same way; build that release with `makepkg --nocheck` as
 
 Debian logs to `/var/log/sogo/sogo.log` (the unit of the package), Arch
 Linux and Rocky Linux to the journal (`journalctl -u sogo`). The jobs log
-to the journal of their units (`journalctl -u sogo-vacation-messages`).
+to the journal of their units (`journalctl -u sogo-expire-sessions`).
 
 ### Removing State
 
-The role removes what it can identify from the current variables: the Sieve
-credentials without an administrator, the environment drop-in and the copy
-of the database CA without `sogo_db_tls`. Turning the role off leaves SOGo,
-its database and the image installed.
+The role removes what it can identify from the current variables: the
+environment drop-in and the copy of the database CA without `sogo_db_tls`.
+Turning the role off leaves SOGo, its database and the image installed.
 
 ## References
 
@@ -851,7 +829,7 @@ Related roles:
 - [marcstraube.server.postfixadmin](https://github.com/marcstraube/ansible-collection-server/blob/main/roles/postfixadmin/README.md)
   — users and the SOGo view (`postfixadmin_sogo_view_enabled`, `postfixadmin_db_readers`)
 - [marcstraube.server.dovecot](https://github.com/marcstraube/ansible-collection-server/blob/main/roles/dovecot/README.md)
-  — IMAP, ManageSieve, shared mailboxes, the Sieve administrator
+  — IMAP, ManageSieve, shared mailboxes
 - [marcstraube.server.postfix](https://github.com/marcstraube/ansible-collection-server/blob/main/roles/postfix/README.md)
   — submission for the mail SOGo sends
 - [marcstraube.server.postgresql](https://github.com/marcstraube/ansible-collection-server/blob/main/roles/postgresql/README.md)
@@ -875,7 +853,7 @@ External:
 - [SOGo source](https://github.com/Alinto/sogo)
 - [Debian package](https://tracker.debian.org/pkg/sogo)
 - [AUR package](https://aur.archlinux.org/packages/sogo)
-- [Dovecot master users](https://doc.dovecot.org/main/core/config/auth/master_users.html)
+- [Sieve extensions of Dovecot](https://doc.dovecot.org/main/core/config/sieve/overview.html)
 
 ## License
 

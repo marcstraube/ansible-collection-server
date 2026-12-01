@@ -16,7 +16,6 @@
   loop:
     - /etc/sogo
     - /etc/sogo/sogo.conf
-    - /etc/sogo/sieve.creds
   register: __verify_config_stat
 
 - name: Verify | Assert owner and mode of the configuration
@@ -24,7 +23,6 @@
     that:
       - __verify_config_stat.results[0].stat.mode == '0750'
       - __verify_config_stat.results[1].stat.mode == '0640'
-      - __verify_config_stat.results[2].stat.mode == '0640'
       - __verify_config_stat.results | map(attribute='stat.pw_name') | unique | list == ['root']
       - __verify_config_stat.results | map(attribute='stat.gr_name') | unique | list == ['sogo']
     fail_msg: '{{ __verify_config_stat.results | map(attribute="stat") | list | to_json }}'
@@ -448,8 +446,9 @@
       - __verify_sieve.stdout is search('fileinto')
     fail_msg: '{{ __verify_filter.stdout }} {{ __verify_sieve.stdout }}'
 
-# An out-of-office reply that ended yesterday; the vacation job below logs in
-# to ManageSieve as the Sieve administrator for alice and removes it
+# An out-of-office reply that ended before yesterday; Dovecot offers the
+# date and relational extensions, so SOGo writes the end date as a
+# currentdate test into the script and no job has to remove the reply
 - name: Verify | Save an expired out-of-office reply of alice through SOGo
   ansible.builtin.command:
     argv: "{{ __verify_client | split + ['vacation', '--user', 'alice@example.com', '--subject', 'molecule-filter'] }}"
@@ -465,41 +464,20 @@
   register: __verify_sieve_vacation
   changed_when: false
 
-- name: Verify | Assert SOGo wrote the out-of-office reply
+- name: Verify | Assert SOGo wrote the out-of-office reply with its end date
   ansible.builtin.assert:
     that:
       - (__verify_vacation.stdout | from_json).status == 200
       - __verify_sieve_vacation.stdout is search('molecule-vacation')
+      - __verify_vacation_end | length == 1
+      - __verify_vacation_end[0] < ansible_facts['date_time']['date']
+      - __verify_sieve_vacation.stdout is search('molecule-filter')
     fail_msg: '{{ __verify_vacation.stdout }} {{ __verify_sieve_vacation.stdout }}'
-
-# The master user of the Sieve administrator is limited to ManageSieve
-- name: Verify | Authenticate the Sieve administrator as alice
-  ansible.builtin.command:
-    argv:
-      - doveadm
-      - auth
-      - test
-      - -x
-      - 'service={{ item }}'
-      - -M
-      - '{{ __molecule_sieve_admin }}'
-      - alice@example.com
-      - '{{ __molecule_sieve_admin_password }}'
-  loop:
-    - sieve
-    - imap
-  delegate_to: '{{ __verify_backend | default(inventory_hostname) }}'
-  register: __verify_master
-  changed_when: false
-  failed_when: false
-  no_log: true
-
-- name: Verify | Assert the master login works for ManageSieve only
-  ansible.builtin.assert:
-    that:
-      - __verify_master.results[0].rc == 0
-      - __verify_master.results[1].rc != 0
-    fail_msg: 'Master login results (sieve, imap): {{ __verify_master.results | map(attribute="rc") | list }}'
+  vars:
+    # The end date of the reply (two days ago), before today
+    __verify_vacation_end: >-
+      {{ __verify_sieve_vacation.stdout
+         | regex_findall('currentdate :value "le" "date" "([0-9]{4}-[0-9]{2}-[0-9]{2})"') }}
 
 #
 # Periodic jobs
@@ -511,7 +489,6 @@
   loop:
     - sogo-expire-sessions
     - sogo-ealarms-notify
-    - sogo-vacation-messages
   register: __verify_timers
   changed_when: false
   failed_when: __verify_timers.stdout != 'active'
@@ -527,7 +504,6 @@
   loop:
     - sogo-expire-sessions
     - sogo-ealarms-notify
-    - sogo-vacation-messages
 
 - name: Verify | Read the results of the jobs
   ansible.builtin.command:
@@ -535,25 +511,9 @@
   loop:
     - sogo-expire-sessions
     - sogo-ealarms-notify
-    - sogo-vacation-messages
   register: __verify_jobs
   changed_when: false
   failed_when: __verify_jobs.stdout != 'success'
-
-- name: Verify | Read the Sieve script after the vacation job
-  ansible.builtin.command:
-    argv: ['doveadm', 'sieve', 'get', '-u', 'alice@example.com', 'sogo']
-  delegate_to: '{{ __verify_backend | default(inventory_hostname) }}'
-  register: __verify_sieve_after_job
-  changed_when: false
-
-- name: Verify | Assert the vacation job ended the out-of-office reply
-  ansible.builtin.assert:
-    that:
-      - __verify_sieve_after_job.stdout is not search('molecule-vacation')
-      - __verify_sieve_after_job.stdout is search('molecule-filter')
-    fail_msg: '{{ __verify_sieve_after_job.stdout }}'
-    success_msg: 'sogo-tool update-autoreply logged in as the Sieve administrator and removed the reply'
 
 #
 # ActiveSync

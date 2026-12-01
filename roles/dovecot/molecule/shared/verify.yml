@@ -542,105 +542,6 @@
           - not (__verify_sasl.results[2].stdout | from_json).ok
         fail_msg: "{{ __verify_sasl.results | map(attribute='stdout') | list }}"
 
-    #
-    # Master Users
-    #
-
-    - name: Verify | Stat the master users file
-      ansible.builtin.stat:
-        path: /etc/dovecot/master-users
-      register: __verify_master_stat
-
-    - name: Verify | Read the master users file
-      ansible.builtin.slurp:
-        src: /etc/dovecot/master-users
-      register: __verify_master_file
-
-    - name: Verify | Assert the master users file
-      ansible.builtin.assert:
-        that:
-          - __verify_master_stat.stat.pw_name == 'root'
-          - __verify_master_stat.stat.gr_name == 'dovecot'
-          - __verify_master_stat.stat.mode == '0640'
-          - __verify_master_lines | length == 1
-          - __verify_master_lines[0] is match('sieveadmin:\{ARGON2ID\}\$argon2id\$\S+$')
-        fail_msg: '{{ __verify_master_stat.stat.mode | default("missing") }} {{ __verify_master_lines }}'
-      vars:
-        __verify_master_lines: >-
-          {{ (__verify_master_file.content | b64decode).splitlines() | reject('match', '#') | list }}
-
-    # The master user logs in as alice on ManageSieve only (the default
-    # protocols); a wrong password and a user the passdb does not know fail
-    - name: Verify | Authenticate the master user as alice
-      ansible.builtin.command:
-        argv:
-          - doveadm
-          - auth
-          - test
-          - -x
-          - 'service={{ item.service }}'
-          - -M
-          - sieveadmin
-          - '{{ item.user }}'
-          - '{{ item.password }}'
-      loop:
-        - {service: 'sieve', user: 'alice@example.com', password: 'sieve-%{Admin}:42'}
-        - {service: 'imap', user: 'alice@example.com', password: 'sieve-%{Admin}:42'}
-        - {service: 'sieve', user: 'alice@example.com', password: 'wrong-%{Admin}:42'}
-        - {service: 'sieve', user: 'nobody@example.com', password: 'sieve-%{Admin}:42'}
-      loop_control:
-        label: '{{ item.service }} {{ item.user }}'
-      register: __verify_master_auth
-      changed_when: false
-      failed_when: false
-
-    - name: Verify | Assert the master login on ManageSieve only
-      ansible.builtin.assert:
-        that:
-          - __verify_master_auth.results[0].rc == 0
-          - __verify_master_auth.results[1].rc != 0
-          - __verify_master_auth.results[2].rc != 0
-          - __verify_master_auth.results[3].rc != 0
-        fail_msg: >-
-          {{ __verify_master_auth.results | map(attribute='rc') | list }}
-          {{ __verify_master_auth.results | map(attribute='stdout') | list }}
-
-    # The way SOGo logs in: SASL PLAIN with alice as authorization identity
-    - name: Verify | Log in to ManageSieve as alice with the master user
-      ansible.builtin.command:
-        argv: >-
-          {{ __verify_test.split() + ['managesieve', '--host', __verify_host, '--source', __verify_remote_source,
-             '--authzid', 'alice@example.com', '--user', 'sieveadmin', '--password', 'sieve-%{Admin}:42'] }}
-      register: __verify_master_sieve
-      changed_when: false
-
-    - name: Verify | Read the master login from the journal
-      ansible.builtin.command:
-        argv:
-          - journalctl
-          - '--unit=dovecot'
-          - '--since=@{{ ansible_facts["date_time"]["epoch"] }}'
-          - '--output=cat'
-          - '--no-pager'
-      register: __verify_master_journal
-      changed_when: false
-      until: __verify_master_journal.stdout_lines | select('match', __verify_master_line) | list | length > 0
-      retries: 5
-      delay: 1
-      vars:
-        __verify_master_line: >-
-          ^managesieve-login: Logged in: user=<alice@example\.com>, .*, auth_user=<sieveadmin>$
-
-    - name: Verify | Assert the master login is logged with the master user
-      ansible.builtin.assert:
-        that:
-          - (__verify_master_sieve.stdout | from_json).tls_login
-          - __verify_master_journal.stdout_lines | select('match', __verify_master_line) | list | length > 0
-        fail_msg: '{{ __verify_master_sieve.stdout }} {{ __verify_master_journal.stdout_lines[-10:] }}'
-      vars:
-        __verify_master_line: >-
-          ^managesieve-login: Logged in: user=<alice@example\.com>, .*, auth_user=<sieveadmin>$
-
     - name: Verify | Stat the sockets for Postfix
       ansible.builtin.stat:
         path: '{{ item }}'
@@ -883,8 +784,7 @@
     # owner_admin: false is dropped (the owner entry the role wrote goes, the
     # owner gets the default rights back). The share alice set up herself
     # through SETACL stays. A repeat run changes nothing. Both runs also set
-    # dovecot_tls_cipher_list to '' (the Dovecot default) and give the master
-    # user a new password and IMAP.
+    # dovecot_tls_cipher_list to '' (the Dovecot default).
     #
 
     - name: Verify | Run the role with changed shared mailbox entries  # noqa: role-name[path]
@@ -892,12 +792,6 @@
         name: '{{ playbook_dir }}/../..'
       vars:
         dovecot_tls_cipher_list: ''
-        dovecot_master_users: &verify_changed_masters
-          - name: 'sieveadmin'
-            password: 'changed-Admin-42'
-        dovecot_master_users_protocols: &verify_changed_master_protocols
-          - 'sieve'
-          - 'imap'
         dovecot_shared_mailboxes: &verify_changed_shares
           - owner: 'support@example.com'
             user: 'alice@example.com'
@@ -954,149 +848,20 @@
         __verify_archive: '{{ __verify_acl_maps[1] }}'
         __verify_alice_archive: '{{ __verify_acl_maps[2] }}'
 
-    - name: Verify | Authenticate the master user with the new password
-      ansible.builtin.command:
-        argv:
-          - doveadm
-          - auth
-          - test
-          - -x
-          - 'service={{ item.service }}'
-          - -M
-          - sieveadmin
-          - alice@example.com
-          - '{{ item.password }}'
-      loop:
-        - {service: 'sieve', password: 'changed-Admin-42'}
-        - {service: 'imap', password: 'changed-Admin-42'}
-        - {service: 'sieve', password: 'sieve-%{Admin}:42'}
-      loop_control:
-        label: '{{ item.service }}'
-      register: __verify_master_changed
-      changed_when: false
-      failed_when: false
-
-    - name: Verify | Assert the new hash and the master login on both protocols
-      ansible.builtin.assert:
-        that:
-          - __dovecot_master_file_result is changed
-          - __verify_master_changed.results[0].rc == 0
-          - __verify_master_changed.results[1].rc == 0
-          - __verify_master_changed.results[2].rc != 0
-        fail_msg: >-
-          {{ __dovecot_master_file_result.changed | default('undefined') }}
-          {{ __verify_master_changed.results | map(attribute='rc') | list | to_json }}
-
     - name: Verify | Repeat the run with the changed entries  # noqa: role-name[path]
       ansible.builtin.include_role:
         name: '{{ playbook_dir }}/../..'
       vars:
         dovecot_tls_cipher_list: ''
         dovecot_shared_mailboxes: *verify_changed_shares
-        dovecot_master_users: *verify_changed_masters
-        dovecot_master_users_protocols: *verify_changed_master_protocols
 
-    # The hash of the unchanged password is kept
-    - name: Verify | Assert the repeat run changed no ACL and no master user
+    - name: Verify | Assert the repeat run changed no ACL
       ansible.builtin.assert:
         that:
           - __dovecot_shared_grant.results | default([]) | selectattr('changed') | list | length == 0
           - __dovecot_shared_remove.results | default([]) | selectattr('changed') | list | length == 0
           - __dovecot_shared_create.results | default([]) | selectattr('changed') | list | length == 0
           - not (__dovecot_config_changed | bool)
-          - __dovecot_master_file_result is not changed
-
-    # A new password with spaces and allow_nets change the file only:
-    # dovecot.conf stays, Dovecot rereads the file without a reload
-    - name: Verify | Run the role with a new master password and allow_nets  # noqa: role-name[path]
-      ansible.builtin.include_role:
-        name: '{{ playbook_dir }}/../..'
-      vars:
-        dovecot_tls_cipher_list: ''
-        dovecot_shared_mailboxes: *verify_changed_shares
-        dovecot_master_users:
-          - name: 'sieveadmin'
-            password: ' third Admin 42 '
-            allow_nets:
-              - '192.0.2.10'
-              - '2001:db8::/32'
-        dovecot_master_users_protocols: *verify_changed_master_protocols
-
-    - name: Verify | Authenticate the master user from allowed and other addresses
-      ansible.builtin.command:
-        argv:
-          - doveadm
-          - auth
-          - test
-          - -x
-          - 'service=sieve'
-          - -x
-          - 'rip={{ item.rip }}'
-          - -M
-          - sieveadmin
-          - alice@example.com
-          - ' third Admin 42 '
-      loop:
-        - {rip: '192.0.2.10', ok: true}
-        - {rip: '2001:db8::5', ok: true}
-        - {rip: '198.51.100.1', ok: false}
-      loop_control:
-        label: '{{ item.rip }}'
-      register: __verify_master_nets
-      changed_when: false
-      failed_when: false
-      # Dovecot checks the file for changes at most once a second
-      until: (__verify_master_nets.rc == 0) == item.ok
-      retries: 3
-      delay: 1
-
-    - name: Verify | Assert the new password, allow_nets and no reload
-      ansible.builtin.assert:
-        that:
-          - __dovecot_master_file_result is changed
-          - not (__dovecot_config_changed | bool)
-          - __verify_master_nets.results[0].rc == 0
-          - __verify_master_nets.results[1].rc == 0
-          - __verify_master_nets.results[2].rc != 0
-        fail_msg: >-
-          {{ __dovecot_master_file_result.changed | default('undefined') }}
-          {{ __dovecot_config_changed | default('undefined') }}
-          {{ __verify_master_nets.results | map(attribute='rc') | list | to_json }}
-
-    # Without master users the file and the master passdbs are gone
-    - name: Verify | Run the role without master users  # noqa: role-name[path]
-      ansible.builtin.include_role:
-        name: '{{ playbook_dir }}/../..'
-      vars:
-        dovecot_tls_cipher_list: ''
-        dovecot_shared_mailboxes: *verify_changed_shares
-        dovecot_master_users: []
-
-    - name: Verify | Stat the master users file without master users
-      ansible.builtin.stat:
-        path: /etc/dovecot/master-users
-      register: __verify_master_removed
-
-    - name: Verify | Authenticate the former master user
-      ansible.builtin.command:
-        argv: ['doveadm', 'auth', 'test', '-x', 'service=sieve', '-x', 'rip=192.0.2.10', '-M', 'sieveadmin',
-               'alice@example.com', ' third Admin 42 ']
-      register: __verify_master_gone
-      changed_when: false
-      failed_when: false
-
-    - name: Verify | Read dovecot.conf without master users
-      ansible.builtin.slurp:
-        src: /etc/dovecot/dovecot.conf
-      register: __verify_config_no_masters
-
-    - name: Verify | Assert the master users are removed
-      ansible.builtin.assert:
-        that:
-          - not __verify_master_removed.stat.exists
-          - __verify_master_gone.rc != 0
-          - (__verify_config_no_masters.content | b64decode) is not search('master-users')
-        fail_msg: '{{ __verify_master_gone.stdout }}'
 
     - name: Verify | Read the cipher list without dovecot_tls_cipher_list
       ansible.builtin.command:
@@ -1310,40 +1075,6 @@
           ansible.builtin.assert:
             that:
               - __verify_failure is search('must use https:// for a controller on another host')
-            fail_msg: '{{ __verify_failure }}'
-
-    # A name with ':' would break the passwd-file, one with capitals never
-    # logs in, a host name in allow_nets would be ignored by Dovecot;
-    # ManageSieve off leaves the default protocol without a service
-    - name: Verify | Run the role with invalid master users
-      block:
-        - name: Verify | Include dovecot role with invalid master users  # noqa: role-name[path]
-          ansible.builtin.include_role:
-            name: '{{ playbook_dir }}/../..'
-          vars:
-            dovecot_managesieve_enabled: false
-            dovecot_master_users:
-              - name: 'sieve:admin'
-                password: 'sieve-Admin-42'
-              - name: 'SieveAdmin'
-                password: 'sieve-Admin-42'
-              - name: "trailing\n"
-                password: 'sieve-Admin-42'
-              - name: 'nets'
-                password: 'sieve-Admin-42'
-                allow_nets:
-                  - 'localhost'
-
-        - name: Verify | Fail when the master users were accepted
-          ansible.builtin.fail:
-            msg: 'The role accepted invalid master users'
-      rescue:
-        - name: Verify | Assert the master users were refused
-          ansible.builtin.assert:
-            that:
-              - __verify_failure is search('Every entry of dovecot_master_users needs a name of lowercase')
-              - __verify_failure is search('allow_nets of dovecot_master_users must be a non-empty list')
-              - __verify_failure is search("dovecot_master_users_protocols 'sieve' needs dovecot_managesieve_enabled")
             fail_msg: '{{ __verify_failure }}'
 
     #

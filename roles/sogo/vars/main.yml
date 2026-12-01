@@ -12,10 +12,6 @@ __sogo_group: 'sogo'
 __sogo_config_dir: '/etc/sogo'
 __sogo_config_file: '/etc/sogo/sogo.conf'
 
-# Credentials of the Sieve administrator (username:password) for
-# sogo-tool update-autoreply
-__sogo_sieve_creds_file: '/etc/sogo/sieve.creds'
-
 # Mail spool of SOGo (SOGoMailSpoolPath, the default of the packages)
 __sogo_spool_dir: '/var/spool/sogo'
 
@@ -41,15 +37,6 @@ __sogo_jobs:
     on_calendar: '*:*:00'
     enabled: '{{ sogo_ealarms_timer_enabled | bool }}'
     command: '{{ __sogo_ealarms_notify }}'
-  - name: 'sogo-vacation-messages'
-    description: 'Activate and end the out-of-office replies of SOGo'
-    on_calendar: '*:0/5'
-    enabled: '{{ sogo_autoreply_timer_enabled | bool and __sogo_sieve_admin_set | bool }}'
-    command: '{{ __sogo_tool }} update-autoreply -p {{ __sogo_sieve_creds_file }}'
-
-# Both Sieve administrator credentials are set
-__sogo_sieve_admin_set: >-
-  {{ sogo_sieve_admin_username | length > 0 and sogo_sieve_admin_password | length > 0 }}
 
 #
 # Rocky Linux Container
