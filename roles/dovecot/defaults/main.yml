@@ -146,6 +146,31 @@ dovecot_password_scheme: 'ARGON2ID'
 dovecot_auth_worker_vsz_limit: '256M'
 
 #
+# Master Users
+#
+# A master user logs in as any user with its own password (SASL
+# authorization identity), e.g. the Sieve administrator of SOGo for
+# sogo-tool update-autoreply. The role stores the passwords as hashes in
+# dovecot_password_scheme, see README.
+
+# List of 'name', 'password' (store it in the vault) and optionally
+# 'allow_nets' (addresses or networks the master user may log in from).
+# [] = no master users.
+dovecot_master_users: []
+# Example:
+#   dovecot_master_users:
+#     - name: 'sieveadmin'
+#       password: '{{ vault_sogo_sieve_admin_password }}'
+#       allow_nets:
+#         - '192.0.2.25'
+
+# Protocols the master users may log in to: 'sieve' (ManageSieve, needs
+# dovecot_managesieve_enabled) and 'imap'. A master user on IMAP reads the
+# mail of every user.
+dovecot_master_users_protocols:
+  - 'sieve'
+
+#
 # Protocols
 #
 

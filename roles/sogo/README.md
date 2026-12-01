@@ -380,29 +380,33 @@ the mounts and the environment of the service.
 `sogo-tool update-autoreply` activates out-of-office replies on their start
 date and ends them on their end date. It logs in to ManageSieve as every user
 with vacation settings, so it needs an administrator that may log in as
-another user: a Dovecot master user. The dovecot role has no setting for
-master users; add a `passwd-file` passdb through `dovecot_extra_config`:
+another user: a Dovecot master user. The dovecot role creates it with
+`dovecot_master_users` (see
+[Master Users](https://github.com/marcstraube/ansible-collection-server/blob/main/roles/dovecot/README.md#master-users));
+set the same name and password here:
 
 ```yaml
-dovecot_extra_config: |
-  protocol sieve {
-    passdb sieve-masters {
-      driver = passwd-file
-      passwd_file_path = /etc/dovecot/master-users
-      master = yes
-      result_success = continue
-    }
-  }
+# Dovecot host
+dovecot_managesieve_enabled: true
+dovecot_master_users:
+  - name: 'sieveadmin'
+    password: '{{ vault_sogo_sieve_admin_password }}'
+    # The addresses SOGo connects from
+    allow_nets:
+      - '192.0.2.25'
+
+# SOGo host
+sogo_sieve_admin_username: 'sieveadmin'
+sogo_sieve_admin_password: '{{ vault_sogo_sieve_admin_password }}'
 ```
 
-The file holds `sieveadmin:{SHA512-CRYPT}<hash>` (`doveadm pw -s
-SHA512-CRYPT`). The `protocol sieve` filter restricts the master login to
-ManageSieve (Dovecot 2.4 takes a passdb inside a protocol filter; the
-Molecule scenarios check that an IMAP master login is refused). Within
-ManageSieve the master user can still log in as every user, and its
-password is in `/etc/sogo/sieve.creds` (`0640`, `root:sogo`): readable by
-root and the group `sogo`. Without the credentials the timer is stopped and
-the file removed.
+By default the master user may log in to ManageSieve only (the Molecule
+scenarios check that an IMAP master login is refused). Within ManageSieve it
+can still log in as every user and, with a `redirect` filter, forward the
+future mail of every user; restrict it to the addresses of SOGo with
+`allow_nets`. Its password is in `/etc/sogo/sieve.creds` (`0640`,
+`root:sogo`): readable by root and the group `sogo`. Without the
+credentials the timer is stopped and the file removed.
 
 ### Backup
 
