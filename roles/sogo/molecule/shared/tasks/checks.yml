@@ -53,6 +53,32 @@
   changed_when: false
   failed_when: __verify_services.stdout_lines != ['active', 'active']
 
+# SOPE built by gnustep-make 2.9.4 installs the NGObjWeb defaults to
+# /usr/share; gnustep-base finds them through the link of the role in the
+# user domain of sogo, or in the system domain for a SOPE built before
+- name: Verify | Stat the NGObjWeb resources (Archlinux)
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+  loop:
+    - /usr/share/NGObjWeb/Defaults.plist
+    - /usr/lib/GNUstep/Libraries/Resources/NGObjWeb/Defaults.plist
+    - /var/lib/sogo/GNUstep/Library/Libraries/Resources/NGObjWeb
+    - /var/lib/sogo/GNUstep
+  register: __verify_ngobjweb
+  when: ansible_facts['os_family'] == 'Archlinux'
+
+- name: Verify | Assert gnustep-base finds the NGObjWeb defaults (Archlinux)
+  ansible.builtin.assert:
+    that:
+      - __verify_ngobjweb.results[0].stat.exists or __verify_ngobjweb.results[1].stat.exists
+      - not __verify_ngobjweb.results[0].stat.exists or __verify_ngobjweb.results[1].stat.exists
+        or (__verify_ngobjweb.results[2].stat.islnk | default(false)
+            and __verify_ngobjweb.results[2].stat.lnk_source == '/usr/share/NGObjWeb')
+      - __verify_ngobjweb.results[3].stat.pw_name == 'sogo'
+    fail_msg: "{{ __verify_ngobjweb.results | map(attribute='stat') | list | to_json }}"
+  when: ansible_facts['os_family'] == 'Archlinux'
+
 - name: Verify | List the running containers of the sogo user (RedHat)
   ansible.builtin.command:
     argv: ['podman', 'ps', '--format', 'json']

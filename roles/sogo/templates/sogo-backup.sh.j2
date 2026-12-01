@@ -36,9 +36,12 @@ if [ "$rc" -ne 0 ]; then
   # then. A crash ends with another status (128 + signal: 137 OOM kill, 139
   # segmentation fault); any other status, or a message of a user lookup or
   # the database (with the database unreachable sogo-tool reports the user
-  # 'ALL' unknown) is a real failure.
+  # 'ALL' unknown) is a real failure. gnustep-base 1.31.1 with the
+  # GNUstep.conf of gnustep-make 2.9.4 prints a notice about the keys it
+  # does not know on every start; it is not a message of sogo-tool.
+  msgs=$(grep -vE '^Configuration contains unknown keys - |^Add them in the comma separated list GNUSTEP_EXTRA=' <<<"$out" || true)
   if [ "$rc" -eq 255 ] && [ -z "$(ls -A "$dir/$name.partial")" ] \
-    && ! grep -qiE 'unknown|not found|could not|error|exception|fatal|segmentation' <<<"$out"; then
+    && ! grep -qiE 'unknown|not found|could not|error|exception|fatal|segmentation' <<<"$msgs"; then
     echo "sogo-backup: no SOGo user has data yet, nothing to back up"
     rmdir "$dir/$name.partial"
     exit 0

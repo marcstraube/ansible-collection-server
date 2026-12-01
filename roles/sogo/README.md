@@ -801,6 +801,22 @@ the packages with APT's sandbox user switched off: the subordinate ID range
 of the build may not contain `nogroup` (65534), and the build runs
 unprivileged on the host anyway.
 
+On Arch Linux, gnustep-make 2.9.4 installs the resources of a library to
+`/usr/share`, so SOPE built with it puts the NGObjWeb defaults into
+`/usr/share/NGObjWeb`; gnustep-base 1.31.1 looks only below
+`Libraries/Resources` of its domains, and sogod aborts at start ("Couldn't
+instantiate WOContextClass"). While `/usr/share/NGObjWeb` exists and
+`/usr/lib/GNUstep/Libraries/Resources/NGObjWeb` does not, the role links
+`/var/lib/sogo/GNUstep/Library/Libraries/Resources/NGObjWeb` (the user
+domain of the `sogo` user, which no package owns) to it, and removes the
+link otherwise. A SOPE built before keeps its directory in the system
+domain. The link is made by the role, so a SOPE rebuilt by a system upgrade
+in between starts only after the next run; programs of GNUstep run as
+another user than `sogo` (e.g. `sogo-tool` as root) do not see it, run them
+as `sogo`. gnustep-base also prints "Configuration contains unknown keys -
+GNUSTEP_*_RESOURCES" on every start then; `sogo-backup` ignores that notice.
+Both go away with a gnustep-base that reads the new layout.
+
 ### Logging
 
 Debian logs to `/var/log/sogo/sogo.log` (the unit of the package), Arch
