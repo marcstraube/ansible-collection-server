@@ -14,10 +14,6 @@ __molecule_passwords:
   dave@example.com: 'dave-Secret-42'
 __molecule_carol_new_password: 'carol-Changed-77'
 
-# Dovecot master user: the Sieve administrator of sogo-tool update-autoreply
-__molecule_sieve_admin: 'sieveadmin'
-__molecule_sieve_admin_password: 'sieve-Admin-42'
-
 # Test CA and certificates (prepare): mail.example.com resolves to the
 # instance through the test resolver
 __molecule_mail_host: 'mail.example.com'
@@ -97,11 +93,6 @@ dovecot_shared_mailboxes:
   - owner: 'support@example.com'
     user: 'alice@example.com'
     rights: 'lrws'
-# The Sieve administrator of SOGo: a master user that may log in as every
-# user (SASL PLAIN with an authorization identity)
-dovecot_master_users:
-  - name: '{{ __molecule_sieve_admin }}'
-    password: '{{ __molecule_sieve_admin_password }}'
 
 #
 # nginx: the site of the README with the test certificate
@@ -188,8 +179,6 @@ sogo_mail_domain: 'example.com'
 sogo_imap_server: 'imaps://mail.example.com:993'
 sogo_smtp_server: 'smtp://mail.example.com:587/?tls=YES'
 sogo_sieve_server: 'sieve://mail.example.com:4190/?tls=YES'
-sogo_sieve_admin_username: '{{ __molecule_sieve_admin }}'
-sogo_sieve_admin_password: '{{ __molecule_sieve_admin_password }}'
 # Off by default (README); the scenarios test the password change
 sogo_password_change_enabled: true
 # Low limits keep the brute-force test of verify short

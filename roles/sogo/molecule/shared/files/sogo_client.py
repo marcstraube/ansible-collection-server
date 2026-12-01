@@ -213,13 +213,12 @@ def main():
         result.update({'status': status, 'response': body[:500]})
 
     elif args.command == 'vacation':
-        # An out-of-office reply that ended yesterday: SOGo writes it into the
-        # Sieve script (with a date condition), sogo-tool update-autoreply
-        # turns it off
-        yesterday = int(time.time()) - 2 * 86400
+        # An out-of-office reply that ended before yesterday: SOGo writes it
+        # into the Sieve script with its end date as a currentdate test
+        ended = int(time.time()) - 2 * 86400
         status, _, body = client.request('POST', home + '/Preferences/save', {
             'defaults': {'SOGoSieveFilters': molecule_filters(args.subject), 'Vacation': {
-                'enabled': 1, 'endDateEnabled': 1, 'endDate': yesterday,
+                'enabled': 1, 'endDateEnabled': 1, 'endDate': ended,
                 'autoReplyText': 'molecule-vacation', 'daysBetweenResponse': 7,
                 'autoReplyEmailAddresses': [args.user]}}})
         result.update({'status': status, 'response': body[:500]})

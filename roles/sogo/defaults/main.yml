@@ -268,15 +268,6 @@ sogo_expire_sessions_timer_enabled: true
 # sogo-ealarms-notify every minute)
 sogo_ealarms_timer_enabled: true
 
-# Activate and end out-of-office replies by their dates
-# (sogo-tool update-autoreply every 5 minutes). Needs a Sieve administrator
-# that may log in as every user (a Dovecot master user, see README); the
-# credentials go into a file readable by the sogo group only. Without them
-# the timer is stopped and the file removed.
-sogo_autoreply_timer_enabled: true
-sogo_sieve_admin_username: ''
-sogo_sieve_admin_password: ''
-
 #
 # Backup
 #

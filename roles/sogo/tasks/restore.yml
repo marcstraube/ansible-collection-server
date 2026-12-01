@@ -4,8 +4,8 @@
 # rotates the named set; with no user data yet, as on a new or emptied
 # database, there is nothing to save and the restore goes on); then
 # sogo-tool restore replaces every folder of every user of the set with its
-# content (-F ALL) and restores the preferences (-p; with the Sieve
-# administrator also the Sieve script). Users of the set the user source no
+# content (-F ALL) and restores the preferences (-p; the Sieve script in
+# the mail storage stays as it is). Users of the set the user source no
 # longer knows are skipped with a warning; a restore that restores none of
 # the users of the set fails (an unreachable user source makes every user
 # unknown).
@@ -82,7 +82,6 @@
         argv: >-
           {{ __sogo_command_prefix + [__sogo_tool, 'restore']
              + (['-F', 'ALL'] if item.1 == 'folders' else ['-p'])
-             + (['-c', __sogo_sieve_creds_file] if item.1 == 'preferences' and __sogo_sieve_admin_set | bool else [])
              + [sogo_backup_dir ~ '/' ~ sogo_restore, item.0] }}
       loop: >-
         {{ __sogo_restore_users.files | map(attribute='path') | map('basename') | sort
@@ -120,6 +119,21 @@
           Skipped users of {{ sogo_restore }} that the user source does not
           know: {{ __sogo_restore_skipped | join(', ') }}.
       when: __sogo_restore_skipped | length > 0
+
+    # The preferences hold the filters, forwarding and out-of-office reply;
+    # the Sieve script SOGo generated from them is in the mail storage
+    - name: Restore | Note the Sieve scripts of the restored preferences
+      ansible.builtin.debug:
+        msg: >-
+          The preferences of {{ __sogo_restore_prefs | join(', ') }} are
+          restored, their Sieve scripts are unchanged: restore the mail storage
+          from the same point in time as {{ sogo_restore }}, or let each user
+          save the preferences in SOGo once (README, Backup).
+      vars:
+        __sogo_restore_prefs: >-
+          {{ __sogo_restore_runs.results | default([]) | selectattr('rc', 'defined') | selectattr('rc', 'eq', 0)
+             | map(attribute='item') | selectattr('1', 'eq', 'preferences') | map('first') | list }}
+      when: __sogo_restore_prefs | length > 0
 
     # A destructive folder restore recreates the folders with new IDs, while
     # memcached still holds the folder information of the old ones: SOGo

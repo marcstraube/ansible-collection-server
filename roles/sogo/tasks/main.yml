@@ -196,11 +196,6 @@
            ("sogo_subid_start and sogo_subid_count must be positive numbers.")
              if [sogo_subid_start, sogo_subid_count] | map('string')
                 | reject('match', '^[1-9][0-9]*\Z') | list | length > 0 else '',
-           ("sogo_sieve_admin_username and sogo_sieve_admin_password are set together, on one line,"
-            ~ " without ':' in the name.")
-             if (sogo_sieve_admin_username | length > 0) != (sogo_sieve_admin_password | length > 0)
-                or sogo_sieve_admin_username is not match('^[^\s:]*\Z')
-                or sogo_sieve_admin_password is not match('^[^\r\n]*\Z') else '',
            ("sogo_web_resources_dir must be an absolute path of letters, digits, '.', '_', '-' and '/'"
             ~ " without '.' or '..' segments and at least two levels deep, like /srv/sogo (the role"
             ~ " owns it; got '" ~ sogo_web_resources_dir ~ "').")

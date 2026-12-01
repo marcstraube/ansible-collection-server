@@ -270,71 +270,6 @@ to `postfixadmin_password_scheme` (`ARGON2ID`, `BLF-CRYPT` or
 `SHA512-CRYPT`). One `ARGON2ID` verification with the PHP defaults needs
 about 64 MB in the auth worker; the default limit of 256 MB allows it.
 
-### Master Users
-
-| Variable                         | Default     | Description                                                 |
-| -------------------------------- | ----------- | ----------------------------------------------------------- |
-| `dovecot_master_users`           | `[]`        | Master users: list of `name`, `password` and `allow_nets`   |
-| `dovecot_master_users_protocols` | `['sieve']` | Protocols they may log in to: `sieve`, `imap`               |
-
-A master user logs in as any user of the passdb with its own password:
-SASL `PLAIN` with the user as authorization identity and the master user as
-authentication identity. SOGo needs one for `sogo-tool update-autoreply`,
-which starts and ends out-of-office replies on their dates (see
-[`marcstraube.server.sogo`](https://github.com/marcstraube/ansible-collection-server/blob/main/roles/sogo/README.md)):
-
-```yaml
-dovecot_managesieve_enabled: true
-dovecot_master_users:
-  - name: 'sieveadmin'
-    password: '{{ vault_sogo_sieve_admin_password }}'
-    # The addresses SOGo connects from
-    allow_nets:
-      - '192.0.2.25'
-      - '2001:db8::25'
-```
-
-Set `sogo_sieve_admin_username` and `sogo_sieve_admin_password` of the sogo
-role to the same name and password.
-
-- **What a master user can do:** by default it may log in to ManageSieve
-  only. There it reads and writes the filters and out-of-office replies of
-  every user, and a filter with `redirect` forwards the future mail of that
-  user to any address. Treat its password like an administrator password:
-  store it in the vault, change it when someone who knew it leaves, and
-  restrict it with `allow_nets`. `imap` adds IMAP, which gives it the mail
-  of every user (e.g. for a migration with imapsync); remove it again
-  afterwards. `sieve` needs `dovecot_managesieve_enabled`.
-- **`allow_nets`** (optional): IPv4 and IPv6 addresses or networks
-  (`192.0.2.0/24`) the master user may log in from; without it, from
-  everywhere a login is possible. Set it to the addresses of SOGo: on the
-  same host, SOGo connects to the name in `sogo_sieve_server` and the
-  connection comes from the address that name resolves to (the public
-  address for a public name, `127.0.0.1` or `::1` for `localhost`). Dovecot
-  ignores an entry it cannot parse, so the role accepts addresses and
-  networks only, no host names. A master user with `allow_nets` logs in
-  over TCP only (not over a unix socket, which has no remote address).
-- **Names and passwords:** a name consists of lowercase letters, digits,
-  `.`, `_`, `@`, `+` and `-` (Dovecot lowercases the login name before the
-  lookup, so a name with capitals could never log in); the password is a
-  single line. The login name `user*master` is not enabled
-  (`auth_master_user_separator` stays unset), only the authorization
-  identity of SASL.
-- **Storage:** the role writes `/etc/dovecot/master-users` (`root:dovecot`,
-  `0640`) with one `name:{SCHEME}hash` line per master user (plus
-  `allow_nets` as extra field), hashed with `doveadm pw` in
-  `dovecot_password_scheme`. A hash stays as long as `doveadm pw -t`
-  verifies the password against it and its scheme equals
-  `dovecot_password_scheme`, so the hash changes only when a password or the
-  scheme changed. The passwords reach `doveadm` on stdin, not on the command
-  line; `doveadm pw -t` gets the stored hash as an argument, so it shows in
-  the process list for the moment the check runs. The file is written after
-  `dovecot.conf` passed its validation; Dovecot rereads it when it changed,
-  without a reload. `[]` removes the file and the master passdbs.
-- **Logging:** with master users the login line ends with
-  `auth_user=<name>`, the master user of a master login (the user itself
-  otherwise), see [Logging](#logging).
-
 ### Protocols
 
 | Variable                        | Default   | Description                             |
@@ -734,11 +669,7 @@ the journal with user and remote address), a wrong password (logged
 likewise) and an
 inactive mailbox refused, LMTP delivery into the Maildir
 over the unix socket and TCP, owner, group and mode of the sockets, SASL
-through the socket and TCP, the master user (`root:dovecot 0640` file with
-an `{ARGON2ID}` hash, `doveadm auth test` as alice on ManageSieve only,
-refused with a wrong password and for an unknown user, a ManageSieve login
-with alice as authorization identity logged with `auth_user=<sieveadmin>`),
-quota (LMTP and quota-status), the global
+through the socket and TCP, quota (LMTP and quota-status), the global
 Sieve scripts before and after the personal one, a personal Sieve rule
 uploaded over ManageSieve, the subscribed special-use folders, logins
 before STARTTLS on 143 and 4190 refused, TLSv1.1 refused by the server
@@ -752,20 +683,12 @@ owner without admin, a folder a user shares himself; a second run with
 changed entries (`state: absent` removes a grant, an `initial` entry keeps
 its rights, a `disabled` entry applies nothing, dropping `owner_admin:
 false` removes the owner entry, the user's own share stays; with
-`dovecot_tls_cipher_list: ''` the Dovecot default cipher list applies; the
-master user gets a new password and IMAP: new hash, login on both
-protocols, the old password refused) and
-a repeat run without ACL, master user or configuration changes; a run
-with only a new master password (with leading and trailing spaces) and
-`allow_nets` changes the file but not `dovecot.conf`, and the master login
-works from the listed addresses only; a run without master users removes
-the file and the master passdbs. The role fails before any change for a broken
+`dovecot_tls_cipher_list: ''` the Dovecot default cipher list applies) and
+a repeat run without ACL or configuration changes. The role fails before any change for a broken
 `dovecot_extra_config` (`dovecot.conf` and the running service untouched),
 a missing Postfix queue directory, a wildcard TCP listener, a config version
-above the installed release, an `http://` URL for an rspamd controller
-on another host and master users with an invalid name (a `:`, capitals, a
-trailing line break), a host name in `allow_nets` or the `sieve` protocol
-without ManageSieve.
+above the installed release and an `http://` URL for an rspamd controller
+on another host.
 
 The `split` scenario runs PostgreSQL with TLS only and PostfixAdmin in a
 second container that also plays the Postfix host: LMTP, SASL and
@@ -921,19 +844,8 @@ imap-login: Logged in: user=<alice@example.com>, method=PLAIN, rip=192.0.2.10, l
 imap-login: Login aborted: Connection closed (auth failed, 1 attempts in 2 secs) (auth_failed): user=<alice@example.com>, method=PLAIN, rip=192.0.2.10
 ```
 
-With `dovecot_master_users` the role adds `auth_user=<%{auth_user}>` to
-`login_log_format_elements`: a master login shows the user it logged in as
-and the master user,
-
-```text
-managesieve-login: Logged in: user=<alice@example.com>, method=PLAIN, rip=192.0.2.20, lip=192.0.2.1, mpid=4911, TLS, session=<p5lCAIVhJNN/AAAB>, auth_user=<sieveadmin>
-```
-
-and every other login its own name as `auth_user`.
-
 Settings such as `auth_verbose = yes` or `log_debug` go into
-`dovecot_extra_config`; a `login_log_format_elements` there replaces the
-one of the role.
+`dovecot_extra_config`.
 
 ### AppArmor
 
@@ -1051,7 +963,7 @@ TCP listeners and the `dovecot_submission_host` connection need no rules
 
 The role never uninstalls packages and never deletes mail. A disabled
 feature removes what the role wrote for it (spam training files, Sieve
-scripts no longer listed, the master users file, the SELinux module). To remove Dovecot, stop and
+scripts no longer listed, the SELinux module). To remove Dovecot, stop and
 disable the service, remove the packages and delete `dovecot_mail_root`,
 `/etc/dovecot`, `/usr/local/lib/dovecot`, the repository file on EL and the
 virtual mail user by hand.

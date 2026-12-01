@@ -54,24 +54,6 @@ userdb sql {
   query = {{ __dovecot_userdb_query }}
   iterate_query = {{ __dovecot_iterate_query }}
 }
-{% if dovecot_master_users | length > 0 %}
-
-# Master users: log in as another user with the master password (SASL
-# authorization identity); the user must exist in the passdb above. The
-# login line names the master user as auth_user (the user itself
-# otherwise): the default elements of Dovecot 2.4.1 plus auth_user.
-login_log_format_elements = user=<%{user}> method=%{mechanism} rip=%{remote_ip} lip=%{local_ip} mpid=%{mail_pid} %{secured} session=<%{session}> auth_user=<%{auth_user}>
-{% for protocol in dovecot_master_users_protocols %}
-protocol {{ protocol }} {
-  passdb master-users {
-    driver = passwd-file
-    passwd_file_path = {{ __dovecot_master_users_file }}
-    master = yes
-    result_success = continue
-  }
-}
-{% endfor %}
-{% endif %}
 
 service auth {
 {% if dovecot_postfix_local | bool %}

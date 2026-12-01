@@ -5,8 +5,9 @@
 # PostfixAdmin account with an {ARGON2ID} hash, a rejected password, a
 # password change in SOGo that Dovecot accepts, the shared mailbox and the
 # IMAP folders through SOGo, a message sent through SOGo, a CalDAV event, a
-# CardDAV contact, a Sieve filter through ManageSieve, the timers and their
-# jobs, ActiveSync, the update of side_effect and the backup.
+# CardDAV contact, a Sieve filter and an out-of-office reply with its end
+# date through ManageSieve, the timers and their jobs, ActiveSync, the
+# update of side_effect and the backup.
 - name: Verify
   hosts: all
   gather_facts: true
