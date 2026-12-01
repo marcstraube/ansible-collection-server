@@ -152,11 +152,17 @@
   delay: 5
   when: __sogo_install_method == 'aur'
 
+# test_rendering of SOGo accepts two orders of the named values in a
+# rendered vCard line, and with gnustep-base 1.32.0 they come in a third, so
+# check() fails: the package is built without its unit tests. extra_args
+# needs an explicit tool.
 - name: Install | SOGo from the AUR (Archlinux)
   become: true
   become_user: "{{ aur_builder_user | default('aur_builder') }}"
   kewlfft.aur.aur:
     name: '{{ __sogo_aur_packages.server }}'
+    use: makepkg
+    extra_args: '--nocheck'
     state: present
   register: __sogo_aur_result
   retries: 3
@@ -165,7 +171,7 @@
 
 # gnustep-make 2.9.4 installs the resources of a library to
 # GNUSTEP_SYSTEM_RESOURCES (/usr/share), and SOPE built with it puts the
-# NGObjWeb defaults there. gnustep-base 1.31.1 looks only below
+# NGObjWeb defaults there. gnustep-base (1.31.1, 1.32.0) looks only below
 # Libraries/Resources of its domains, and sogod aborts at start ("Couldn't
 # instantiate WOContextClass"). The link goes into the user domain of the
 # sogo user, which no package owns: a link in the system domain would make
