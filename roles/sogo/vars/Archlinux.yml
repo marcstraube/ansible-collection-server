@@ -27,6 +27,14 @@ __sogo_pid_file: '/run/sogo/sogo.pid'
 # WOWorkersCount goes into sogo.conf
 __sogo_defaults_file: ''
 
+# NGObjWeb resources of SOPE: where gnustep-make 2.9.4 installs them, where
+# a SOPE built before has them (system domain) and the link in the user
+# domain of the sogo user (GNUSTEP_USER_DIR_LIBRARY), which gnustep-base
+# 1.31.1 searches (tasks/install.yml)
+__sogo_ngobjweb_resources_new: '/usr/share/NGObjWeb'
+__sogo_ngobjweb_resources_system: '/usr/lib/GNUstep/Libraries/Resources/NGObjWeb'
+__sogo_ngobjweb_resources_user: '{{ __sogo_home }}/GNUstep/Library/Libraries/Resources/NGObjWeb'
+
 # WebServerResources of the package (GNUstep system domain)
 __sogo_web_resources_path: '/usr/lib/GNUstep/SOGo/WebServerResources'
 

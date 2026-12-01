@@ -152,16 +152,90 @@
   delay: 5
   when: __sogo_install_method == 'aur'
 
+# test_rendering of SOGo accepts two orders of the named values in a
+# rendered vCard line, and with gnustep-base 1.32.0 they come in a third, so
+# check() fails: the package is built without its unit tests. extra_args
+# needs an explicit tool.
 - name: Install | SOGo from the AUR (Archlinux)
   become: true
   become_user: "{{ aur_builder_user | default('aur_builder') }}"
   kewlfft.aur.aur:
     name: '{{ __sogo_aur_packages.server }}'
+    use: makepkg
+    extra_args: '--nocheck'
     state: present
   register: __sogo_aur_result
   retries: 3
   delay: 5
   when: __sogo_install_method == 'aur'
+
+# gnustep-make 2.9.4 installs the resources of a library to
+# GNUSTEP_SYSTEM_RESOURCES (/usr/share), and SOPE built with it puts the
+# NGObjWeb defaults there. gnustep-base (1.31.1, 1.32.0) looks only below
+# Libraries/Resources of its domains, and sogod aborts at start ("Couldn't
+# instantiate WOContextClass"). The link goes into the user domain of the
+# sogo user, which no package owns: a link in the system domain would make
+# pacman refuse a later SOPE that installs there again. It exists only while
+# SOPE has the new layout and the system domain lacks the resources.
+- name: Install | Check the NGObjWeb resources (Archlinux)
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+  loop:
+    - '{{ __sogo_ngobjweb_resources_new }}'
+    - '{{ __sogo_ngobjweb_resources_system }}'
+  register: __sogo_ngobjweb_resources
+  when:
+    - __sogo_install_method == 'aur'
+    - not (ansible_check_mode and __sogo_aur_result is changed)
+
+- name: Install | Record whether SOPE needs the NGObjWeb link (Archlinux)
+  ansible.builtin.set_fact:
+    __sogo_ngobjweb_link_needed: >-
+      {{ (__sogo_ngobjweb_resources.results[0].stat.isdir | default(false))
+         and not (__sogo_ngobjweb_resources.results[1].stat.exists | default(false)) }}
+  when:
+    - __sogo_install_method == 'aur'
+    - __sogo_ngobjweb_resources.results is defined
+
+# Every level with the sogo owner: sogod writes its defaults below
+# GNUstep, which it creates itself on its first start otherwise
+- name: Install | Resource directories of the sogo user domain (Archlinux)
+  ansible.builtin.file:
+    path: '{{ __sogo_home }}/{{ item }}'
+    state: directory
+    owner: '{{ __sogo_user }}'
+    group: '{{ __sogo_group }}'
+    mode: '0755'
+  loop:
+    - 'GNUstep'
+    - 'GNUstep/Library'
+    - 'GNUstep/Library/Libraries'
+    - 'GNUstep/Library/Libraries/Resources'
+  when:
+    - __sogo_install_method == 'aur'
+    - __sogo_ngobjweb_link_needed | default(false) | bool
+
+- name: Install | Link the NGObjWeb resources for gnustep-base (Archlinux)
+  ansible.builtin.file:
+    src: '{{ __sogo_ngobjweb_resources_new }}'
+    dest: '{{ __sogo_ngobjweb_resources_user }}'
+    state: link
+  notify: Restart SOGo
+  when:
+    - __sogo_install_method == 'aur'
+    - __sogo_ngobjweb_link_needed | default(false) | bool
+
+# SOPE back in the system domain (or gone): the link would shadow it
+- name: Install | Remove the NGObjWeb link of the user domain (Archlinux)
+  ansible.builtin.file:
+    path: '{{ __sogo_ngobjweb_resources_user }}'
+    state: absent
+  notify: Restart SOGo
+  when:
+    - __sogo_install_method == 'aur'
+    - __sogo_ngobjweb_link_needed is defined
+    - not __sogo_ngobjweb_link_needed | bool
 
 # Check mode installs nothing: on a new host the sogo user, the
 # configuration directory and the unit do not exist yet, and the tasks that
