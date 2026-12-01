@@ -31,6 +31,19 @@ __mail_discovery_hostname_regex: >-
 __mail_discovery_tls_rpt_uri_regex: >-
   (?i)^(?=[\x21-\x7e]+\Z)(?!.*["\\,;!])(?:mailto:[^@]+@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])|https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])(?::[0-9]{1,5})?(?:[/?#].*)?)\Z
 
+# Path of the DAV service: absolute, ending with '/', path segments only
+# (RFC 3986 pchar: no query, fragment, empty, '.' or '..' segment), printable
+# ASCII without spaces, quotes or backslashes (it goes into a TXT record as is)
+__mail_discovery_dav_path_regex: >-
+  ^/(?:(?!\.\.?/)[A-Za-z0-9._~!$&'()*+,;=:@%-]+/)*\Z
+
+# URL of the DAV service (Apple CalDAVPrincipalURL and CardDAVPrincipalURL),
+# the port only when it is not the HTTPS default
+__mail_discovery_dav_url: >-
+  {{ 'https://' ~ mail_discovery_dav_host
+     ~ ('' if mail_discovery_dav_port | int == 443 else ':' ~ (mail_discovery_dav_port | int))
+     ~ mail_discovery_dav_path }}
+
 # MTA-STS policy (RFC 8461, section 3.2): one key per line, one mx line per
 # host, lines ending with CRLF. No comment header: the senders parse the file.
 # The line end comes from a YAML escape: Jinja keeps '\r\n' in a string
@@ -72,7 +85,10 @@ __mail_discovery_submission: >-
 # domain. The Autodiscover SRV record points at the web host itself: an SRV
 # target must have address records and must not be an alias (RFC 2782), so
 # autodiscover.<domain>, often a CNAME, cannot be the target. The target of a
-# TXT record is its expected text.
+# TXT record is its expected text. With DAV, the _caldavs._tcp and
+# _carddavs._tcp names carry an SRV record and a TXT record with the path
+# (type 'path', RFC 6764); _caldav._tcp and _carddav._tcp with target '.'
+# say that the service is not offered without TLS and are optional.
 __mail_discovery_dns_services: >-
   {{
     [{'prefix': 'autoconfig', 'type': 'host', 'port': 0, 'target': mail_discovery_web_host},
@@ -85,6 +101,15 @@ __mail_discovery_dns_services: >-
          'target': mail_discovery_pop3_host}]
        if mail_discovery_pop3_enabled | bool else [])
     + [{'prefix': '_autodiscover._tcp', 'type': 'srv', 'port': 443, 'target': mail_discovery_web_host}]
+    + ([{'prefix': '_caldavs._tcp', 'type': 'srv', 'port': mail_discovery_dav_port | int,
+         'target': mail_discovery_dav_host},
+        {'prefix': '_caldavs._tcp', 'type': 'path', 'port': 0, 'target': 'path=' ~ mail_discovery_dav_path},
+        {'prefix': '_carddavs._tcp', 'type': 'srv', 'port': mail_discovery_dav_port | int,
+         'target': mail_discovery_dav_host},
+        {'prefix': '_carddavs._tcp', 'type': 'path', 'port': 0, 'target': 'path=' ~ mail_discovery_dav_path},
+        {'prefix': '_caldav._tcp', 'type': 'srv', 'port': 0, 'target': '.', 'optional': true},
+        {'prefix': '_carddav._tcp', 'type': 'srv', 'port': 0, 'target': '.', 'optional': true}]
+       if mail_discovery_dav_enabled | bool else [])
     + ([{'prefix': 'mta-sts', 'type': 'host', 'port': 0, 'target': mail_discovery_web_host},
         {'prefix': '_mta-sts', 'type': 'txt', 'port': 0,
          'target': 'v=STSv1; id=' ~ __mail_discovery_mta_sts_id}]
@@ -96,6 +121,7 @@ __mail_discovery_dns_services: >-
 
 # Expected records of all mail domains with their zone file line. Computed
 # without any lookup, so they are printed even when the check is off or fails.
+# An SRV record with target '.' is written as RFC 2782 and RFC 6764 show it.
 __mail_discovery_dns_records: >-
   {%- set ns = namespace(records=[]) -%}
   {%- for domain in mail_discovery_domains -%}
@@ -103,8 +129,10 @@ __mail_discovery_dns_records: >-
   {%- set name = service.prefix ~ '.' ~ domain -%}
   {%- set ns.records = ns.records + [{
         'name': name, 'type': service.type, 'port': service.port, 'target': service.target,
+        'optional': service.optional | default(false),
         'record': name ~ '. IN ' ~ ('CNAME ' ~ service.target ~ '.' if service.type == 'host'
-                                     else 'TXT "' ~ service.target ~ '"' if service.type == 'txt'
+                                     else 'TXT "' ~ service.target ~ '"' if service.type in ['txt', 'path']
+                                     else 'SRV 0 0 0 .' if service.target == '.'
                                      else 'SRV 0 1 ' ~ service.port ~ ' ' ~ service.target ~ '.')}] -%}
   {%- endfor -%}
   {%- endfor -%}

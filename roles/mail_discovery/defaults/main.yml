@@ -86,6 +86,28 @@ mail_discovery_pop3_port: 995
 mail_discovery_apple_profile_enabled: false
 
 #
+# CalDAV and CardDAV
+#
+# Discovery of the calendars and address books of the mail addresses (RFC
+# 6764): the _caldavs._tcp and _carddavs._tcp records of the DNS check and,
+# with the Apple profile, a CalDAV and a CardDAV payload. The login name is
+# the full email address, as for mail.
+
+# Publish the discovery of the CalDAV and CardDAV server
+mail_discovery_dav_enabled: false
+
+# Host name of the CalDAV and CardDAV server (must match its certificate),
+# e.g. the web host of SOGo; required when DAV is enabled
+mail_discovery_dav_host: ''
+
+# HTTPS port of the server
+mail_discovery_dav_port: 443
+
+# Path of the DAV service on the server, absolute and ending with '/'
+# (SOGo: '/SOGo/dav/')
+mail_discovery_dav_path: '/SOGo/dav/'
+
+#
 # MTA-STS and TLS-RPT
 #
 # MTA-STS (RFC 8461) tells sending mail servers that the MX hosts of the

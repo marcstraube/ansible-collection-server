@@ -721,6 +721,15 @@ loopback interface and the resources are files of the SOGo host); it passes
 the `Host` header and the client address on, and the web server of the SOGo
 host keeps setting the `x-webobjects-*` headers for the public name.
 
+The `.well-known` redirects above only help clients that ask the SOGo host
+itself. Clients that start from a mail address look up the DNS records of
+RFC 6764 (`_caldavs._tcp`, `_carddavs._tcp` with the path `/SOGo/dav/`) or
+`/.well-known/caldav` on the bare mail domain, often another web server.
+[`marcstraube.server.mail_discovery`](https://github.com/marcstraube/ansible-collection-server/blob/main/roles/mail_discovery/README.md)
+prints and checks these records and adds CalDAV and CardDAV to its Apple
+profile (`mail_discovery_dav_enabled`, `mail_discovery_dav_host`: the name of
+this site).
+
 ### Firewall
 
 The role does not manage firewall rules, and sogod (`sogo_bind`) and
@@ -846,6 +855,8 @@ Related roles:
   — AUR build user on Arch Linux
 - [marcstraube.common.firewalld](https://github.com/marcstraube/ansible-collection-common/blob/main/roles/firewalld/README.md)
   — firewall rules for the web server ports
+- [marcstraube.server.mail_discovery](https://github.com/marcstraube/ansible-collection-server/blob/main/roles/mail_discovery/README.md)
+  — CalDAV and CardDAV discovery (DNS records, Apple profile)
 
 External:
 

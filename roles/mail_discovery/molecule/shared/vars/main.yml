@@ -41,6 +41,13 @@ mail_discovery_http_check_enabled: '{{ __molecule_toggles.http_check }}'
 mail_discovery_mta_sts_enabled: '{{ __molecule_toggles.mta_sts }}'
 mail_discovery_tls_rpt_rua: '{{ __molecule_toggles.tls_rpt_rua }}'
 
+# CalDAV and CardDAV; the test zone publishes the records of host, port and
+# path of 'full' and 'implicit_tls'
+mail_discovery_dav_enabled: '{{ __molecule_toggles.dav }}'
+mail_discovery_dav_host: '{{ __molecule_toggles.dav_host }}'
+mail_discovery_dav_port: '{{ __molecule_toggles.dav_port }}'
+mail_discovery_dav_path: '{{ __molecule_toggles.dav_path }}'
+
 # MTA-STS policy of the platforms with MTA-STS on; the test zone
 # (molecule-dns.conf) publishes the id of the policy of 'full', which has
 # the DNS check on. Mode and max age per toggle set.
@@ -52,7 +59,8 @@ mail_discovery_mta_sts_mx:
 
 __molecule_toggles: '{{ __molecule_variants[molecule_variant] }}'
 __molecule_variants:
-  # Everything on, display name set, TLS-RPT with two URIs
+  # Everything on, display name set, TLS-RPT with two URIs, DAV with the
+  # role defaults for port and path
   full:
     display_name: 'Example Mail'
     display_short_name: ''
@@ -72,8 +80,12 @@ __molecule_variants:
     tls_rpt_rua: &molecule_tls_rpt_rua
       - 'mailto:tls-reports@example.com'
       - 'https://reports.example.net/tlsrpt'
+    dav: true
+    dav_host: 'dav.example.net'
+    dav_port: 443
+    dav_path: '/SOGo/dav/'
   # Implicit TLS only, no POP3, no Apple profile, names from the fallbacks
-  # except the short name, TLS-RPT without MTA-STS
+  # except the short name, TLS-RPT without MTA-STS, DAV without the profile
   implicit_tls:
     display_name: ''
     display_short_name: 'Example'
@@ -88,10 +100,15 @@ __molecule_variants:
     mta_sts_max_age: 604800
     mta_sts_policy: ''
     tls_rpt_rua: *molecule_tls_rpt_rua
+    dav: true
+    dav_host: 'dav.example.net'
+    dav_port: 443
+    dav_path: '/SOGo/dav/'
   # STARTTLS only (one outgoing server on 587 in Autodiscover and the Apple
   # profile), DNS check off (the records are printed unchecked) and HTTP
   # check off, MTA-STS in enforce mode with a shorter max age, without
-  # TLS-RPT
+  # TLS-RPT, DAV on another port and path (in the principal URL of the
+  # profile)
   starttls:
     display_name: 'Example Mail'
     display_short_name: 'Example'
@@ -107,7 +124,12 @@ __molecule_variants:
     mta_sts_policy: "version: STSv1\r\nmode: enforce\r\n\
       mx: mail.example.com\r\nmx: *.mx.example.net\r\nmax_age: 86400\r\n"
     tls_rpt_rua: []
-  # Role defaults for every toggle except the Apple profile
+    dav: true
+    dav_host: 'dav.example.net'
+    dav_port: 8443
+    dav_path: '/dav/'
+  # Role defaults for every toggle except the Apple profile (DAV off with
+  # the default host, port and path: the profile has the mail payload only)
   defaults:
     display_name: ''
     display_short_name: ''
@@ -122,3 +144,7 @@ __molecule_variants:
     mta_sts_max_age: 604800
     mta_sts_policy: ''
     tls_rpt_rua: []
+    dav: false
+    dav_host: ''
+    dav_port: 443
+    dav_path: '/SOGo/dav/'

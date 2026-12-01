@@ -67,7 +67,7 @@
             {{
               query('community.general.dig', item.name,
                     *__mail_discovery_dns_servers, qtype='TXT', **__mail_discovery_dns_options)
-              if item.type == 'txt' else []
+              if item.type in ['txt', 'path'] else []
             }}
       loop: '{{ __mail_discovery_dns_records }}'
       loop_control:
@@ -78,16 +78,19 @@
       ansible.builtin.set_fact:
         __mail_discovery_dns_result:
           name: '{{ __record.name }}'
+          type: '{{ __record.type }}'
           record: '{{ __record.record }}'
-          found: '{{ __cname + __addresses + __srv + __txt }}'
+          found: '{{ __cname + __addresses + __srv + __txt + __path }}'
           status: >-
             {{
-              'missing' if (__cname + __addresses + __srv + __txt) | length == 0
+              ('optional' if __record.optional else 'missing')
+                if (__cname + __addresses + __srv + __txt + __path) | length == 0
               else 'present' if (
                 (__cname is contains(__record.target | lower)) if __cname | length > 0
                 else (__web | length > 0 and __addresses | difference(__web) | length == 0)
                   if __record.type == 'host'
                 else __txt == [__record.target] if __record.type == 'txt'
+                else __path == [__record.target] if __record.type == 'path'
                 else __srv is contains(__record.port ~ ' ' ~ __record.target | lower))
               else 'different'
             }}
@@ -120,7 +123,17 @@
              | map('regex_replace', ';\s*$', '')
              | map('regex_replace', '\s*,\s*', ',')
              | select('match', (__record.target.split(';') | first) ~ ';')
-             | list }}
+             | list if __record.type == 'txt' else [] }}
+        # RFC 6763 key/value strings (RFC 6764 path): every string of a
+        # record on its own (the lookup returns 'a" "b' for two strings), the
+        # 'path=' strings of all records, the key in any case (RFC 6763,
+        # section 6.4), the value as it is. The clients take the first one
+        # they get, so two of them count as different.
+        __path: >-
+          {{ __answer.txt | default([]) | reject('in', ['', 'NXDOMAIN'])
+             | map('regex_findall', '(?:^|"\s*")(?i:path)=([^"]*)') | flatten
+             | map('regex_replace', '^', 'path=')
+             | list if __record.type == 'path' else [] }}
 
     - name: DNS | Collect report
       ansible.builtin.set_fact:
@@ -194,6 +207,19 @@
         | map('join', ' | ') | map('regex_replace', ' [|] $', '') | list
       }}
 
+# RFC 6764 clients that find _caldav._tcp or _carddav._tcp pointing at a
+# server may connect without TLS and send the password in clear text
+- name: DNS | Warn about CalDAV and CardDAV records without TLS
+  ansible.builtin.debug:
+    msg: >-
+      The _caldav._tcp and _carddav._tcp records reported as DIFFERENT above
+      point at a server: clients that follow them may connect without TLS
+      and send the password in clear text. Set their target to '.' (service
+      not offered without TLS, RFC 6764) or delete them.
+  when: >-
+    __mail_discovery_dns_report | selectattr('status', 'equalto', 'different')
+    | selectattr('name', 'match', '_(caldav|carddav)[.]_tcp[.]') | list | length > 0
+
 - name: DNS | Show MX hosts of the MTA-STS policy
   ansible.builtin.debug:
     msg: >-
@@ -246,4 +272,4 @@
     - mail_discovery_dns_check_enabled | bool
     - __mail_discovery_dns_error | length == 0
     - __mail_discovery_dns_web_addresses | length == 0
-    - __mail_discovery_dns_report | map(attribute='status') | unique == ['missing']
+    - __mail_discovery_dns_report | map(attribute='status') | reject('equalto', 'optional') | unique == ['missing']

@@ -42,10 +42,14 @@
           - not mail_discovery_pop3_enabled | bool
             or (mail_discovery_pop3_host is string
                 and mail_discovery_pop3_host is match(__mail_discovery_hostname_regex))
+          - not mail_discovery_dav_enabled | bool
+            or (mail_discovery_dav_host is string
+                and mail_discovery_dav_host is match(__mail_discovery_hostname_regex))
         fail_msg: >-
-          mail_discovery_imap_host, mail_discovery_submission_host and, with
-          POP3 enabled, mail_discovery_pop3_host must be fully qualified host
-          names (e.g. 'mail.example.com').
+          mail_discovery_imap_host, mail_discovery_submission_host, with POP3
+          enabled mail_discovery_pop3_host and with DAV enabled
+          mail_discovery_dav_host must be fully qualified host names without
+          a scheme (e.g. 'mail.example.com').
         quiet: true
 
     - name: Main | Assert submission mode
@@ -69,9 +73,9 @@
         fail_msg: >-
           The ports of the enabled services (mail_discovery_imap_port,
           mail_discovery_submission_implicit_tls_port,
-          mail_discovery_submission_starttls_port, mail_discovery_pop3_port)
-          and, with the DNS check enabled, mail_discovery_dns_resolver_port must
-          be integers from 1 to 65535.
+          mail_discovery_submission_starttls_port, mail_discovery_pop3_port,
+          mail_discovery_dav_port) and, with the DNS check enabled,
+          mail_discovery_dns_resolver_port must be integers from 1 to 65535.
         quiet: true
       vars:
         __mail_discovery_ports: >-
@@ -82,8 +86,23 @@
             + ([mail_discovery_submission_starttls_port]
                if mail_discovery_submission_starttls_enabled | bool else [])
             + ([mail_discovery_pop3_port] if mail_discovery_pop3_enabled | bool else [])
+            + ([mail_discovery_dav_port] if mail_discovery_dav_enabled | bool else [])
             + ([mail_discovery_dns_resolver_port] if mail_discovery_dns_check_enabled | bool else [])
           }}
+
+    # The path goes into the TXT records and the Apple profile as is
+    - name: Main | Assert DAV path
+      ansible.builtin.assert:
+        that:
+          - mail_discovery_dav_path is string
+          - mail_discovery_dav_path is match(__mail_discovery_dav_path_regex)
+        fail_msg: >-
+          mail_discovery_dav_path must be an absolute path ending with '/'
+          (e.g. '/SOGo/dav/'), made of path segments only: letters, digits
+          and -._~!$&'()*+,;=:@% (no spaces, quotes or backslashes), no query
+          or fragment, no empty, '.' or '..' segment.
+        quiet: true
+      when: mail_discovery_dav_enabled | bool
 
     - name: Main | Assert web root
       ansible.builtin.assert:

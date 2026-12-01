@@ -45,9 +45,59 @@
       <key>PayloadVersion</key>
       <integer>1</integer>
     </dict>
+{% if mail_discovery_dav_enabled | bool %}
+{# No user name either: the device asks for it on import (the full address).
+   The principal URL is the DAV service of the server; the device finds the
+   calendars and address books of the user below it. #}
+    <dict>
+      <key>CalDAVAccountDescription</key>
+      <string>{{ item | e }}</string>
+      <key>CalDAVHostName</key>
+      <string>{{ mail_discovery_dav_host | e }}</string>
+      <key>CalDAVPort</key>
+      <integer>{{ mail_discovery_dav_port | int }}</integer>
+      <key>CalDAVPrincipalURL</key>
+      <string>{{ __mail_discovery_dav_url | e }}</string>
+      <key>CalDAVUseSSL</key>
+      <true/>
+      <key>PayloadDisplayName</key>
+      <string>{{ (item ~ ' (CalDAV)') | e }}</string>
+      <key>PayloadIdentifier</key>
+      <string>{{ identifier | e }}.caldav</string>
+      <key>PayloadType</key>
+      <string>com.apple.caldav.account</string>
+      <key>PayloadUUID</key>
+      <string>{{ ('mail_discovery.caldav.' ~ item) | to_uuid | upper }}</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+    </dict>
+    <dict>
+      <key>CardDAVAccountDescription</key>
+      <string>{{ item | e }}</string>
+      <key>CardDAVHostName</key>
+      <string>{{ mail_discovery_dav_host | e }}</string>
+      <key>CardDAVPort</key>
+      <integer>{{ mail_discovery_dav_port | int }}</integer>
+      <key>CardDAVPrincipalURL</key>
+      <string>{{ __mail_discovery_dav_url | e }}</string>
+      <key>CardDAVUseSSL</key>
+      <true/>
+      <key>PayloadDisplayName</key>
+      <string>{{ (item ~ ' (CardDAV)') | e }}</string>
+      <key>PayloadIdentifier</key>
+      <string>{{ identifier | e }}.carddav</string>
+      <key>PayloadType</key>
+      <string>com.apple.carddav.account</string>
+      <key>PayloadUUID</key>
+      <string>{{ ('mail_discovery.carddav.' ~ item) | to_uuid | upper }}</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+    </dict>
+{% endif %}
   </array>
   <key>PayloadDescription</key>
-  <string>{{ ('Mail account settings for ' ~ item) | e }}</string>
+  <string>{{ (('Mail, calendar and contacts settings for ' if mail_discovery_dav_enabled | bool
+               else 'Mail account settings for ') ~ item) | e }}</string>
   <key>PayloadDisplayName</key>
   <string>{{ (__mail_discovery_display_name ~ ' (' ~ item ~ ')') | e }}</string>
   <key>PayloadIdentifier</key>
