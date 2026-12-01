@@ -302,6 +302,118 @@
   when: not dovecot_rspamd_learn_enabled | bool
 
 #
+# Master Users
+#
+# passwd-file with one 'name:{SCHEME}hash' line per master user (with an
+# allow_nets extra field when set). Hashes are salted, so a new one differs
+# on every run: the hash of the active file is kept as long as it has the
+# scheme of dovecot_password_scheme and doveadm verifies the password
+# against it. The passwords reach doveadm on stdin (twice: doveadm pw asks
+# for a confirmation), never on the command line; doveadm pw -t takes the
+# stored hash as an argument. The hashes are prepared here, the file is
+# written after dovecot.conf passed its validation.
+#
+
+- name: Configure | Check for an active master users file
+  ansible.builtin.stat:
+    path: '{{ __dovecot_master_users_file }}'
+  register: __dovecot_master_active_stat
+  when:
+    - dovecot_master_users | length > 0
+    - not __dovecot_check_mode_install | default(false) | bool
+
+- name: Configure | Read the active master users file
+  ansible.builtin.slurp:
+    src: '{{ __dovecot_master_users_file }}'
+  register: __dovecot_master_active_file
+  check_mode: false
+  no_log: true
+  when:
+    - dovecot_master_users | length > 0
+    - not __dovecot_check_mode_install | default(false) | bool
+    - __dovecot_master_active_stat.stat.exists | default(false)
+
+- name: Configure | Parse the active master users
+  ansible.builtin.set_fact:
+    __dovecot_master_hashes_active: >-
+      {{ dict(__dovecot_master_active_file.content | default('') | b64decode
+              | regex_findall('(?m)^([^#:\s][^:\s]*):(\{[^:\s]+)')) }}
+  no_log: true
+  when:
+    - dovecot_master_users | length > 0
+    - not __dovecot_check_mode_install | default(false) | bool
+
+# Exit status 75: the password does not match or the hash is broken (also
+# when doveadm cannot read its configuration; creating the new hash below
+# reports that)
+- name: Configure | Verify the active master user hashes
+  ansible.builtin.command:
+    argv:
+      - doveadm
+      - pw
+      - -t
+      - '{{ __dovecot_master_hashes_active[item.name] }}'
+    stdin: "{{ item.password }}\n{{ item.password }}"
+  loop: '{{ dovecot_master_users }}'
+  loop_control:
+    label: '{{ item.name }}'
+  register: __dovecot_master_verify
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+  when:
+    - not __dovecot_check_mode_install | default(false) | bool
+    - __dovecot_master_hashes_active[item.name] | default('') is match('\{' ~ dovecot_password_scheme ~ '\}')
+
+- name: Configure | Create new master user hashes
+  ansible.builtin.command:
+    argv:
+      - doveadm
+      - pw
+      - -s
+      - '{{ dovecot_password_scheme }}'
+    stdin: "{{ item.item.password }}\n{{ item.item.password }}"
+  loop: '{{ __dovecot_master_verify.results | default([]) }}'
+  loop_control:
+    label: '{{ item.item.name }}'
+  register: __dovecot_master_new
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+  when:
+    - not __dovecot_check_mode_install | default(false) | bool
+    - (item.rc | default(1)) != 0
+
+# stderr of doveadm never holds the password (it is read from stdin)
+- name: Configure | Assert doveadm verified or created every hash
+  ansible.builtin.assert:
+    that:
+      - __dovecot_master_errors | length == 0
+    fail_msg: 'doveadm pw failed: {{ __dovecot_master_errors | join("; ") }}'
+    quiet: true
+  vars:
+    __dovecot_master_errors: >-
+      {{ (__dovecot_master_verify.results | default([]) | rejectattr('skipped', 'defined')
+          | rejectattr('rc', 'in', [0, 75])
+          | map(attribute='item.name') | map('regex_replace', '$', ' (doveadm pw -t)') | list)
+         + (__dovecot_master_verify.results | default([]) | rejectattr('skipped', 'defined')
+            | rejectattr('rc', 'in', [0, 75]) | map(attribute='stderr') | list)
+         + (__dovecot_master_new.results | default([]) | rejectattr('skipped', 'defined')
+            | rejectattr('rc', 'eq', 0)
+            | map(attribute='item.item.name') | map('regex_replace', '$', ' (doveadm pw -s)') | list)
+         + (__dovecot_master_new.results | default([]) | rejectattr('skipped', 'defined')
+            | rejectattr('rc', 'eq', 0) | map(attribute='stderr') | list)
+         + (__dovecot_master_new.results | default([]) | rejectattr('skipped', 'defined')
+            | selectattr('rc', 'eq', 0) | map(attribute='stdout') | map('trim')
+            | reject('match', '^\{' ~ dovecot_password_scheme ~ '\}[^:\s]+$')
+            | map('regex_replace', '(?s)^.*$', 'no ' ~ dovecot_password_scheme ~ ' hash returned') | list) }}
+  when:
+    - dovecot_master_users | length > 0
+    - not __dovecot_check_mode_install | default(false) | bool
+
+#
 # Configuration
 #
 
@@ -338,6 +450,42 @@
   register: __dovecot_config_result
   notify: Reload Dovecot
   when: not __dovecot_check_mode_install | default(false) | bool
+
+# After the validation of dovecot.conf: a run that fails there leaves the
+# active file alone. Dovecot rereads it when it changed, no reload needed;
+# a removed file goes with the master passdbs of dovecot.conf, which the
+# reload below drops.
+- name: Configure | Master users file
+  ansible.builtin.copy:
+    content: "{{ (['# Managed by Ansible (marcstraube.server.dovecot)'] + __dovecot_master_lines) | join('\n') }}\n"
+    dest: '{{ __dovecot_master_users_file }}'
+    owner: root
+    group: '{{ __dovecot_internal_group }}'
+    mode: '0640'
+  register: __dovecot_master_file_result
+  vars:
+    # The new hash of a user, else the verified active one; allow_nets as
+    # extra field (the eighth field of the line)
+    __dovecot_master_lines: >-
+      {%- set ns = namespace(lines=[]) -%}
+      {%- for result in __dovecot_master_new.results -%}
+      {%- set ns.lines = ns.lines + [result.item.item.name ~ ':'
+            ~ (__dovecot_master_hashes_active[result.item.item.name] if result.skipped is defined
+               else result.stdout | trim)
+            ~ ('::::::allow_nets=' ~ result.item.item.allow_nets | join(',')
+               if result.item.item.allow_nets is defined else '')] -%}
+      {%- endfor -%}
+      {{ ns.lines }}
+  no_log: true
+  when:
+    - dovecot_master_users | length > 0
+    - not __dovecot_check_mode_install | default(false) | bool
+
+- name: Configure | Remove the master users file
+  ansible.builtin.file:
+    path: '{{ __dovecot_master_users_file }}'
+    state: absent
+  when: dovecot_master_users | length == 0
 
 # service.yml reloads a running Dovecot right away for these changes
 - name: Configure | Record a configuration change

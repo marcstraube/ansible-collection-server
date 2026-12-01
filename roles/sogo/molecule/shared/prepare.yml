@@ -372,32 +372,6 @@
       ansible.builtin.include_role:
         name: '{{ playbook_dir }}/../../../postfix'
 
-    # passwd-file of the Dovecot master user (dovecot_extra_config)
-    - name: Prepare | Hash the password of the Sieve administrator
-      ansible.builtin.command:
-        argv: ['openssl', 'passwd', '-6', '-stdin']
-        stdin: '{{ __molecule_sieve_admin_password }}'
-      register: __prepare_sieve_admin_hash
-      changed_when: false
-      no_log: true
-
-    - name: Prepare | Create the Dovecot configuration directory
-      ansible.builtin.file:
-        path: /etc/dovecot
-        state: directory
-        owner: root
-        group: root
-        mode: '0755'
-
-    - name: Prepare | Write the Dovecot master users
-      ansible.builtin.copy:
-        content: "{{ __molecule_sieve_admin }}:{SHA512-CRYPT}{{ __prepare_sieve_admin_hash.stdout }}\n"
-        dest: /etc/dovecot/molecule-masters
-        owner: root
-        group: root
-        mode: '0644'
-      no_log: true
-
     - name: Prepare | Include dovecot role  # noqa: role-name[path]
       ansible.builtin.include_role:
         name: '{{ playbook_dir }}/../../../dovecot'

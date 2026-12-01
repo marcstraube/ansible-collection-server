@@ -11,6 +11,23 @@ __dovecot_config_file: '{{ __dovecot_config_dir }}/dovecot.conf'
 # of its own, so dovecot.conf shows a diff while this one stays no_log.
 __dovecot_db_config_file: '{{ __dovecot_config_dir }}/dovecot-db-password.conf.ext'
 
+# passwd-file of the master users (name:{SCHEME}hash); root and Dovecot only
+__dovecot_master_users_file: '{{ __dovecot_config_dir }}/master-users'
+
+# Protocols a master user may log in to
+__dovecot_master_protocols:
+  - 'sieve'
+  - 'imap'
+
+# An address or network of allow_nets: IPv4 or IPv6, optional prefix length.
+# Dovecot ignores an entry it cannot parse (the master user may then log in
+# from everywhere), so the role accepts valid addresses only.
+__dovecot_ipv4_regex: >-
+  (25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}(/(3[0-2]|[12]?[0-9]))?
+__dovecot_ipv6_regex: >-
+  (([0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:(:[0-9a-fA-F]{1,4}){1,6}|:((:[0-9a-fA-F]{1,4}){1,7}|:))(/(12[0-8]|1[01][0-9]|[1-9]?[0-9]))?
+__dovecot_net_regex: '^({{ __dovecot_ipv4_regex }}|{{ __dovecot_ipv6_regex }})\Z'
+
 # Global Sieve scripts (before and after the personal script) and the
 # IMAPSieve scripts of the spam training. Root-owned; the role compiles them
 # with sievec, since the mail user cannot write the binaries here.

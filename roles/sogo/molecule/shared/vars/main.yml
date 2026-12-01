@@ -99,15 +99,9 @@ dovecot_shared_mailboxes:
     rights: 'lrws'
 # The Sieve administrator of SOGo: a master user that may log in as every
 # user (SASL PLAIN with an authorization identity)
-dovecot_extra_config: |
-  protocol sieve {
-    passdb molecule-masters {
-      driver = passwd-file
-      passwd_file_path = /etc/dovecot/molecule-masters
-      master = yes
-      result_success = continue
-    }
-  }
+dovecot_master_users:
+  - name: '{{ __molecule_sieve_admin }}'
+    password: '{{ __molecule_sieve_admin_password }}'
 
 #
 # nginx: the site of the README with the test certificate

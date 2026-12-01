@@ -111,15 +111,9 @@ dovecot_shared_mailboxes:
   - owner: 'support@example.com'
     user: 'alice@example.com'
     rights: 'lrws'
-dovecot_extra_config: |
-  protocol sieve {
-    passdb molecule-masters {
-      driver = passwd-file
-      passwd_file_path = /etc/dovecot/molecule-masters
-      master = yes
-      result_success = continue
-    }
-  }
+dovecot_master_users:
+  - name: '{{ __molecule_sieve_admin }}'
+    password: '{{ __molecule_sieve_admin_password }}'
 
 #
 # SOGo host: nginx, podman and SOGo

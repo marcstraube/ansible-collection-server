@@ -289,7 +289,7 @@ class ManageSieve:
 def cmd_managesieve(args):
     """Login without STARTTLS (refused), then over STARTTLS on a new
     connection, storing and activating a script."""
-    resp = base64.b64encode(f'\0{args.user}\0{args.password}'.encode()).decode()
+    resp = base64.b64encode(f'{args.authzid}\0{args.user}\0{args.password}'.encode()).decode()
     result = {}
     try:
         ms = ManageSieve(args.host, args.port, args.source)
@@ -386,6 +386,8 @@ def main():
     p.add_argument('--password', required=True)
     p.add_argument('--script')
     p.add_argument('--name', default='molecule')
+    # Log in as this user with the credentials of --user (a master user)
+    p.add_argument('--authzid', default='')
     p.set_defaults(func=cmd_managesieve)
 
     args = parser.parse_args()
