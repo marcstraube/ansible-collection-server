@@ -514,11 +514,14 @@
               '  include <abstractions/nameservice>',
               '  include <abstractions/ssl_certs>',
               '  signal (receive) peer=dovecot-imap,',
-              '  /usr/bin/{,ba,da}sh ix,',
+              '  /usr/bin/{,ba,da}sh mrix,',
               '  "/usr/local/lib/dovecot/sieve-pipe/rspamd-learn-*.sh" r,',
-              '  /usr/bin/curl ix,',
+              '  /usr/bin/curl mrix,',
               '  "/etc/dovecot/rspamd-controller.header" r,',
               '  "/srv/molecule-ca/rspamd.pem" r,',
+              '  deny "/srv/mail \{a\}\*\?\[b\]\^@c\"d/**" rwkl,',
+              '  deny "/etc/dovecot/sieve/imapsieve/*" r,',
+              '  deny /dev/tty rw,',
               '}'] }}
       usr.lib.dovecot.pop3: '{{ __verify_apparmor_cond_mail }}'
       usr.lib.dovecot.managesieve: "{{ ['@{PROC}/@{pid}/stat r,'] + __verify_apparmor_cond_mail }}"
