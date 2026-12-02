@@ -63,6 +63,15 @@ provisioner:
         # Shared by converge and verify: the editor is served under a URL
         # path prefix on this platform
         n8n_path: '/n8n/'
+        # Deprecated variables without effect: the role warns, and verify
+        # expects them detected and none of their environment variables
+        n8n_basic_auth_enabled: true
+        n8n_manual_execution: true
+        # verify expects the stop timeouts of the units from these values
+        n8n_extra_env_vars:
+          N8N_GRACEFUL_SHUTDOWN_TIMEOUT: '45'
+        n8n_runners_extra_env_vars:
+          N8N_RUNNERS_GRACEFUL_SHUTDOWN_TIMEOUT: '40'
       n8n-rocky-9:
         ansible_python_interpreter: /usr/bin/python3
         # The deprecated name of the prefix has to take effect until its

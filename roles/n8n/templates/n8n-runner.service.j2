@@ -3,8 +3,11 @@
 [Unit]
 Description=n8n task runners
 Documentation=https://docs.n8n.io/hosting/configuration/task-runners/
+# Stops and restarts with n8n. Ordered before n8n, so on a stop it keeps
+# running until n8n has finished its executions, which may still run Code
+# nodes; on a start the launcher waits until the task broker of n8n answers.
 BindsTo={{ __n8n_service_name }}
-After={{ __n8n_service_name }}
+Before={{ __n8n_service_name }}
 
 [Service]
 Type=simple
@@ -17,11 +20,15 @@ Group={{ n8n_group }}
 # manage its cgroup, and --cgroups=split places the container below it.
 Delegate=yes
 
-# Shares the podman runtime directory that n8n.service creates
+# Shares the podman runtime directory with n8n.service. The runner starts
+# first, so both units create the directory and keep it across restarts.
+RuntimeDirectory={{ __n8n_runtime_dir | basename }}
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 Environment="XDG_RUNTIME_DIR={{ __n8n_runtime_dir }}"
 
-# The pre-start command waits for the podman storage lock while the n8n
-# container copies its image layers on a first start
+# The pre-start command waits for the podman storage lock while the other
+# container of n8n copies its image layers on a first start
 TimeoutStartSec={{ n8n_service_start_timeout }}
 
 # Remove any existing container before starting
@@ -60,7 +67,9 @@ ExecStart=/usr/bin/podman run \
 {% endfor %}
   {{ n8n_runners_podman_image }}:{{ n8n_version }}{{ n8n_runners_podman_image_tag_suffix }}
 
-ExecStop=/usr/bin/podman stop -t 30 {{ n8n_runners_podman_container_name }}
+# The launcher lets its runner finish running tasks before it exits
+ExecStop=/usr/bin/podman stop -t {{ __n8n_runners_stop_timeout }} {{ n8n_runners_podman_container_name }}
+TimeoutStopSec={{ __n8n_runners_stop_timeout | int + 30 }}
 
 # Resource limits
 LimitNOFILE={{ n8n_systemd_limit_nofile }}

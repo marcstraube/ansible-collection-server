@@ -34,9 +34,6 @@ provisioner:
         n8n_db_type: 'sqlite'
         n8n_encryption_key: 'test-encryption-key-do-not-use-in-production'
         n8n_runners_auth_token: 'test-runner-token-do-not-use-in-production'
-        n8n_basic_auth_enabled: true
-        n8n_basic_auth_user: 'admin'
-        n8n_basic_auth_password: 'test-password'
         n8n_webhook_url: ''
         n8n_firewalld_enabled: false
         # The molecule instance is a rootless container itself and maps
