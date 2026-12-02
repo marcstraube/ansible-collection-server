@@ -231,6 +231,7 @@ __sogo_managed_config:
   SOGoSMTPAuthenticationType: '(always PLAIN, set by the role)'
   SOGoMailingMechanism: '(always smtp, set by the role)'
   SOGoSieveServer: 'sogo_sieve_server'
+  SOGoSieveFolderEncoding: '(always UTF-8 with sogo_sieve_server, set by the role)'
   SOGoSieveScriptsEnabled: 'sogo_sieve_scripts_enabled'
   SOGoForwardEnabled: 'sogo_forward_enabled'
   SOGoVacationEnabled: 'sogo_vacation_enabled'
