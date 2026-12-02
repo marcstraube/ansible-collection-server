@@ -643,8 +643,9 @@
           - __verify_result['count:Junk'] == 1
           - __verify_result['count:Archive'] == 1
           - __verify_result['count:After'] == 1
-          # auto = subscribe
-          - __verify_result.lsub is superset(['Drafts', 'Sent', 'Junk', 'Trash', 'Archive'])
+          # auto = subscribe; After, created by the global script after:
+          # dovecot_mailbox_autosubscribe
+          - __verify_result.lsub is superset(['Drafts', 'Sent', 'Junk', 'Trash', 'Archive', 'After'])
           - __verify_result.list | select('search', 'Junk. "/" Junk$') | list | length == 1
           - __verify_result.list | select('search', 'Drafts. "/" Drafts$') | list | length == 1
         fail_msg: '{{ __verify_result | to_json }}'

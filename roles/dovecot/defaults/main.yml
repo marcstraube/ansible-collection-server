@@ -293,6 +293,12 @@ dovecot_sieve_before:
 # Scripts after the user's script
 dovecot_sieve_after: []
 
+# Subscribe a mailbox that a delivery creates (Sieve 'fileinto :create'),
+# so mail clients that show subscribed mailboxes only list it
+# (lda_mailbox_autosubscribe, for LMTP as well). false keeps the Dovecot
+# default (not subscribed).
+dovecot_mailbox_autosubscribe: true
+
 #
 # Spam Training
 #

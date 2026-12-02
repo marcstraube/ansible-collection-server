@@ -33,13 +33,16 @@
         group: root
         mode: '0644'
 
-    - name: Verify | Write the test message
+    - name: Verify | Write the test messages
       ansible.builtin.copy:
-        content: "From: sender@example.org\r\nTo: alice@example.com\r\nSubject: split\r\n\r\nsplit\r\n"
-        dest: '{{ __verify_dir }}/split.eml'
+        content: "From: sender@example.org\r\nTo: alice@example.com\r\nSubject: {{ item }}\r\n\r\nsplit\r\n"
+        dest: '{{ __verify_dir }}/{{ item }}.eml'
         owner: root
         group: root
         mode: '0644'
+      loop:
+        - 'split'
+        - 'split-filed'
 
     - name: Verify | Deliver over LMTP from the Postfix host
       ansible.builtin.command:
@@ -47,6 +50,15 @@
           {{ __verify_test.split() + ['lmtp', '--target', __verify_mail_ip ~ ':24',
              '--rcpt', 'alice@example.com', '--message', __verify_dir ~ '/split.eml'] }}
       register: __verify_lmtp
+      changed_when: false
+
+    # The global script after files it into Filed, which it creates
+    - name: Verify | Deliver a message into a new mailbox
+      ansible.builtin.command:
+        argv: >-
+          {{ __verify_test.split() + ['lmtp', '--target', __verify_mail_ip ~ ':24',
+             '--rcpt', 'alice@example.com', '--message', __verify_dir ~ '/split-filed.eml'] }}
+      register: __verify_lmtp_filed
       changed_when: false
 
     - name: Verify | Authenticate over SASL from the Postfix host
@@ -72,18 +84,21 @@
       ansible.builtin.assert:
         that:
           - (__verify_lmtp.stdout | from_json).delivered
+          - (__verify_lmtp_filed.stdout | from_json).delivered
           - (__verify_sasl.results[0].stdout | from_json).ok
           - not (__verify_sasl.results[1].stdout | from_json).ok
           - (__verify_policy.stdout | from_json).action == 'DUNNO'
         fail_msg: >-
-          {{ __verify_lmtp.stdout }} {{ __verify_sasl.results | map(attribute='stdout') | list }}
+          {{ __verify_lmtp.stdout }} {{ __verify_lmtp_filed.stdout }}
+          {{ __verify_sasl.results | map(attribute='stdout') | list }}
           {{ __verify_policy.stdout }}
 
     - name: Verify | Log in over IMAP from the other host
       ansible.builtin.command:
         argv: >-
           {{ __verify_test.split() + ['imap', '--host', __verify_mail, '--ca', __molecule_mail_ca_file,
-             '--user', 'alice@example.com', '--password', 'alice-Secret-42', '--action', 'count=INBOX'] }}
+             '--user', 'alice@example.com', '--password', 'alice-Secret-42', '--action', 'count=INBOX',
+             '--action', 'count=Filed', '--action', 'lsub'] }}
       register: __verify_imap
       changed_when: false
 
@@ -103,11 +118,15 @@
       register: __verify_plain
       changed_when: false
 
-    - name: Verify | Assert the IMAP login and the delivered message
+    - name: Verify | Assert the IMAP login, the delivered messages and the subscriptions
       ansible.builtin.assert:
         that:
           - (__verify_imap.stdout | from_json).login
           - (__verify_imap.stdout | from_json)['count:INBOX'] == 1
+          # dovecot_mailbox_autosubscribe: false
+          - (__verify_imap.stdout | from_json)['count:Filed'] == 1
+          - (__verify_imap.stdout | from_json).lsub is superset(['Drafts', 'Sent', 'Junk', 'Trash', 'Archive'])
+          - "'Filed' not in (__verify_imap.stdout | from_json).lsub"
           - (__verify_plain.stdout | from_json).connected
           - not (__verify_plain.stdout | from_json).login
           - (__verify_pop3.stdout | from_json).login
