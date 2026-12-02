@@ -91,6 +91,16 @@ name. The image runs Activepieces as `root`; `--userns=keep-id` maps the
 host stays owned by `activepieces`. The container drops all capabilities and
 privilege escalation.
 
+A stop of the service lets the flows that are still running finish: the
+container waits up to the flow timeout (`AP_FLOW_TIMEOUT_SECONDS` in
+`activepieces_extra_env`, default 600 seconds) plus 105 seconds before it
+is killed, 705 seconds with the default, and the unit allows 30 seconds
+more for the stop. An idle container stops at once. This applies to every
+stop: a restart, an update, a reboot and the backup with
+`activepieces_backup_stop_service`. A flow killed after that time runs
+again from its first step. A flow timeout that is not a positive number of
+seconds fails the run.
+
 Rootless Podman needs a subordinate ID range for the `activepieces` user,
 which the role writes to `/etc/subuid` and `/etc/subgid`:
 
@@ -181,7 +191,8 @@ update, and a failing timer never removes the last good set:
 
 A scheduled set is taken with Activepieces stopped
 (`activepieces_backup_stop_service`), so the PGlite database and the data
-directory are copied in a consistent state. The service starts again when
+directory are copied in a consistent state; the stop waits for running
+flows (see Container). The service starts again when
 the script exits, also after a failed dump. With
 `activepieces_backup_stop_service: false` the set is taken from the running
 instance: the PostgreSQL dump is consistent on its own, the archive of a
@@ -354,6 +365,10 @@ molecule test -s postgres -p activepieces-postgres-debian-trixie
 # Update, image cleanup, downgrade guard and restore
 molecule test -s update
 ```
+
+The `default` scenario verifies the stop timeout of the unit for the
+default flow timeout, the `postgres` scenario for a flow timeout set in
+`activepieces_extra_env`.
 
 The molecule instance is a rootless container itself, so the scenarios set
 `activepieces_subid_start` and `activepieces_subid_count` to a range inside

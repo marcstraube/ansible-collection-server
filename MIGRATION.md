@@ -187,6 +187,24 @@ distribution, upgrade it:
 ansible-galaxy collection install 'community.general>=13.4.0' --upgrade
 ```
 
+### `activepieces` — a stop waits for running flows
+
+A stop of `activepieces.service` now lets the flows that are still running
+finish, up to the flow timeout (`AP_FLOW_TIMEOUT_SECONDS`, default 600 seconds)
+plus 105 seconds; the unit allows 30 seconds more, 735 seconds with the
+default. A restart, an update, a backup with `activepieces_backup_stop_service`
+and a reboot can take that long while a flow runs; an idle instance stops at
+once.
+
+#### Required action
+
+Where a shutdown of the host is limited from outside, for example by the
+hypervisor, allow it the stop time, or lower `AP_FLOW_TIMEOUT_SECONDS` in
+`activepieces_extra_env`. The first update of `activepieces_version` together
+with the upgrade of the collection still stops with the previous unit; roll
+out the collection once before you change the version to let running flows
+finish already on that update.
+
 ## v1.1.5 - 2026-11-28
 
 ### `certbot` — a non-default `certbot_config_dir` now reaches certbot
