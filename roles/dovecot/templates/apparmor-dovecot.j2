@@ -98,7 +98,13 @@ profile sendmail flags=(attach_disconnected) {
 {%- if dovecot_rspamd_learn_enabled | bool %}
 
 # Spam training: the IMAPSieve scripts and their programs, which run curl
-# in a profile of their own
+# in a profile of their own. The shell of the script and curl are mapped
+# in that profile (mr), as postdrop in the sendmail profile: with execute
+# only, the start of the script fails and the kernel ends it with SIGSEGV.
+# The programs inherit the files imap keeps open (index files, the message,
+# the compiled IMAPSieve script) and the shell looks for a terminal; they
+# need none of them, the deny rules keep them closed without a line in the
+# audit log.
 "{{ path(__dovecot_sieve_imap_dir) }}/*" r,
 "{{ path(__dovecot_sieve_pipe_dir) }}/rspamd-learn-*.sh" rCx -> rspamd-learn,
 signal (send) set=(term, kill) peer=dovecot-imap//rspamd-learn,
@@ -110,9 +116,9 @@ profile rspamd-learn {
 
   signal (receive) peer=dovecot-imap,
 
-  /usr/bin/{,ba,da}sh ix,
+  /usr/bin/{,ba,da}sh mrix,
   "{{ path(__dovecot_sieve_pipe_dir) }}/rspamd-learn-*.sh" r,
-  /usr/bin/curl ix,
+  /usr/bin/curl mrix,
   "{{ path(__dovecot_rspamd_header_file) }}" r,
 {% if dovecot_rspamd_controller_ca_file | length > 0 %}
   "{{ path(dovecot_rspamd_controller_ca_file) }}" r,
@@ -120,6 +126,9 @@ profile rspamd-learn {
   "{{ escape(dovecot_rspamd_controller_ca_file) }}" r,
 {% endif %}
 {% endif %}
+  deny "{{ path(dovecot_mail_root) }}/**" rwkl,
+  deny "{{ path(__dovecot_sieve_imap_dir) }}/*" r,
+  deny /dev/tty rw,
 }
 {% endif %}
 {% elif __dovecot_apparmor_profile == 'usr.lib.dovecot.pop3' %}

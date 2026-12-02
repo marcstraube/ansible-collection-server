@@ -904,10 +904,16 @@ rules of the packaged imap and pop3 profiles do. The spam training programs
 (`/usr/local/lib/dovecot/sieve-pipe/rspamd-learn-*.sh`) run in the child
 profile `dovecot-imap//rspamd-learn`: the shell, `curl`, the password
 header file, `dovecot_rspamd_controller_ca_file` and the system trust
-store, but no mail; imap may stop them with `SIGTERM` or `SIGKILL`. curl
-ignores proxy variables (`--noproxy '*'`). `sendmail` runs in the child
-profile `dovecot-lmtp//sendmail`, the Postfix part of the sendmail profile
-of `usr.lib.dovecot.dovecot-lda`: the Postfix configuration with its map
+store, but no mail; imap may stop them with `SIGTERM` or `SIGKILL`. The
+files imap keeps open (index files, the message, the compiled IMAPSieve
+script) stay closed for them, and the shell gets no terminal; deny rules
+keep both out of the audit log. They also block any other access of these
+programs to the mail root and the IMAPSieve scripts without a log line, so
+`dovecot_rspamd_controller_ca_file` must not lie below either (the role
+rejects a configured path below `dovecot_mail_root`). curl ignores proxy
+variables (`--noproxy '*'`). `sendmail` runs in the child profile
+`dovecot-lmtp//sendmail`, the Postfix part of the sendmail profile of
+`usr.lib.dovecot.dovecot-lda`: the Postfix configuration with its map
 module definitions (`dynamicmaps.cf.d`), `postdrop` (run in the same
 profile), the maildrop queue and the pickup trigger, which AppArmor sees as
 a disconnected path (`attach_disconnected`). The files LMTP keeps open in
