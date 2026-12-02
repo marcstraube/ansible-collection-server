@@ -59,6 +59,25 @@
       vars:
         __verify_env_lines: "{{ (__verify_env.content | b64decode).splitlines() }}"
 
+    # The session length reaches n8n under the name it reads; the variables
+    # n8n no longer reads are not written, and the set ones are detected
+    - name: Verify | Assert the session length and no variables n8n ignores
+      ansible.builtin.assert:
+        that:
+          - "'N8N_USER_MANAGEMENT_JWT_DURATION_HOURS=2' in __verify_env_lines"
+          - __verify_env_lines | select('match', __verify_unread) | length == 0
+          - __n8n_unread_vars_set == __verify_unread_set
+        fail_msg: >-
+          {{ __verify_env_lines | select('match', __verify_unread) | list }}
+          detected: {{ __n8n_unread_vars_set }}
+      vars:
+        __verify_env_lines: "{{ (__verify_env.content | b64decode).splitlines() }}"
+        __verify_unread: >-
+          ^N8N_(BASIC_AUTH_[A-Z]+|JWT_SESSION_DURATION_HOURS|USER_MANAGEMENT_DISABLED|MANUAL_EXECUTION|SKIP_WEBHOOK_DEREGISTRATION_SHUTDOWN)=
+        __verify_unread_set: >-
+          {{ ['n8n_basic_auth_enabled', 'n8n_manual_execution']
+             if inventory_hostname == 'n8n-debian-trixie' else [] }}
+
     - name: Verify | Assert systemd service file exists
       ansible.builtin.stat:
         path: '/etc/systemd/system/{{ __n8n_service_name }}'
@@ -82,6 +101,40 @@
             __verify_service_status.results[0].status.Requires | default('')
             is not search('(^| )postgresql(-[0-9]+)?\\.service( |$)')
         fail_msg: 'Requires={{ __verify_service_status.results[0].status.Requires | default("") }}'
+
+    # A stop waits for running executions and tasks: n8n 10 seconds beyond
+    # N8N_GRACEFUL_SHUTDOWN_TIMEOUT, the launcher 10 seconds beyond its own
+    # shutdown time, systemd 30 seconds beyond podman stop. The runners stop
+    # after n8n.
+    - name: Verify | Read the unit files
+      ansible.builtin.slurp:
+        src: '/etc/systemd/system/{{ item }}'
+      register: __verify_unit_files
+      loop:
+        - '{{ __n8n_service_name }}'
+        - '{{ __n8n_runner_service_name }}'
+
+    - name: Verify | Assert the stop timeouts and the order of the units
+      ansible.builtin.assert:
+        that:
+          - __verify_service_status.results[0].status.ExecStop is search('argv\\[\\]=' ~ __verify_n8n_stop ~ ' ')
+          - __verify_service_status.results[1].status.ExecStop is search('argv\\[\\]=' ~ __verify_runner_stop ~ ' ')
+          - ('TimeoutStopSec=' ~ (__verify_stop[0] + 30)) in __verify_n8n_unit
+          - ('TimeoutStopSec=' ~ (__verify_stop[1] + 30)) in __verify_runner_unit
+          - __verify_service_status.results[1].status.Before is search('(^| )' ~ __n8n_service_name ~ '( |$)')
+          # The runner starts first and creates the runtime directory itself
+          - __verify_service_status.results[1].status.RuntimeDirectory == __n8n_runtime_dir | basename
+        fail_msg: >-
+          ExecStop={{ __verify_service_status.results | map(attribute='status.ExecStop') | list }}
+          Before={{ __verify_service_status.results[1].status.Before }}
+          RuntimeDirectory={{ __verify_service_status.results[1].status.RuntimeDirectory | default("") }}
+      vars:
+        __verify_stop: >-
+          {{ [55, 70] if inventory_hostname == 'n8n-debian-trixie' else [40, 60] }}
+        __verify_n8n_stop: '/usr/bin/podman stop -t {{ __verify_stop[0] }} n8n'
+        __verify_runner_stop: '/usr/bin/podman stop -t {{ __verify_stop[1] }} n8n-runner'
+        __verify_n8n_unit: '{{ (__verify_unit_files.results[0].content | b64decode).splitlines() }}'
+        __verify_runner_unit: '{{ (__verify_unit_files.results[1].content | b64decode).splitlines() }}'
 
     - name: Verify | Read the running containers
       ansible.builtin.command:

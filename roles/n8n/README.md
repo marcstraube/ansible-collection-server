@@ -100,6 +100,15 @@ The range must not overlap with the ranges of other users on the host.
 `n8n_http_proxy` applies to the image pull and, through the environment
 file, to the HTTP traffic of workflows.
 
+A stop of the service lets the executions that are still running finish:
+n8n waits for them up to `N8N_GRACEFUL_SHUTDOWN_TIMEOUT` (in
+`n8n_extra_env_vars`, default 30 seconds) and then exits, `podman stop`
+allows the container 10 seconds more and the unit another 30 seconds. An
+idle n8n stops at once. This applies to every stop: a restart, an update, a
+reboot and the backup with `n8n_backup_stop_service`. The task runners stop
+after n8n (see Task Runners). A shutdown timeout that is not a positive
+number of seconds fails the run.
+
 ### Updates
 
 A run whose pinned version differs from the installed one is an update.
@@ -212,6 +221,16 @@ release of `n8n_version`. The launcher connects to the task broker of n8n
 on `127.0.0.1:5679`; both share `n8n_runners_auth_token`, which is
 **required**.
 
+The runner unit stops and restarts with `n8n.service` and is ordered before
+it: on a stop the runners keep running until n8n has finished its
+executions, which may still run Code nodes, and on a start the launcher
+waits until the task broker answers. A stopping launcher lets its runner
+finish running tasks up to `N8N_RUNNERS_LAUNCHER_GRACEFUL_SHUTDOWN_TIMEOUT`,
+or else `N8N_RUNNERS_GRACEFUL_SHUTDOWN_TIMEOUT` (30) plus twice
+`N8N_RUNNERS_SHUTDOWN_FORCE_KILL_MARGIN` (10), all in
+`n8n_runners_extra_env_vars`; `podman stop` allows 10 seconds more and the
+unit another 30 seconds.
+
 | Variable                                   | Default           | Description                                    |
 | ------------------------------------------ | ----------------- | ---------------------------------------------- |
 | `n8n_runners_auth_token`                   | `''`              | **REQUIRED** — shared secret with launcher     |
@@ -276,8 +295,23 @@ them explicitly.
 - **`n8n_runners_auth_token`**: Must be set. Generate with `openssl rand -hex 32`
   and store it in Ansible vault.
 - **`n8n_webhook_url`**: Must use HTTPS in production.
+- **`n8n_jwt_session_duration_hours`** (default `2`): hours a sign-in stays
+  valid (`N8N_USER_MANAGEMENT_JWT_DURATION_HOURS`, n8n default 168). n8n
+  renews the session in the last quarter of that time while it is used, so
+  a session ends at the latest that long after its last use. A value that is
+  not a positive number fails the run: n8n would ignore it and keep 168 hours.
 - Use PostgreSQL for production, not SQLite.
 - Default listen address is localhost — use a reverse proxy for external access.
+  n8n has no basic authentication; users sign in through its user
+  management, and an additional protection in front of n8n belongs to the
+  reverse proxy.
+
+> **Deprecation:** `n8n_basic_auth_enabled`, `n8n_basic_auth_user`,
+> `n8n_basic_auth_password`, `n8n_user_management_disabled`,
+> `n8n_manual_execution` and `n8n_skip_webhook_deregistration_shutdown` have
+> no effect and will be removed in the next major version: n8n no longer
+> reads their environment variables, and the role no longer writes them.
+> Every run prints a deprecation warning while one of them is set.
 
 ### Database Configuration
 
@@ -448,7 +482,6 @@ default of 365 days.
       vars:
         n8n_encryption_key: '{{ vault_n8n_encryption_key }}'
         n8n_runners_auth_token: '{{ vault_n8n_runners_auth_token }}'
-        n8n_basic_auth_password: '{{ vault_n8n_admin_password }}'
         n8n_webhook_url: 'https://n8n.example.com'
         n8n_db_type: 'postgresdb'
         n8n_db_password: '{{ vault_n8n_db_password }}'
@@ -476,6 +509,12 @@ deprecated `n8n_endpoints_rest` (host variables in `molecule.yml`); verify
 checks the base path of the editor on every platform and readiness at the
 root.
 
+The Debian platform of the default scenario also sets deprecated variables
+without effect and raised shutdown timeouts; verify checks the detected
+variables, that the environment file has none of their environment
+variables, and the stop timeouts and the order of the units on every
+platform.
+
 Both scenarios run `n8n-backup.service` twice with `n8n_backup_keep: 1`
 in their side effect and verify that exactly one scheduled set with the
 archive of the data directory remains. The update scenario verifies that
@@ -489,7 +528,8 @@ pre-update set.
 - The environment files (`/etc/n8n/n8n.env`, `/etc/n8n/n8n-runner.env`)
   contain secrets and are deployed with mode `0600`
 - The container runs rootless as the dedicated `n8n` system user; the
-  service unit creates `/run/n8n` as the Podman runtime directory
+  units of n8n and the task runners create `/run/n8n` as the Podman runtime
+  directory
 
 ### Firewall
 

@@ -87,6 +87,35 @@
   tags:
     - always
 
+- name: Main | Warn about the deprecated basic authentication variables
+  ansible.builtin.debug:
+    msg: >-
+      {{ __n8n_basic_auth_vars | join(', ') }}
+      {{ 'is' if __n8n_basic_auth_vars | length == 1 else 'are' }}
+      deprecated and will be removed in the next major version, without
+      effect: n8n has no basic authentication since 1.0, and the role no
+      longer passes them to n8n. Users sign in through the user management
+      of n8n; an additional protection in front of n8n belongs to the
+      reverse proxy.
+  when:
+    - n8n_enabled | bool
+    - __n8n_basic_auth_vars | length > 0
+  vars:
+    __n8n_basic_auth_vars: "{{ __n8n_unread_vars_set | select('match', '^n8n_basic_auth_') | list }}"
+  tags:
+    - always
+
+- name: Main | Warn about the deprecated variables without effect
+  ansible.builtin.debug:
+    msg: >-
+      {{ item }} is deprecated and will be removed in the next major version.
+      It has no effect: n8n no longer reads its environment variable.
+  loop: "{{ __n8n_unread_vars_set | reject('match', '^n8n_basic_auth_') | list }}"
+  when:
+    - n8n_enabled | bool
+  tags:
+    - always
+
 - name: Main | Warn about the deprecated firewall tasks
   ansible.builtin.debug:
     msg: >-
@@ -156,6 +185,37 @@
     - n8n_enabled | bool
     - n8n_webhook_url | length > 0
     - ansible_facts['env'].MOLECULE_SCENARIO_NAME is not defined
+  tags:
+    - always
+
+# n8n ignores a session length that is not a number and keeps its default
+# of 168 hours
+- name: Main | Validate the session length
+  ansible.builtin.assert:
+    that:
+      - n8n_jwt_session_duration_hours | string is match('^([0-9]+[.])?[0-9]+$')
+      - n8n_jwt_session_duration_hours | float > 0
+    fail_msg: >-
+      n8n_jwt_session_duration_hours must be a positive number of hours, got
+      '{{ n8n_jwt_session_duration_hours }}'.
+  when:
+    - n8n_enabled | bool
+  tags:
+    - always
+
+# The stop timeouts of the units are computed from these values
+- name: Main | Validate the shutdown timeouts
+  ansible.builtin.assert:
+    that:
+      - __n8n_shutdown_timeouts[item] | string is match('^[1-9][0-9]*$')
+    fail_msg: >-
+      {{ item }} in {{ 'n8n_extra_env_vars' if item == 'N8N_GRACEFUL_SHUTDOWN_TIMEOUT'
+         else 'n8n_runners_extra_env_vars' }} must be a positive number of
+      seconds, got '{{ __n8n_shutdown_timeouts[item] }}'.
+    quiet: true
+  loop: '{{ __n8n_shutdown_timeouts.keys() | list }}'
+  when:
+    - n8n_enabled | bool
   tags:
     - always
 

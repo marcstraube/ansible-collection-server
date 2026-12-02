@@ -205,6 +205,38 @@ with the upgrade of the collection still stops with the previous unit; roll
 out the collection once before you change the version to let running flows
 finish already on that update.
 
+### `n8n` — sign-ins last `n8n_jwt_session_duration_hours`
+
+The role wrote `n8n_jwt_session_duration_hours` (default `2`) as
+`N8N_JWT_SESSION_DURATION_HOURS`, which n8n does not read, so a sign-in stayed
+valid for the n8n default of 168 hours. The role now writes
+`N8N_USER_MANAGEMENT_JWT_DURATION_HOURS`: a sign-in after the upgrade ends at
+the latest two hours after its last use, and users sign in again more often.
+
+#### Required action
+
+Nothing to keep the two hours. For a longer session, set the hours, for
+example the n8n default of seven days:
+
+```yaml
+n8n_jwt_session_duration_hours: 168
+```
+
+### `n8n` — no basic authentication in front of n8n
+
+n8n has no basic authentication since 1.0, so `n8n_basic_auth_enabled`,
+`n8n_basic_auth_user` and `n8n_basic_auth_password` never protected the editor;
+the defaults enabled them with the password from `vault_n8n_admin_password`.
+The role no longer writes them to the environment file and warns while one of
+them is set; they will be removed in the next major version.
+
+#### Required action
+
+Remove the variables from the inventory. Users sign in through the user
+management of n8n; where an additional protection in front of n8n is required,
+configure it at the reverse proxy, for example the basic authentication of the
+`nginx` role.
+
 ## v1.1.5 - 2026-11-28
 
 ### `certbot` — a non-default `certbot_config_dir` now reaches certbot
