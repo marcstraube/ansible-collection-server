@@ -90,11 +90,21 @@ def mailbox_paths(mailboxes, out):
     return out
 
 
-def molecule_filters(subject):
-    """The mail filter of the tests: messages with the subject into Junk."""
+def molecule_filters(subject, folder='Junk'):
+    """The mail filter of the tests: messages with the subject into a folder."""
     return [{'name': 'molecule', 'active': 1, 'match': 'all',
              'rules': [{'field': 'subject', 'operator': 'contains', 'value': subject}],
-             'actions': [{'method': 'fileinto', 'argument': 'Junk'}]}]
+             'actions': [{'method': 'fileinto', 'argument': folder}]}]
+
+
+def find_mailbox(mailboxes, name):
+    for mailbox in mailboxes or []:
+        if mailbox.get('name') == name:
+            return mailbox
+        found = find_mailbox(mailbox.get('children'), name)
+        if found:
+            return found
+    return None
 
 
 def main():
@@ -108,6 +118,10 @@ def main():
     parser.add_argument('--path', default='/')
     parser.add_argument('--to')
     parser.add_argument('--folder', default='Archive')
+    # filter: target folder, picked from the folder list of the web interface
+    # ('pick') or typed in as a new name ('type')
+    parser.add_argument('--target')
+    parser.add_argument('--target-mode', choices=['pick', 'type'], default='type')
     parser.add_argument('--subject', default='molecule')
     parser.add_argument('--kind', choices=['calendar', 'contact'])
     args = parser.parse_args()
@@ -224,9 +238,20 @@ def main():
         result.update({'status': status, 'response': body[:500]})
 
     elif args.command == 'filter':
-        # A filter of the preferences: SOGo writes it through ManageSieve
+        # A filter of the preferences: SOGo writes it through ManageSieve.
+        # The filter editor offers the folders with their sievePath, which
+        # depends on SOGoSieveFolderEncoding; a typed name is sent as it is
+        target = args.target or 'Junk'
+        if args.target and args.target_mode == 'pick':
+            status, _, body = client.request('GET', home + '/Mail/0/view')
+            mailbox = find_mailbox((parse_json(body) or {}).get('mailboxes'), args.target)
+            target = mailbox.get('sievePath') if mailbox else None
+            result['sievePath'] = target
+            if target is None:
+                print(json.dumps(result))
+                return
         status, _, body = client.request('POST', home + '/Preferences/save',
-                                         {'defaults': {'SOGoSieveFilters': molecule_filters(args.subject)}})
+                                         {'defaults': {'SOGoSieveFilters': molecule_filters(args.subject, target)}})
         result.update({'status': status, 'response': body[:500]})
 
     print(json.dumps(result))

@@ -68,6 +68,9 @@
   SOGoMailSpoolPath = "{{ __sogo_spool_dir }}";
 {% if sogo_sieve_server | length > 0 %}
   SOGoSieveServer = "{{ sogo_sieve_server }}";
+  // Folder names of the filters as UTF-8, as Sieve (RFC 5228) and Dovecot
+  // expect them; the default UTF-7 makes Dovecot create a new folder
+  SOGoSieveFolderEncoding = "UTF-8";
 {% endif %}
   SOGoSieveScriptsEnabled = {{ plist(sogo_sieve_scripts_enabled | bool and sogo_sieve_server | length > 0, 2) }};
   SOGoForwardEnabled = {{ plist(sogo_forward_enabled | bool and sogo_sieve_server | length > 0, 2) }};

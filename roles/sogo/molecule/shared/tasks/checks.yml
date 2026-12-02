@@ -479,6 +479,47 @@
       {{ __verify_sieve_vacation.stdout
          | regex_findall('currentdate :value "le" "date" "([0-9]{4}-[0-9]{2}-[0-9]{2})"') }}
 
+# Folder names with non-ASCII characters: SOGo writes them into the Sieve
+# script as UTF-8 (SOGoSieveFolderEncoding), as Sieve and Dovecot expect, for
+# a folder picked from the list of the filter editor and for a typed name
+# Both folders exist: SOGo adds :create only when ManageSieve offers the
+# mailbox extension
+- name: Verify | Create folders with a non-ASCII name for alice
+  ansible.builtin.command:
+    argv: ['doveadm', 'mailbox', 'create', '-s', '-u', 'alice@example.com', 'Geschäftlich', 'Geschäftlich/Neu']
+  delegate_to: '{{ __verify_backend | default(inventory_hostname) }}'
+  register: __verify_umlaut_folder
+  changed_when: true
+  failed_when: >-
+    __verify_umlaut_folder.rc != 0
+    and __verify_umlaut_folder.stderr is not search('already exists')
+
+# Each filter replaces the previous one: one filter, then its message
+- name: Verify | Deliver a message through each filter
+  ansible.builtin.include_tasks: umlaut_delivery.yml
+  loop:
+    - {mode: 'pick', target: 'Geschäftlich'}
+    - {mode: 'type', target: 'Geschäftlich/Neu'}
+  loop_control:
+    loop_var: __verify_umlaut
+    label: '{{ __verify_umlaut.mode }} {{ __verify_umlaut.target }}'
+
+- name: Verify | List the folders of alice
+  ansible.builtin.command:
+    argv: ['doveadm', 'mailbox', 'list', '-u', 'alice@example.com']
+  delegate_to: '{{ __verify_backend | default(inventory_hostname) }}'
+  register: __verify_umlaut_list
+  changed_when: false
+
+- name: Verify | Assert no folder with a modified UTF-7 name was created
+  ansible.builtin.assert:
+    that:
+      - "'Geschäftlich' in __verify_umlaut_list.stdout_lines"
+      - "'Geschäftlich/Neu' in __verify_umlaut_list.stdout_lines"
+      - __verify_umlaut_list.stdout_lines | select('search', '&') | list | length == 0
+    fail_msg: '{{ __verify_umlaut_list.stdout }}'
+    success_msg: 'Filters file into folders with non-ASCII names, picked and typed'
+
 #
 # Periodic jobs
 #

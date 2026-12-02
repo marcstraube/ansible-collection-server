@@ -323,7 +323,13 @@ URL, so the URLs carry the name in the certificate (not `localhost` or
 `/etc/sogo/ca-bundle.pem`, which replaces the CA bundle of the image. SOGo
 logs in to IMAP, submission (`SOGoSMTPAuthenticationType = PLAIN`) and
 ManageSieve with the credentials of the user. The three Sieve features need
-`sogo_sieve_server`; an empty value turns them off.
+`sogo_sieve_server`; an empty value turns them off. SOGo writes the folder
+names of the filters as UTF-8 (`SOGoSieveFolderEncoding = UTF-8`), as Sieve
+and Dovecot expect them; with the SOGo default (modified UTF-7) a filter into
+a folder with a non-ASCII name, such as `Geschäftlich`, would create a new
+folder `Gesch&AOQ-ftlich` instead. A filter saved with the SOGo default keeps
+the encoded name until the user picks the folder again in the filter editor
+and saves; folders already created under the encoded name stay.
 
 The shared mailboxes of Dovecot (`dovecot_shared_mailboxes`) appear in the
 folder list of the users they are shared with (`SOGoIMAPAclConformsToIMAPExt
@@ -554,7 +560,9 @@ password change in SOGo stored as `{ARGON2ID}` that Dovecot accepts (and the
 old password refused), the IMAP folders and the shared mailbox through SOGo,
 a message sent through SOGo and delivered to the recipient, a CalDAV event,
 a CardDAV contact, a filter and an out-of-office reply with its end date
-written through ManageSieve, the timers and one run of every job, and the
+written through ManageSieve, filters into a folder with a non-ASCII name
+(picked from the folder list and typed) that file a delivered message into
+that folder, the timers and one run of every job, and the
 update: on Debian the new release with one restart by the role, on Rocky
 Linux the new image in the container and in the web resources, on Arch Linux
 no change. `postgresql` also checks ActiveSync, `mariadb` the database

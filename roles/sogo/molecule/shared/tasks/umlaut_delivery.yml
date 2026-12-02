@@ -1,0 +1,65 @@
+---
+# One filter of alice into a folder with a non-ASCII name, a message from bob
+# with its subject, and the message in that folder
+- name: Verify | Save the filter of alice ({{ __verify_umlaut.mode }})
+  ansible.builtin.command:
+    argv: >-
+      {{ __verify_client | split
+         + ['filter', '--user', 'alice@example.com', '--subject', 'molecule-umlaut-' ~ __verify_umlaut.mode,
+            '--target', __verify_umlaut.target, '--target-mode', __verify_umlaut.mode] }}
+    stdin: "{{ {'password': __molecule_passwords['alice@example.com']} | to_json }}"
+  register: __verify_umlaut_save
+  changed_when: true
+  failed_when: (__verify_umlaut_save.stdout | from_json).status | default(0) != 200
+  no_log: true
+
+# The filter editor offers the folder with this path
+- name: Verify | Assert the picked folder has a UTF-8 path ({{ __verify_umlaut.mode }})
+  ansible.builtin.assert:
+    that:
+      - (__verify_umlaut_save.stdout | from_json).sievePath == __verify_umlaut.target
+    fail_msg: '{{ __verify_umlaut_save.stdout }}'
+  when: __verify_umlaut.mode == 'pick'
+
+- name: Verify | Read the Sieve script of alice ({{ __verify_umlaut.mode }})
+  ansible.builtin.command:
+    argv: ['doveadm', 'sieve', 'get', '-u', 'alice@example.com', 'sogo']
+  delegate_to: '{{ __verify_backend | default(inventory_hostname) }}'
+  register: __verify_umlaut_sieve
+  changed_when: false
+
+- name: Verify | Assert the folder name is UTF-8 in the script ({{ __verify_umlaut.mode }})
+  ansible.builtin.assert:
+    that:
+      - __verify_umlaut_sieve.stdout is search('fileinto (:create )?"' ~ __verify_umlaut.target ~ '"')
+    fail_msg: '{{ __verify_umlaut_sieve.stdout }}'
+
+- name: Verify | Send a message from bob to alice through SOGo ({{ __verify_umlaut.mode }})
+  ansible.builtin.command:
+    argv: >-
+      {{ __verify_client | split
+         + ['send', '--user', 'bob@example.com', '--to', 'alice@example.com',
+            '--subject', 'molecule-umlaut-' ~ __verify_umlaut.mode ~ '-' ~ ansible_date_time.epoch] }}
+    stdin: "{{ {'password': __molecule_passwords['bob@example.com']} | to_json }}"
+  register: __verify_umlaut_send
+  changed_when: true
+  failed_when: (__verify_umlaut_send.stdout | from_json).send | default(0) != 200
+  no_log: true
+
+- name: Verify | Find the message in the folder of alice ({{ __verify_umlaut.mode }})
+  ansible.builtin.command:
+    argv:
+      - doveadm
+      - search
+      - -u
+      - alice@example.com
+      - mailbox
+      - '{{ __verify_umlaut.target }}'
+      - subject
+      - 'molecule-umlaut-{{ __verify_umlaut.mode }}-{{ ansible_date_time.epoch }}'
+  delegate_to: '{{ __verify_backend | default(inventory_hostname) }}'
+  register: __verify_umlaut_found
+  changed_when: false
+  until: __verify_umlaut_found.stdout | length > 0
+  retries: 20
+  delay: 3
