@@ -385,6 +385,200 @@
                'msg': ansible_failed_result.msg | default(''),
                'task': ansible_failed_task.name | default('')}}) }}
 
+- name: Verify | Run role with DAV without a host
+  block:
+    - name: Verify | Include mail_discovery role with DAV without a host  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        mail_discovery_dav_enabled: true
+        mail_discovery_dav_host: ''
+  rescue:
+    - name: Verify | Record the failure with DAV without a host
+      ansible.builtin.set_fact:
+        __verify_validation: >-
+          {{ __verify_validation | default({}) | combine({'dav_host_empty': {
+               'msg': ansible_failed_result.msg | default(''),
+               'task': ansible_failed_task.name | default('')}}) }}
+
+- name: Verify | Run role with a DAV host with a scheme
+  block:
+    - name: Verify | Include mail_discovery role with a DAV host with a scheme  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        mail_discovery_dav_enabled: true
+        mail_discovery_dav_host: 'https://dav.example.net'
+  rescue:
+    - name: Verify | Record the failure with a DAV host with a scheme
+      ansible.builtin.set_fact:
+        __verify_validation: >-
+          {{ __verify_validation | default({}) | combine({'dav_host_scheme': {
+               'msg': ansible_failed_result.msg | default(''),
+               'task': ansible_failed_task.name | default('')}}) }}
+
+- name: Verify | Run role with a DAV port out of range
+  block:
+    - name: Verify | Include mail_discovery role with a DAV port out of range  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        mail_discovery_dav_enabled: true
+        mail_discovery_dav_host: 'dav.example.net'
+        mail_discovery_dav_port: 0
+  rescue:
+    - name: Verify | Record the failure with a DAV port out of range
+      ansible.builtin.set_fact:
+        __verify_validation: >-
+          {{ __verify_validation | default({}) | combine({'dav_port_range': {
+               'msg': ansible_failed_result.msg | default(''),
+               'task': ansible_failed_task.name | default('')}}) }}
+
+- name: Verify | Run role with a DAV port that is not an integer
+  block:
+    - name: Verify | Include mail_discovery role with a DAV port that is not an integer  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        mail_discovery_dav_enabled: true
+        mail_discovery_dav_host: 'dav.example.net'
+        mail_discovery_dav_port: '443/tcp'
+  rescue:
+    - name: Verify | Record the failure with a DAV port that is not an integer
+      ansible.builtin.set_fact:
+        __verify_validation: >-
+          {{ __verify_validation | default({}) | combine({'dav_port_type': {
+               'msg': ansible_failed_result.msg | default(''),
+               'task': ansible_failed_task.name | default('')}}) }}
+
+- name: Verify | Run role with a relative DAV path
+  block:
+    - name: Verify | Include mail_discovery role with a relative DAV path  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        mail_discovery_dav_enabled: true
+        mail_discovery_dav_host: 'dav.example.net'
+        mail_discovery_dav_path: 'SOGo/dav/'
+  rescue:
+    - name: Verify | Record the failure with a relative DAV path
+      ansible.builtin.set_fact:
+        __verify_validation: >-
+          {{ __verify_validation | default({}) | combine({'dav_path_relative': {
+               'msg': ansible_failed_result.msg | default(''),
+               'task': ansible_failed_task.name | default('')}}) }}
+
+- name: Verify | Run role with a DAV path without the trailing slash
+  block:
+    - name: Verify | Include mail_discovery role with a DAV path without the trailing slash  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        mail_discovery_dav_enabled: true
+        mail_discovery_dav_host: 'dav.example.net'
+        mail_discovery_dav_path: '/SOGo/dav'
+  rescue:
+    - name: Verify | Record the failure with a DAV path without the trailing slash
+      ansible.builtin.set_fact:
+        __verify_validation: >-
+          {{ __verify_validation | default({}) | combine({'dav_path_slash': {
+               'msg': ansible_failed_result.msg | default(''),
+               'task': ansible_failed_task.name | default('')}}) }}
+
+- name: Verify | Run role with a DAV path with a space
+  block:
+    - name: Verify | Include mail_discovery role with a DAV path with a space  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        mail_discovery_dav_enabled: true
+        mail_discovery_dav_host: 'dav.example.net'
+        mail_discovery_dav_path: '/SOGo dav/'
+  rescue:
+    - name: Verify | Record the failure with a DAV path with a space
+      ansible.builtin.set_fact:
+        __verify_validation: >-
+          {{ __verify_validation | default({}) | combine({'dav_path_space': {
+               'msg': ansible_failed_result.msg | default(''),
+               'task': ansible_failed_task.name | default('')}}) }}
+
+- name: Verify | Run role with a DAV path with a query
+  block:
+    - name: Verify | Include mail_discovery role with a DAV path with a query  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        mail_discovery_dav_enabled: true
+        mail_discovery_dav_host: 'dav.example.net'
+        mail_discovery_dav_path: '/dav/?x/'
+  rescue:
+    - name: Verify | Record the failure with a DAV path with a query
+      ansible.builtin.set_fact:
+        __verify_validation: >-
+          {{ __verify_validation | default({}) | combine({'dav_path_query': {
+               'msg': ansible_failed_result.msg | default(''),
+               'task': ansible_failed_task.name | default('')}}) }}
+
+- name: Verify | Run role with a DAV path with an empty segment
+  block:
+    - name: Verify | Include mail_discovery role with a DAV path with an empty segment  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        mail_discovery_dav_enabled: true
+        mail_discovery_dav_host: 'dav.example.net'
+        mail_discovery_dav_path: '/a//b/'
+  rescue:
+    - name: Verify | Record the failure with a DAV path with an empty segment
+      ansible.builtin.set_fact:
+        __verify_validation: >-
+          {{ __verify_validation | default({}) | combine({'dav_path_empty_segment': {
+               'msg': ansible_failed_result.msg | default(''),
+               'task': ansible_failed_task.name | default('')}}) }}
+
+- name: Verify | Run role with a DAV path with a dot-dot segment
+  block:
+    - name: Verify | Include mail_discovery role with a DAV path with a dot-dot segment  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        mail_discovery_dav_enabled: true
+        mail_discovery_dav_host: 'dav.example.net'
+        mail_discovery_dav_path: '/SOGo/../dav/'
+  rescue:
+    - name: Verify | Record the failure with a DAV path with a dot-dot segment
+      ansible.builtin.set_fact:
+        __verify_validation: >-
+          {{ __verify_validation | default({}) | combine({'dav_path_dot_segment': {
+               'msg': ansible_failed_result.msg | default(''),
+               'task': ansible_failed_task.name | default('')}}) }}
+
+# With DAV off its settings are not checked: bad values do not stop the role
+- name: Verify | Run role with bad DAV settings and DAV off
+  block:
+    - name: Verify | Include mail_discovery role with bad DAV settings and DAV off  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        mail_discovery_dav_enabled: false
+        mail_discovery_dav_host: 'https://dav.example.net'
+        mail_discovery_dav_port: 0
+        mail_discovery_dav_path: 'dav'
+        mail_discovery_dns_check_enabled: false
+        mail_discovery_http_check_enabled: false
+  rescue:
+    - name: Verify | Record the failure with bad DAV settings and DAV off
+      ansible.builtin.set_fact:
+        __verify_dav_off_failure:
+          msg: '{{ ansible_failed_result.msg | default("") }}'
+          task: '{{ ansible_failed_task.name | default("") }}'
+
+- name: Verify | Assert the role ran with bad DAV settings and DAV off
+  ansible.builtin.assert:
+    that:
+      - __verify_dav_off_failure is not defined
+    fail_msg: '{{ __verify_dav_off_failure | default("") }}'
+
 - name: Verify | Check the refused web roots after the runs
   ansible.builtin.find:
     paths: '{{ item.path }}'
@@ -499,6 +693,36 @@
       tls_rpt_rua_quote:
         task: 'Main | Assert TLS-RPT report URIs'
         msg: 'mail_discovery_tls_rpt_rua must be a list of report URIs'
+      dav_host_empty:
+        task: 'Main | Assert server host names'
+        msg: 'with DAV enabled mail_discovery_dav_host must be fully qualified'
+      dav_host_scheme:
+        task: 'Main | Assert server host names'
+        msg: 'with DAV enabled mail_discovery_dav_host must be fully qualified'
+      dav_port_range:
+        task: 'Main | Assert ports'
+        msg: 'must be integers from 1 to 65535'
+      dav_port_type:
+        task: 'Main | Assert ports'
+        msg: 'must be integers from 1 to 65535'
+      dav_path_relative:
+        task: 'Main | Assert DAV path'
+        msg: "mail_discovery_dav_path must be an absolute path ending with '/'"
+      dav_path_slash:
+        task: 'Main | Assert DAV path'
+        msg: "mail_discovery_dav_path must be an absolute path ending with '/'"
+      dav_path_space:
+        task: 'Main | Assert DAV path'
+        msg: "mail_discovery_dav_path must be an absolute path ending with '/'"
+      dav_path_query:
+        task: 'Main | Assert DAV path'
+        msg: "mail_discovery_dav_path must be an absolute path ending with '/'"
+      dav_path_empty_segment:
+        task: 'Main | Assert DAV path'
+        msg: "mail_discovery_dav_path must be an absolute path ending with '/'"
+      dav_path_dot_segment:
+        task: 'Main | Assert DAV path'
+        msg: "mail_discovery_dav_path must be an absolute path ending with '/'"
 
 # Every case above that turns MTA-STS on stopped at its assert: on a
 # platform with MTA-STS off no policy was written
