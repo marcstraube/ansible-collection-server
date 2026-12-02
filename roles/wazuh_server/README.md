@@ -46,7 +46,7 @@ but are not actively tested. Use distro-specific vars overrides if needed.
 
 | Variable                               | Default     | Description                                          |
 | -------------------------------------- | ----------- | ---------------------------------------------------- |
-| `wazuh_server_version`                 | `'4.14.10'` | Wazuh release (indexer, manager, dashboard packages) |
+| `wazuh_server_version`                 | `'4.14.11'` | Wazuh release (indexer, manager, dashboard packages) |
 | `wazuh_server_filebeat_version`        | `'7.10.2'`  | Filebeat OSS release supported by the Wazuh module   |
 | `wazuh_server_filebeat_module_version` | `'0.5'`     | Wazuh Filebeat module release                        |
 
