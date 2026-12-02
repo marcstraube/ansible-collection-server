@@ -272,6 +272,12 @@ sieve_script global-after {
   path = {{ __dovecot_sieve_after_dir }}
 }
 {% endif %}
+{% if dovecot_mailbox_autosubscribe | bool %}
+
+# Subscribe mailboxes created during delivery (LDA and LMTP, Sieve
+# fileinto :create)
+lda_mailbox_autosubscribe = yes
+{% endif %}
 
 sieve_redirect_envelope_from = orig_recipient
 {% if dovecot_submission_host | length > 0 %}

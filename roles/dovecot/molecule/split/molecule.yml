@@ -113,6 +113,15 @@ provisioner:
         dovecot_lmtp_listen: "{{ ansible_facts['default_ipv4']['address'] }}:24"
         dovecot_auth_listen: "{{ ansible_facts['default_ipv4']['address'] }}:12345"
         dovecot_quota_status_listen: "{{ ansible_facts['default_ipv4']['address'] }}:12340"
+        # A mailbox created during delivery stays unsubscribed
+        dovecot_mailbox_autosubscribe: false
+        dovecot_sieve_after:
+          - name: 'filed'
+            content: |
+              require ["fileinto", "mailbox"];
+              if header :is "Subject" "split-filed" {
+                fileinto :create "Filed";
+              }
     host_vars:
       dovecot-split-db:
         ansible_python_interpreter: /usr/bin/python3

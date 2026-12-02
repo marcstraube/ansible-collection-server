@@ -444,10 +444,11 @@ address only, never a wildcard.
 
 ### Sieve
 
-| Variable               | Default        | Description                             |
-| ---------------------- | -------------- | --------------------------------------- |
-| `dovecot_sieve_before` | spam into Junk | Global scripts before the user's script |
-| `dovecot_sieve_after`  | `[]`           | Global scripts after the user's script  |
+| Variable                        | Default        | Description                               |
+| ------------------------------- | -------------- | ----------------------------------------- |
+| `dovecot_sieve_before`          | spam into Junk | Global scripts before the user's script   |
+| `dovecot_sieve_after`           | `[]`           | Global scripts after the user's script    |
+| `dovecot_mailbox_autosubscribe` | `true`         | Subscribe mailboxes created on delivery   |
 
 Each entry has a `name` and the script `content`; the scripts run in list
 order. The role writes them to `/etc/dovecot/sieve/before.d` and
@@ -470,6 +471,15 @@ dovecot_sieve_before:
 
 Users manage their own scripts through ManageSieve (`~/sieve`, active
 script `~/.dovecot.sieve`).
+
+A script that files into a mailbox that does not exist yet creates it with
+`fileinto :create` (extension `mailbox`). Mail clients such as Thunderbird
+show subscribed mailboxes only, so `dovecot_mailbox_autosubscribe` subscribes
+a mailbox created during delivery (`lda_mailbox_autosubscribe`, which applies
+to LMTP as well); `false` keeps the Dovecot default, which leaves it
+unsubscribed. Mailboxes that already exist are not subscribed afterwards;
+subscribe them once in the client or with
+`doveadm mailbox subscribe -u <user> <mailbox>`.
 
 ### Spam Training
 
@@ -670,7 +680,8 @@ likewise) and an
 inactive mailbox refused, LMTP delivery into the Maildir
 over the unix socket and TCP, owner, group and mode of the sockets, SASL
 through the socket and TCP, quota (LMTP and quota-status), the global
-Sieve scripts before and after the personal one, a personal Sieve rule
+Sieve scripts before and after the personal one (the mailbox the script
+after creates is subscribed), a personal Sieve rule
 uploaded over ManageSieve, the subscribed special-use folders, logins
 before STARTTLS on 143 and 4190 refused, TLSv1.1 refused by the server
 (where the client cannot offer it, as with the crypto policy of EL, the
@@ -695,7 +706,9 @@ second container that also plays the Postfix host: LMTP, SASL and
 quota-status over the TCP listeners, IMAP (login over TLS, refused before
 STARTTLS) and POP3 from there; Dovecot verifies the database certificate
 (`sslmode=verify-full`), binds the listeners to its own address only and
-renders `submission_host`. The Dovecot container has no `policy-rc.d` of
+renders `submission_host`. With `dovecot_mailbox_autosubscribe: false` a
+mailbox a global Sieve script creates during delivery stays unsubscribed.
+The Dovecot container has no `policy-rc.d` of
 the image, like a Debian host: verify checks that the first install did not
 start Dovecot with the packaged configuration (one start, by the role) and
 that the role removed its temporary `policy-rc.d`. Side effect leaves the
