@@ -6,6 +6,12 @@
 # Service name (role-created unit, no OS variation)
 __activepieces_service_name: 'activepieces.service'
 
+# Seconds a stopping container waits for its running flows: the flow
+# timeout (AP_FLOW_TIMEOUT_SECONDS, default 600) plus 105 seconds, as the
+# shutdown budget of the Activepieces worker counts them
+__activepieces_flow_timeout: "{{ activepieces_extra_env.AP_FLOW_TIMEOUT_SECONDS | default(600) }}"
+__activepieces_stop_timeout: '{{ __activepieces_flow_timeout | int + 105 }}'
+
 # Backup script and the units that run it on a schedule
 __activepieces_backup_script: '/usr/local/bin/activepieces-backup'
 __activepieces_backup_service_name: 'activepieces-backup.service'

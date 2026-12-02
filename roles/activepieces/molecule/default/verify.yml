@@ -98,6 +98,24 @@
         fail_msg: 'Requires={{ __verify_service.status.Requires }}'
       when: activepieces_db_type == 'POSTGRES'
 
+    # The stop waits for running flows: the flow timeout plus 105 seconds,
+    # and systemd 30 seconds more
+    - name: Verify | Read the unit file
+      ansible.builtin.slurp:
+        src: '/etc/systemd/system/{{ __activepieces_service_name }}'
+      register: __verify_unit
+
+    - name: Verify | Assert the stop timeout of the unit
+      ansible.builtin.assert:
+        that:
+          - __verify_service.status.ExecStop is search('argv\\[\\]=' ~ __verify_exec_stop ~ ' ')
+          - ('TimeoutStopSec=' ~ (__verify_stop | int + 30)) in (__verify_unit.content | b64decode).splitlines()
+        fail_msg: 'ExecStop={{ __verify_service.status.ExecStop }}'
+      vars:
+        __verify_stop: >-
+          {{ {'default': 705, 'postgres': 405}[lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_NAME')] }}
+        __verify_exec_stop: '/usr/bin/podman stop -t {{ __verify_stop }} activepieces'
+
     - name: Verify | Read the running container
       ansible.builtin.command:
         cmd: podman ps --filter name=^activepieces$ --format '{{ "{{" }}.Image{{ "}}" }}'
