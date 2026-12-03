@@ -516,6 +516,7 @@ restart it by hand (`systemctl restart postfix`).
 | `postfix_dns_domains`          | `[]`                 | Mail domains for the MX and SPF records         |
 | `postfix_dns_addresses`        | `[]`                 | Public addresses of the MTA; empty: default IPs |
 | `postfix_dns_spf`              | `'v=spf1 mx -all'`   | Expected SPF record; `''` skips it              |
+| `postfix_dns_helo_spf`         | `'v=spf1 a -all'`    | SPF record of the host name; `''` skips it      |
 | `postfix_dns_tlsa_enabled`     | `false`              | Print and check the DANE TLSA record of port 25 |
 | `postfix_dns_tlsa_certbot_dir` | `'/etc/letsencrypt'` | `certbot_config_dir` of the certbot role        |
 
@@ -756,8 +757,19 @@ controller with `community.general.dig`, reported as `PRESENT`, `MISSING` or
 | `<domain>. IN MX`             | `postfix_myhostname` for every `postfix_dns_domains` entry |
 | `<domain>. IN TXT`            | `postfix_dns_spf` (only `v=spf1` records count)            |
 | `<myhostname>. IN A` / `AAAA` | Every address of `postfix_dns_addresses`                   |
+| `<myhostname>. IN TXT`        | `postfix_dns_helo_spf` (only `v=spf1` records count)       |
 | PTR of every address          | `postfix_myhostname` (forward-confirmed reverse DNS)       |
 | `_25._tcp.<myhostname>. TLSA` | `3 1 1 <hash>` with `postfix_dns_tlsa_enabled`             |
+
+`postfix_myhostname` is the name the MTA gives in HELO/EHLO, and for mail
+with an empty sender (bounces, delivery status notifications) receivers
+check SPF against it instead of the sender domain (RFC 7208, sections 2.4
+and 10.1.2). Without its own record such mail gets SPF `none` and passes
+DMARC through DKIM only. When `postfix_myhostname` is also in
+`postfix_dns_domains`, its SPF record is the one of the domain and the role
+does not expect a second one. A name with more than one `v=spf1` record is
+reported as `DIFFERENT`, also when one of them matches: receivers return
+`permerror` for it (RFC 7208, section 4.5).
 
 Without `postfix_dns_addresses` the role takes the default IPv4 and IPv6
 address of the host, but only a public one. A private, shared

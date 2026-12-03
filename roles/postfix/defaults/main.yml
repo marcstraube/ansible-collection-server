@@ -340,6 +340,12 @@ postfix_dns_addresses: []
 # Expected SPF record of the mail domains ('' skips the SPF check)
 postfix_dns_spf: 'v=spf1 mx -all'
 
+# Expected SPF record of postfix_myhostname, the HELO name of the MTA and the
+# domain SPF checks for mail with an empty sender (bounces); '' skips it, as
+# does a postfix_myhostname that is also in postfix_dns_domains (one SPF
+# record per name, postfix_dns_spf covers it)
+postfix_dns_helo_spf: 'v=spf1 a -all'
+
 # Print and check the DANE TLSA record of port 25: '3 1 1', the SHA-256 of
 # the public key of postfix_tls_cert_file, computed on the host (installs
 # openssl). Needs DNSSEC on the zone of postfix_myhostname and a key that

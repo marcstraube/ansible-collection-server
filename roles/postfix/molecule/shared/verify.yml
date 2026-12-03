@@ -962,6 +962,7 @@
           TXT missing.example.com: 'missing'
           A mail.example.com: 'present'
           AAAA mail.example.com: 'different'
+          TXT mail.example.com: 'present'
           PTR 192.0.2.20: 'present'
           PTR 2001:db8::20: 'missing'
           TLSA _25._tcp.mail.example.com: 'present'
@@ -988,6 +989,80 @@
         __verify_tlsa: "{{ __postfix_dns_report | selectattr('type', 'eq', 'TLSA') | list }}"
         __verify_hash: "{{ __verify_mail_certificate.public_key_fingerprints.sha256 | replace(':', '') }}"
         __verify_other_hash: '{{ "ab" * 32 }}'
+
+    # The SPF record of the host name: a deviating expectation is reported
+    # as different, '' and a host name that is also a mail domain (its SPF
+    # record is the one of the domain) leave it out
+    - name: Verify | Run DNS check with a deviating SPF record of the host name  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: dns.yml
+      vars:
+        mta_enabled: false
+        postfix_dns_helo_spf: 'v=spf1 ip4:192.0.2.20 -all'
+
+    - name: Verify | Assert the SPF record of the host name was different
+      ansible.builtin.assert:
+        that:
+          - __verify_helo | map(attribute='status') | list == ['different']
+          - __verify_helo | map(attribute='found') | list == [['v=spf1 a -all']]
+          - __verify_helo | map(attribute='record') | list
+            == ['mail.example.com. IN TXT "v=spf1 ip4:192.0.2.20 -all"']
+        fail_msg: '{{ __verify_helo | to_json }}'
+      vars:
+        __verify_helo: "{{ __postfix_dns_report | selectattr('type', 'eq', 'TXT')
+                           | selectattr('name', 'eq', 'mail.example.com') | list }}"
+
+    - name: Verify | Run DNS check without the SPF record of the host name  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: dns.yml
+      vars:
+        mta_enabled: false
+        postfix_dns_check_enabled: false
+        postfix_dns_helo_spf: ''
+
+    - name: Verify | Assert the SPF record of the host name was left out
+      ansible.builtin.assert:
+        that:
+          - __postfix_dns_report | selectattr('name', 'eq', 'mail.example.com')
+            | selectattr('type', 'eq', 'TXT') | list | length == 0
+        fail_msg: '{{ __postfix_dns_report | to_json }}'
+
+    - name: Verify | Run DNS check with the host name as a mail domain  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: dns.yml
+      vars:
+        mta_enabled: false
+        postfix_dns_check_enabled: false
+        postfix_dns_domains: ['Mail.example.com']
+
+    - name: Verify | Assert only the SPF record of the domain was expected
+      ansible.builtin.assert:
+        that:
+          - __postfix_dns_report | selectattr('type', 'eq', 'TXT') | map(attribute='record') | list
+            == ['Mail.example.com. IN TXT "v=spf1 mx -all"']
+        fail_msg: '{{ __postfix_dns_report | to_json }}'
+
+    - name: Verify | Run DNS check with two SPF records on a domain  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+        tasks_from: dns.yml
+      vars:
+        mta_enabled: false
+        postfix_dns_domains: ['two.example.com']
+
+    - name: Verify | Assert two SPF records were reported as different
+      ansible.builtin.assert:
+        that:
+          - __verify_two | map(attribute='status') | list == ['different']
+          - __verify_two | map(attribute='found') | map('sort') | list
+            == [['v=spf1 -all', 'v=spf1 mx -all']]
+        fail_msg: '{{ __verify_two | to_json }}'
+      vars:
+        __verify_two: "{{ __postfix_dns_report | selectattr('type', 'eq', 'TXT')
+                          | selectattr('name', 'eq', 'two.example.com') | list }}"
 
     # A certbot certificate (below /etc/letsencrypt/live, here a fixture
     # directory) is checked for reuse_key in its renewal configuration
@@ -1040,7 +1115,7 @@
       ansible.builtin.assert:
         that:
           - __postfix_dns_report | selectattr('type', 'eq', 'TLSA') | list | length == 0
-          - __postfix_dns_report | length == 10
+          - __postfix_dns_report | length == 11
           - __postfix_dns_tlsa_hash.rc != 0
           - __postfix_dns_tlsa_hash.stderr is search('missing.pem')
         fail_msg: '{{ __postfix_dns_report | to_json }}'
@@ -1061,7 +1136,7 @@
         that:
           - __postfix_dns_error is search("lookup plugin 'community.general.dig'")
           - __postfix_dns_report | map(attribute='status') | unique | list == ['unchecked']
-          - __postfix_dns_report | length == 11
+          - __postfix_dns_report | length == 12
         fail_msg: '{{ __postfix_dns_error }} {{ __postfix_dns_report }}'
 
     # Without postfix_dns_addresses: the default addresses of the host, of
@@ -1099,6 +1174,7 @@
           MX missing.example.com: 'missing'
           TXT missing.example.com: 'missing'
           A mail.example.com: 'present'
+          TXT mail.example.com: 'present'
           PTR 192.0.2.20: 'present'
           TLSA _25._tcp.mail.example.com: 'present'
 

@@ -19,6 +19,8 @@ local=/example.net/
 
 # The MTA (host-record also writes the PTR records)
 host-record=mail.example.com,192.0.2.20,2001:db8::21
+# and the SPF record of its host name
+txt-record=mail.example.com,"v=spf1 a -all"
 
 # TLSA record of port 25 (type 52: usage 3, selector 1, matching type 1,
 # the SHA-256 of the public key of the test certificate)
@@ -32,6 +34,10 @@ host-record=db.example.com,127.0.0.1
 # example.com: MX and SPF present
 mx-host=example.com,mail.example.com,10
 txt-record=example.com,"v=spf1 mx -all"
+
+# two.example.com: two SPF records (permerror for receivers)
+txt-record=two.example.com,"v=spf1 mx -all"
+txt-record=two.example.com,"v=spf1 -all"
 
 # example.org: MX and SPF different
 mx-host=example.org,mx.example.net,10

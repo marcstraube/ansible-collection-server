@@ -368,6 +368,8 @@
              else '',
            "postfix_dns_spf must be on one line without double quotes."
              if postfix_dns_spf is not match('^[^\r\n"]*$') else '',
+           "postfix_dns_helo_spf must be on one line without double quotes."
+             if postfix_dns_helo_spf is not match('^[^\r\n"]*$') else '',
            ("postfix_dns_tlsa_enabled must be true or false (got '" ~ postfix_dns_tlsa_enabled ~ "').")
              if postfix_dns_tlsa_enabled | string | lower not in ['true', 'false', 'yes', 'no', '1', '0'] else '',
            "postfix_dns_tlsa_enabled needs postfix_tls_cert_file, the certificate the TLSA record pins."
