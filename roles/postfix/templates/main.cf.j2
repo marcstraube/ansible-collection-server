@@ -82,6 +82,10 @@
                                if postfix_postscreen_enabled | bool and postfix_postscreen_dnsbl_sites | length > 0 else none],
     ['postscreen_dnsbl_action', 'enforce'
                                 if postfix_postscreen_enabled | bool and postfix_postscreen_dnsbl_sites | length > 0 else none],
+    ['postscreen_dnsbl_threshold', postfix_postscreen_dnsbl_threshold | string
+                                   if postfix_postscreen_enabled | bool and postfix_postscreen_dnsbl_sites | length > 0 else none],
+    [__postfix_postscreen_allowlist_parameter, postfix_postscreen_dnsbl_allowlist_threshold | string
+                                               if postfix_postscreen_enabled | bool and postfix_postscreen_dnsbl_sites | length > 0 else none],
   ]],
   ['Caches: lmdb, EL 10 has no btree', [
     ['postscreen_cache_map', 'lmdb:$data_directory/postscreen_cache'],

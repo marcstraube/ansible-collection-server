@@ -451,3 +451,8 @@ __postfix_dns_options: >-
     | combine({'port': postfix_dns_resolver_port | int}
               if postfix_dns_resolver_port | int != 53 else {})
   }}
+
+# Name of the DNSBL allowlist threshold of postscreen (Postfix 3.6 renamed it
+# from postscreen_dnsbl_whitelist_threshold; vars/RedHat-9.yml keeps the old
+# name for Postfix 3.5)
+__postfix_postscreen_allowlist_parameter: 'postscreen_dnsbl_allowlist_threshold'

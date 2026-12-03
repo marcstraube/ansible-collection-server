@@ -360,11 +360,13 @@ and usually delivers again without TLS, which is worse than a CBC suite.
 
 ### Inbound
 
-| Variable                         | Default | Description                                              |
-| -------------------------------- | ------- | -------------------------------------------------------- |
-| `postfix_postscreen_enabled`     | `false` | postscreen on port 25 (pregreet test, DNS blocklists)    |
-| `postfix_postscreen_dnsbl_sites` | `[]`    | DNS blocklists of postscreen, e.g. `zen.spamhaus.org*2`  |
-| `postfix_policy_services`        | `[]`    | Policy services per recipient, e.g. Dovecot quota-status |
+| Variable                                       | Default | Description                                              |
+| ---------------------------------------------- | ------- | -------------------------------------------------------- |
+| `postfix_postscreen_enabled`                   | `false` | postscreen on port 25 (pregreet test, DNS blocklists)    |
+| `postfix_postscreen_dnsbl_sites`               | `[]`    | DNS blocklists of postscreen, e.g. `zen.spamhaus.org*2`  |
+| `postfix_postscreen_dnsbl_threshold`           | `1`     | Combined DNSBL score that rejects a client               |
+| `postfix_postscreen_dnsbl_allowlist_threshold` | `0`     | Score at or below which tests are skipped (`0`: off)     |
+| `postfix_policy_services`                      | `[]`    | Policy services per recipient, e.g. Dovecot quota-status |
 
 Port 25 requires `HELO` with a valid, fully qualified name (except for
 `postfix_mynetworks`), rejects senders and recipients without a fully
@@ -373,7 +375,11 @@ and relaying (`reject_unauth_destination`), then asks the policy services.
 `postfix_mynetworks` may relay through port 25, e.g. a Dovecot on another
 host sending Sieve redirects and vacation replies; the milter applies to that
 mail as to any other. DNS blocklists refuse queries from public resolvers;
-use a local resolver such as `marcstraube.common.unbound`.
+use a local resolver such as `marcstraube.common.unbound`. The thresholds
+are written only with postscreen and at least one DNSBL site; on EL 9
+(Postfix 3.5) the allowlist threshold has its old name
+`postscreen_dnsbl_whitelist_threshold`. See
+[DNS Blocklists](#dns-blocklists) for a weighted example.
 
 The Dovecot quota-status service rejects mail for a full mailbox at SMTP time
 instead of bouncing it later:
@@ -787,6 +793,54 @@ the lookup itself fails (no `dnspython`, a resolver name that does not
 resolve), the records are listed as unchecked with a warning and the run goes
 on. DKIM and DMARC belong to the rspamd role.
 
+### DNS Blocklists
+
+postscreen adds the weight of every DNSBL site that lists a client
+(`name*weight`, default weight 1, negative for allowlists) and rejects the
+client when the sum reaches `postfix_postscreen_dnsbl_threshold`; a client
+at or below `postfix_postscreen_dnsbl_allowlist_threshold` skips the further
+postscreen tests. A filter (`name=127.0.0.[2..11]`) counts only the listed
+return codes. The example follows the one of the Postfix POSTSCREEN_README
+(threshold 2, Spamhaus alone rejects, two smaller lists together reject)
+with PSBL instead of Barracuda, which needs a registration of the resolver,
+and DNSWL as an allowlist:
+
+```yaml
+postfix_postscreen_enabled: true
+postfix_postscreen_dnsbl_sites:
+  - 'zen.spamhaus.org=127.0.0.[2..11]*2'
+  - 'bl.spamcop.net*1'
+  - 'psbl.surriel.com*1'
+  - 'list.dnswl.org=127.0.[0..255].[1..3]*-5'
+postfix_postscreen_dnsbl_threshold: 2
+postfix_postscreen_dnsbl_allowlist_threshold: -1
+```
+
+Keep the filters: Spamhaus answers errors with `127.255.255.x` (e.g. `.254`
+for a query through a public resolver, `.255` for too many queries), and
+DNSWL answers `127.0.0.255` above its query limit; without a filter these
+replies would count as a listing or an allowlisting.
+
+In the example a DNSWL listing (weight -5) outweighs every blocklist above
+together (at most +4): postscreen never rejects such a client and lets it
+skip its tests; the smtpd restrictions and rspamd still check its mail.
+
+Lists that are free for a small, non-commercial server with its own
+resolver (as of December 2026, check the terms of each list before use):
+
+| List              | Zone                     | Terms and notes                                                       |
+| ----------------- | ------------------------ | --------------------------------------------------------------------- |
+| Spamhaus ZEN      | `zen.spamhaus.org`       | Fair use for non-commercial use; queries from an own resolver         |
+| SpamCop           | `bl.spamcop.net`         | Aggressive by its own account; use a low weight                       |
+| PSBL              | `psbl.surriel.com`       | Free for anybody; listed by spam traps, anybody can remove an address |
+| Barracuda BRBL    | `b.barracudacentral.org` | Free after registering the resolver addresses                         |
+| DNSWL (allowlist) | `list.dnswl.org`         | Free below 100,000 queries a day; return codes 127.0.x.y, y = trust   |
+
+SORBS (shut down in 2024) and NiX Spam (discontinued in 2025) no longer
+answer. UCEPROTECT levels 2 and 3 list whole allocations and networks.
+rspamd queries its own set of blocklists after postscreen let the client
+in.
+
 ### DANE
 
 With DNSSEC on the zone of the MX host, a TLSA record lets DANE-validating
@@ -933,6 +987,13 @@ role off leaves Postfix installed and configured.
 - [Postfix compatibility level](https://www.postfix.org/COMPATIBILITY_README.html)
 - [PostfixAdmin](https://github.com/postfixadmin/postfixadmin)
 - [Dovecot LMTP](https://doc.dovecot.org/main/core/config/lmtp.html)
+- [Postfix postscreen README](https://www.postfix.org/POSTSCREEN_README.html)
+- [Spamhaus fair use policy](https://www.spamhaus.org/blocklists/dnsbl-fair-use-policy/)
+- [Spamhaus return codes of the public mirrors](https://www.spamhaus.org/resource-hub/dnsbl/using-our-public-mirrors-check-your-return-codes-now/)
+- [SpamCop blocking list](https://www.spamcop.net/bl.shtml)
+- [PSBL](https://psbl.org/)
+- [Barracuda reputation block list](https://www.barracudacentral.org/rbl/how-to-use)
+- [DNSWL return codes](https://www.dnswl.org/?page_id=15)
 
 ## License
 
