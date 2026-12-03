@@ -39,3 +39,7 @@ __postfix_mariadb_socket: '/var/lib/mysql/mysql.sock'
 # Postfix 3.5 knows the exclusion syntax of the TLS protocols only
 # ("!TLSv1.1"); ranges (">=TLSv1.2") need Postfix 3.6
 __postfix_tls_protocol_ranges: false
+
+# Postfix 3.5 still names the DNSBL allowlist threshold
+# postscreen_dnsbl_whitelist_threshold (renamed in Postfix 3.6)
+__postfix_postscreen_allowlist_parameter: 'postscreen_dnsbl_whitelist_threshold'

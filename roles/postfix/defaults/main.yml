@@ -210,6 +210,15 @@ postfix_postscreen_enabled: false
 # resolvers; use a local resolver such as marcstraube.common.unbound.
 postfix_postscreen_dnsbl_sites: []
 
+# Combined DNSBL score from which postscreen rejects a client
+# (postscreen_dnsbl_threshold, Postfix default 1)
+postfix_postscreen_dnsbl_threshold: 1
+
+# Combined DNSBL score at or below which a client skips the further
+# postscreen tests, through allowlists with a negative weight
+# (postscreen_dnsbl_allowlist_threshold; 0 turns it off, the Postfix default)
+postfix_postscreen_dnsbl_allowlist_threshold: 0
+
 # Policy services checked for every recipient (check_policy_service), as
 # 'inet:<host>:<port>' or 'unix:<path>', e.g. the Dovecot quota-status
 # service 'inet:127.0.0.1:12340' to reject mail for full mailboxes
