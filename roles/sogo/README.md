@@ -649,6 +649,11 @@ nginx_sites:
         config: 'return 301 /SOGo/dav/;'
       - path: '= /.well-known/carddav'
         config: 'return 301 /SOGo/dav/;'
+      # Everything outside SOGo: the site has no root of its own, so nginx
+      # would look in its default root and log an error line for every
+      # probe of another path
+      - path: '/'
+        config: 'return 404;'
       - path: '^~ /SOGo.woa/WebServerResources/'
         config: |
           alias /usr/share/GNUstep/SOGo/WebServerResources/;
