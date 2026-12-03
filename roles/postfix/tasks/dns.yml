@@ -90,8 +90,10 @@
     # MX '<priority> <target>.' -> target (a null MX stays '.'), PTR
     # '<target>.' -> target, TXT
     # '"part" "part"' -> one string; only TXT records starting with v=spf1
-    # count for SPF. TLSA comes as '3 1 1 <hex>' and compares as it is, one
-    # matching record of several (key rollover) is present.
+    # count for SPF, and more than one of them on a name is different
+    # (receivers return permerror, RFC 7208 section 4.5). TLSA comes as
+    # '3 1 1 <hex>' and compares as it is, one matching record of several
+    # (key rollover) is present.
     - name: DNS | Compare records
       ansible.builtin.set_fact:
         __postfix_dns_result:
@@ -101,6 +103,7 @@
           found: '{{ __found }}'
           status: >-
             {{ 'missing' if __found | length == 0
+               else 'different' if __record.type == 'TXT' and __found | length > 1
                else 'present' if (__record.value | lower) in (__found | map('lower') | list)
                else 'different' }}
       loop: '{{ __postfix_dns_answers.results }}'

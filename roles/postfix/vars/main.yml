@@ -419,6 +419,11 @@ __postfix_dns_records: >-
         'name': host, 'type': type, 'query': host, 'value': address | lower,
         'record': host ~ '. IN ' ~ type ~ ' ' ~ address}] -%}
   {%- endfor -%}
+  {%- if postfix_dns_helo_spf | length > 0 and host not in (postfix_dns_domains | map('lower') | list) -%}
+  {%- set ns.records = ns.records + [{
+        'name': host, 'type': 'TXT', 'query': host, 'value': postfix_dns_helo_spf,
+        'record': host ~ '. IN TXT "' ~ postfix_dns_helo_spf ~ '"'}] -%}
+  {%- endif -%}
   {%- for address in __postfix_dns_addresses -%}
   {%- set ns.records = ns.records + [{
         'name': address, 'type': 'PTR', 'query': address, 'value': host,
