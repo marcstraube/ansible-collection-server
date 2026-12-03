@@ -424,6 +424,17 @@ nginx_sites:
       - path: '/apple/'
         config: |
           types { application/x-apple-aspen-config mobileconfig; }
+      # The web root has no index: 404 instead of a 403 with an error log
+      # line for every request of / (scanners, mail clients probing the
+      # host during the account setup)
+      - path: '= /'
+        config: |
+          return 404;
+      - path: '= /favicon.ico'
+        config: |
+          access_log off;
+          log_not_found off;
+          return 404;
     extra_config: |
       # Outlook sends a POST to autodiscover.xml; nginx answers 405 on
       # static files and serves the file with 200 instead
