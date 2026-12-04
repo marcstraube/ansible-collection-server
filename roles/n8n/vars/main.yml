@@ -7,6 +7,34 @@
 __n8n_service_name: 'n8n.service'
 __n8n_runner_service_name: 'n8n-runner.service'
 
+# Deprecated variables whose environment variable n8n no longer reads; the
+# role warns while one of them is set
+__n8n_unread_vars_set: >-
+  {{ query('ansible.builtin.varnames',
+           '^n8n_(basic_auth_(enabled|user|password)|user_management_disabled'
+           ~ '|manual_execution|skip_webhook_deregistration_shutdown)$') | sort }}
+
+# Shutdown times from the extra environment variables (seconds). n8n exits
+# after N8N_GRACEFUL_SHUTDOWN_TIMEOUT at the latest; the launcher waits for
+# its runner up to N8N_RUNNERS_LAUNCHER_GRACEFUL_SHUTDOWN_TIMEOUT, or else
+# N8N_RUNNERS_GRACEFUL_SHUTDOWN_TIMEOUT plus twice
+# N8N_RUNNERS_SHUTDOWN_FORCE_KILL_MARGIN.
+__n8n_shutdown_timeouts:
+  N8N_GRACEFUL_SHUTDOWN_TIMEOUT: "{{ n8n_extra_env_vars.N8N_GRACEFUL_SHUTDOWN_TIMEOUT | default(30) }}"
+  N8N_RUNNERS_GRACEFUL_SHUTDOWN_TIMEOUT: >-
+    {{ n8n_runners_extra_env_vars.N8N_RUNNERS_GRACEFUL_SHUTDOWN_TIMEOUT | default(30) }}
+  N8N_RUNNERS_SHUTDOWN_FORCE_KILL_MARGIN: >-
+    {{ n8n_runners_extra_env_vars.N8N_RUNNERS_SHUTDOWN_FORCE_KILL_MARGIN | default(10) }}
+  N8N_RUNNERS_LAUNCHER_GRACEFUL_SHUTDOWN_TIMEOUT: >-
+    {{ n8n_runners_extra_env_vars.N8N_RUNNERS_LAUNCHER_GRACEFUL_SHUTDOWN_TIMEOUT
+       | default((n8n_runners_extra_env_vars.N8N_RUNNERS_GRACEFUL_SHUTDOWN_TIMEOUT | default(30) | int)
+                 + 2 * (n8n_runners_extra_env_vars.N8N_RUNNERS_SHUTDOWN_FORCE_KILL_MARGIN | default(10) | int)) }}
+
+# podman stop waits 10 seconds longer than the process for the container to
+# exit, the unit 30 seconds longer than podman stop
+__n8n_stop_timeout: '{{ __n8n_shutdown_timeouts.N8N_GRACEFUL_SHUTDOWN_TIMEOUT | int + 10 }}'
+__n8n_runners_stop_timeout: '{{ __n8n_shutdown_timeouts.N8N_RUNNERS_LAUNCHER_GRACEFUL_SHUTDOWN_TIMEOUT | int + 10 }}'
+
 # Backup script and the units that run it on a schedule
 __n8n_backup_script: '/usr/local/bin/n8n-backup'
 __n8n_backup_service_name: 'n8n-backup.service'

@@ -16,7 +16,7 @@ n8n_service_enabled: true
 # n8n release: the tag of the container image the role runs. The default
 # follows the npm `stable` channel and is bumped by the update-n8n-version
 # workflow once the image tag is published.
-n8n_version: '2.45.7'
+n8n_version: '2.49.9'
 
 # Container image and runtime settings
 n8n_podman_image: 'docker.io/n8nio/n8n'
@@ -198,20 +198,25 @@ n8n_db_service: ''
 # Store in vault: vault_n8n_encryption_key
 n8n_encryption_key: '{{ vault_n8n_encryption_key | default("") }}'
 
-# Basic authentication (recommended if no reverse proxy auth)
-n8n_basic_auth_enabled: true
-n8n_basic_auth_user: 'admin'
-n8n_basic_auth_password: '{{ vault_n8n_admin_password | default("") }}'
+# DEPRECATED: no effect, removed in the next major version. n8n has no
+# basic authentication since 1.0; its user management signs users in
+# n8n_basic_auth_enabled: true
+# n8n_basic_auth_user: 'admin'
+# n8n_basic_auth_password: ''
 
 # Security settings
 n8n_secure_cookie: true
+
+# Hours a sign-in stays valid (N8N_USER_MANAGEMENT_JWT_DURATION_HOURS); n8n
+# renews the session while it is used
 n8n_jwt_session_duration_hours: 2
 
 # Block workflow access to server environment variables
 n8n_block_env_access_in_node: true
 
-# Disable production webhook URLs requiring HTTPS
-n8n_skip_webhook_deregistration_shutdown: false
+# DEPRECATED: no effect, removed in the next major version (n8n 1.15.0
+# removed N8N_SKIP_WEBHOOK_DEREGISTRATION_SHUTDOWN)
+# n8n_skip_webhook_deregistration_shutdown: false
 
 #
 # Timezone and Localization
@@ -339,8 +344,9 @@ n8n_compression_node_max_zip_entries: 1000
 # Workflow
 #
 
-# Allow manual workflow execution
-n8n_manual_execution: true
+# DEPRECATED: no effect, removed in the next major version (n8n does not
+# read N8N_MANUAL_EXECUTION)
+# n8n_manual_execution: true
 
 # Workflow timeout (seconds)
 n8n_workflow_timeout: 300
@@ -475,8 +481,9 @@ n8n_smtp_ssl: true
 # User Management
 #
 
-# User management (requires n8n version with user management)
-n8n_user_management_disabled: false
+# DEPRECATED: no effect, removed in the next major version. User
+# management cannot be disabled since n8n 1.0
+# n8n_user_management_disabled: false
 
 #
 # Firewall

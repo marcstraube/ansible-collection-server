@@ -48,6 +48,19 @@
   tags:
     - always
 
+# The stop timeout of the unit is computed from the flow timeout
+- name: Main | Validate the flow timeout
+  ansible.builtin.assert:
+    that:
+      - __activepieces_flow_timeout | string is match('^[1-9][0-9]*$')
+    fail_msg: >-
+      AP_FLOW_TIMEOUT_SECONDS in activepieces_extra_env must be a positive
+      number of seconds, got '{{ __activepieces_flow_timeout }}'.
+  when:
+    - activepieces_enabled | bool
+  tags:
+    - always
+
 # The runtime directory of rootless podman is named after the UID of the
 # Activepieces user; every sub-tag path needs it. install.yml repeats the
 # lookup once the user exists.

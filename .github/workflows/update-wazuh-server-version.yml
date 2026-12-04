@@ -184,6 +184,47 @@ jobs:
           sed -i "s/^wazuh_server_version: '.*'/wazuh_server_version: '${{ needs.release.outputs.latest }}'/" \
             roles/wazuh_server/defaults/main.yml
 
+      # The variable table of the README lists the default as well. A
+      # version of another length changes the column width, so the whole
+      # table is aligned again (markdownlint MD060).
+      - name: Update the default in the README
+        env:
+          LATEST: ${{ needs.release.outputs.latest }}
+        run: |
+          python3 - <<'EOF'
+          import os
+          import sys
+
+          path = 'roles/wazuh_server/README.md'
+          lines = open(path, encoding='utf-8').read().split('\n')
+          row = next((i for i, line in enumerate(lines)
+                      if line.startswith('| `wazuh_server_version`')), None)
+          if row is None:
+              print('::error::No wazuh_server_version row in ' + path)
+              sys.exit(1)
+          start = row
+          while start > 0 and lines[start - 1].startswith('|'):
+              start -= 1
+          end = row
+          while end + 1 < len(lines) and lines[end + 1].startswith('|'):
+              end += 1
+          table = [[cell.strip() for cell in line.strip().strip('|').split('|')]
+                   for line in lines[start:end + 1]]
+          table[row - start][1] = "`'" + os.environ['LATEST'] + "'`"
+          widths = [max(len(r[c]) for i, r in enumerate(table) if i != 1)
+                    for c in range(len(table[0]))]
+          out = []
+          for i, r in enumerate(table):
+              if i == 1:
+                  cells = ['-' * w for w in widths]
+              else:
+                  cells = [r[c].ljust(widths[c]) for c in range(len(r))]
+              out.append('| ' + ' | '.join(cells) + ' |')
+          lines[start:end + 1] = out
+          open(path, 'w', encoding='utf-8').write('\n'.join(lines))
+          EOF
+          git diff --stat
+
       # The diff and the body live outside the checkout, so the pull
       # request does not commit them
       - name: Download manager configuration diff
@@ -200,7 +241,7 @@ jobs:
           SERIES_CHANGED: ${{ needs.release.outputs.series_changed }}
         run: |
           {
-            echo "Automated update of \`wazuh_server_version\` in \`roles/wazuh_server/defaults/main.yml\`."
+            echo "Automated update of \`wazuh_server_version\` in \`roles/wazuh_server/defaults/main.yml\` and the variable table of the role README."
             echo
             echo "**Previous:** \`${CURRENT}\`"
             echo "**New:** \`${LATEST}\`"
@@ -227,7 +268,7 @@ jobs:
         uses: actions/create-github-app-token@v3
         id: app-token
         with:
-          app-id: ${{ vars.RELEASE_BOT_APP_ID }}
+          client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
       - name: Create Pull Request

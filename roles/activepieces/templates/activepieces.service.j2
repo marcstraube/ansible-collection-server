@@ -74,7 +74,11 @@ ExecStart=/usr/bin/podman run \
   --volume={{ __activepieces_cache_dir }}:{{ __activepieces_container_cache_dir }}:Z \
   {{ activepieces_podman_image }}:{{ activepieces_version }}
 
-ExecStop=/usr/bin/podman stop -t 30 {{ activepieces_podman_container_name }}
+# A stopping container lets its running flows finish first, up to the flow
+# timeout plus 105 seconds; an idle container stops at once. systemd waits a
+# little longer than podman before it kills the stop.
+ExecStop=/usr/bin/podman stop -t {{ __activepieces_stop_timeout }} {{ activepieces_podman_container_name }}
+TimeoutStopSec={{ __activepieces_stop_timeout | int + 30 }}
 
 # Restart behavior
 Restart=on-failure

@@ -62,7 +62,11 @@ ExecStart=/usr/bin/podman run \
   --volume=/var/log/n8n:/var/log/n8n:Z \
   {{ n8n_podman_image }}:{{ n8n_version }}
 
-ExecStop=/usr/bin/podman stop -t 30 {{ n8n_podman_container_name }}
+# A stopping n8n finishes its running executions first, up to
+# N8N_GRACEFUL_SHUTDOWN_TIMEOUT; an idle n8n stops at once. systemd waits a
+# little longer than podman before it kills the stop.
+ExecStop=/usr/bin/podman stop -t {{ __n8n_stop_timeout }} {{ n8n_podman_container_name }}
+TimeoutStopSec={{ __n8n_stop_timeout | int + 30 }}
 
 # Resource limits
 LimitNOFILE={{ n8n_systemd_limit_nofile }}

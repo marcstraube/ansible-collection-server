@@ -1,0 +1,10 @@
+---
+# Default of roundcube_install_dir, below the web root of the platform
+__roundcube_default_install_dir: '/var/www/roundcube'
+
+# Pool user of the php-fpm package
+__roundcube_default_fpm_user: 'www-data'
+__roundcube_default_fpm_group: 'www-data'
+
+# Socket of the MariaDB server
+__roundcube_mariadb_socket: '/run/mysqld/mysqld.sock'

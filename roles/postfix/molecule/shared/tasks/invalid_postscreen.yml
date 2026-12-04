@@ -1,0 +1,27 @@
+---
+# Runs the role with one invalid postscreen setting of __verify_invalid and
+# asserts that the validation stops it with the expected message.
+
+- name: Verify | Run the role with an invalid postscreen setting
+  block:
+    - name: Verify | Include postfix role with an invalid postscreen setting  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        mta_enabled: false
+        postfix_postscreen_enabled: true
+        postfix_postscreen_dnsbl_sites: ['bl.spamcop.net']
+        postfix_postscreen_dnsbl_threshold: '{{ __verify_invalid.postfix_postscreen_dnsbl_threshold | default(1) }}'
+        postfix_postscreen_dnsbl_allowlist_threshold: >-
+          {{ __verify_invalid.postfix_postscreen_dnsbl_allowlist_threshold | default(0) }}
+
+    - name: Verify | Fail when the invalid postscreen setting was accepted
+      ansible.builtin.fail:
+        msg: 'The role accepted {{ __verify_invalid | to_json }}'
+  rescue:
+    - name: Verify | Assert the invalid postscreen setting was reported
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_task.name == 'Main | Validate the Dovecot, milter and policy settings'
+          - ansible_failed_result.msg is search(__verify_invalid.message)
+        fail_msg: '{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default("") }}'

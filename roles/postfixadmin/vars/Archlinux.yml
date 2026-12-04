@@ -1,0 +1,10 @@
+---
+# Default of postfixadmin_install_dir, below the web root of the platform
+__postfixadmin_default_install_dir: '/srv/http/postfixadmin'
+
+# Pool user of the php-fpm package
+__postfixadmin_default_fpm_user: 'http'
+__postfixadmin_default_fpm_group: 'http'
+
+# Socket of the MariaDB server
+__postfixadmin_mariadb_socket: '/run/mysqld/mysqld.sock'

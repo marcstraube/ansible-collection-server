@@ -1,0 +1,17 @@
+{{ ansible_managed | comment }}
+# Headers that carry the address of the client a message was submitted from;
+# mail from submission leaves without them. The service applies the table to
+# the headers of the message only, not to those of an attached message.
+#
+# Received header smtpd adds for an authenticated client; smtpd logs the
+# address itself
+/^Received: .*with (E|UTF8)SMTPS?A /	IGNORE
+# Address of the browser, added by webmail software that submits for its
+# users: X-Forward (SOGo), X-Originating-IP (other webmail software) and the
+# Received header of an HTTP request (Roundcube with http_received_header).
+# STRIP logs the removed header, so the address stays in the mail log.
+/^X-Forward:/	STRIP
+/^X-Originating-IP:/	STRIP
+/^Received: .*[[:space:]]with[[:space:]]+HTTP[[:space:]]+\(/	STRIP
+# X-Original-To written by the sender: Postfix prepends its own on delivery
+/^X-Original-To:/	STRIP

@@ -76,6 +76,9 @@ provisioner:
         # side_effect runs the scheduled backup twice, and verify expects
         # the retention to leave one set
         activepieces_backup_keep: 1
+        # verify expects the stop timeout of the unit from this flow timeout
+        activepieces_extra_env:
+          AP_FLOW_TIMEOUT_SECONDS: '300'
         podman_compose_enabled: false
         podman_docker_enabled: false
         podman_docker_alias_enabled: false
