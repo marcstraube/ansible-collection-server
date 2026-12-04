@@ -2,6 +2,71 @@
 
 All notable changes to this collection will be documented in this file.
 
+## 1.2.0 (2026-12-04)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Features
+* feat(postfixadmin): add a PostfixAdmin role by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/159
+* feat(valkey): add a Valkey role by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/160
+* feat(mail_autoconfig): add a mail client autoconfiguration role by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/161
+* feat(nginx): manage the SELinux booleans of httpd_t like the apache role by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/162
+* feat(apache,nginx): label directories the web applications write to by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/163
+* feat(postfixadmin): support a dedicated PHP-FPM pool by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/168
+* feat(dovecot): add a Dovecot 2.4 role by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/170
+* feat(postfix): add a Postfix role by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/172
+* feat(apache,nginx): switch HTTP/2 globally and per site by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/173
+* feat(rspamd): add an rspamd role by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/174
+* feat(roundcube): add a Roundcube role by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/176
+* feat(sogo): add a SOGo role by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/186
+* feat: add a mail server playbook by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/195
+* feat(postfixadmin): take the setup password in plain text by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/201
+* feat(nginx): obtain the first certificate with the webroot authenticator by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/208
+* feat(rspamd): enforce the DMARC policy of the sender domain by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/238
+* fix(dovecot): keep inherited mail root files out of the audit log by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/239
+* feat(mail): support DANE with a kept certificate key by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/241
+* feat(mail_discovery): publish an MTA-STS policy and the TLS-RPT record by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/243
+* feat(nginx): test the complete configuration before a reload by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/249
+* feat(apache): test the configuration after the vhost pass that follows certbot by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/251
+* feat: follow the web root of the platform and quiet the nginx types hash by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/255
+* fix(mail): AppArmor rules, DKIM key location and DNS address check by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/261
+* feat(postfix): hide the client address webmail software adds to submitted mail by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/263
+* feat(dovecot): add master users for the Sieve administrator of SOGo by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/270
+* feat(mail_discovery): add CalDAV and CardDAV discovery by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/275
+* feat(dovecot): subscribe mailboxes created during delivery by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/276
+* feat(activepieces): let running flows finish when the service stops by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/283
+* feat(postfix): print and check the SPF record of the host name by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/289
+* feat(postfix): set the DNSBL thresholds of postscreen by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/293
+* feat(postfix): write the original recipient of an alias to X-Original-To by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/294
+### Bug Fixes
+* fix(rspamd): do not fail on a host with the role disabled when imported by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/185
+* fix(postfix): create the data directory before the password file by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/191
+* test(roundcube): expect the release of the role default in verify by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/203
+* fix(postfix,dovecot): run the file checks only with the role tags by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/207
+* fix(certbot): skip units that do not exist yet at the issuance by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/210
+* fix(certbot): create the log directory with mode 0700 by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/214
+* fix(postfixadmin,roundcube): add the application rules to the php-fpm AppArmor profile by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/215
+* fix(dovecot): add the rules Dovecot 2.4 needs to the AppArmor profiles by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/219
+* fix(dovecot): let the sendmail child profile run Postfix' sendmail by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/222
+* feat(mail): offer only AEAD cipher suites on the client ports by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/235
+* fix(certbot): keep the key options of a certificate at renewal by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/242
+* fix(sogo): build and start SOGo with gnustep-make 2.9.4 and gnustep-base 1.32.0 on Arch Linux by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/272
+* fix(mail): remove the Sieve administrator of SOGo and the dovecot master users by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/274
+* fix(sogo): write the folder names of filters as UTF-8 by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/281
+* fix(n8n): drop the environment variables that n8n no longer reads by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/284
+* fix(dovecot): let the spam training run under AppArmor by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/287
+* test(mail_server): reset the database condition of the clamd socket unit by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/296
+### Code Refactoring
+* refactor(mail_discovery): rename the mail_autoconfig role by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/234
+### Documentation
+* docs(dovecot): describe the post hook of certbot instead of the deploy hook by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/182
+* docs(mail_discovery): answer / and favicon.ico in the nginx example by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/290
+* docs(sogo): answer paths outside SOGo with 404 in the nginx example by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/291
+
+
+**Full Changelog**: https://github.com/marcstraube/ansible-collection-server/compare/v1.1.5...v1.2.0
+
 ## 1.1.5 (2026-11-28)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
