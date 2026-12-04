@@ -55,6 +55,12 @@
     ['virtual_alias_maps', __postfix_sql_tables.virtual_alias_maps | map('regex_replace', '^', sql) | map('regex_replace', '$', '.cf') | list],
     ['virtual_transport', 'lmtp:' ~ postfix_lmtp_address],
     ['lmtp_host_lookup', 'dns, native'],
+    ['lmtp_destination_recipient_limit', 1 if postfix_lmtp_original_recipient_header | bool else none],
+  ]],
+  ['Header checks: X-Original-To of received mail removed, then the tables of postfix_header_checks', [
+    ['header_checks', ['regexp:' ~ __postfix_header_checks_file] + postfix_header_checks],
+    ['mime_header_checks', postfix_header_checks],
+    ['nested_header_checks', postfix_header_checks],
   ]],
   ['SASL authentication through Dovecot (enabled on submission only)', [
     ['smtpd_sasl_type', 'dovecot'],

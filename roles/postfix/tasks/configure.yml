@@ -35,6 +35,24 @@
     - not __postfix_check_mode_install | default(false) | bool
     - (__postfix_mail_version_installed.rc | default(1)) != 0
 
+# postconf and postfix check do not open the tables of header_checks; a
+# missing one makes cleanup refuse every message after the reload. postmap
+# opens each table: a missing file or an unknown type is fatal (exit 1 like
+# a key that is not found, told apart by the message). Check mode skips it,
+# as a role that deploys a table writes nothing then.
+- name: Configure | Open the tables of postfix_header_checks
+  ansible.builtin.command:
+    argv: [postmap, '-q', 'marcstraube-server-postfix-probe', '{{ item }}']
+  loop: '{{ postfix_header_checks }}'
+  register: __postfix_header_checks_probe
+  changed_when: false
+  failed_when: >-
+    __postfix_header_checks_probe.rc not in [0, 1]
+    or __postfix_header_checks_probe.stderr | length > 0
+  when:
+    - not ansible_check_mode
+    - not __postfix_check_mode_install | default(false) | bool
+
 # Check mode writes nothing: the templates are compared with the active
 # files directly and report the change the real run would make.
 - name: Configure | Compare main.cf and master.cf in check mode

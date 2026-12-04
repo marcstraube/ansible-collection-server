@@ -151,6 +151,14 @@ postfix_sql_queries: {}
 # Dovecot on this host) or 'inet:<host>:24' (Dovecot on another host)
 postfix_lmtp_address: 'unix:private/dovecot-lmtp'
 
+# Prepend X-Original-To with the address a message was sent to (an alias
+# included) on delivery over LMTP, for header based filters (flags=O of the
+# lmtp service). Needs one recipient per delivery: a message to several
+# local recipients is delivered once per recipient
+# (lmtp_destination_recipient_limit = 1). X-Original-To in received mail is
+# removed either way (see README).
+postfix_lmtp_original_recipient_header: true
+
 # Dovecot SASL: 'private/auth' (socket in the queue directory, Dovecot on
 # this host) or 'inet:<host>:12345' (Dovecot on another host)
 postfix_sasl_path: 'private/auth'
@@ -317,6 +325,16 @@ postfix_extra_main_cf: {}
 
 # Further master.cf lines, appended verbatim
 postfix_extra_master_cf: ''
+
+# Further header_checks tables ('type:name'), read after the table of the
+# role that removes X-Original-To from received mail. Also used as
+# mime_header_checks and nested_header_checks, the Postfix defaults; the
+# table of the role applies to the headers of the message only.
+# header_checks in postfix_extra_main_cf is refused; a table that cannot
+# be opened fails the run.
+postfix_header_checks: []
+# Example:
+#   - 'regexp:/etc/postfix/header_checks'
 
 #
 # DNS

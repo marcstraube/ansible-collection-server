@@ -1,0 +1,10 @@
+{{ ansible_managed | comment }}
+# Headers of received mail Postfix writes itself: read by the cleanup
+# service of port 25, of local mail (sendmail, Sieve redirect and vacation)
+# and of submission when it keeps the client address. The cleanup service
+# of submission has a table of its own with the same rule.
+#
+# X-Original-To written by the sender: Postfix prepends its own on delivery
+# over LMTP, and header based filters match every occurrence. STRIP logs the
+# removed header with the queue ID.
+/^X-Original-To:/	STRIP

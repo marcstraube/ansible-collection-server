@@ -13,3 +13,5 @@
 /^X-Forward:/	STRIP
 /^X-Originating-IP:/	STRIP
 /^Received: .*[[:space:]]with[[:space:]]+HTTP[[:space:]]+\(/	STRIP
+# X-Original-To written by the sender: Postfix prepends its own on delivery
+/^X-Original-To:/	STRIP
