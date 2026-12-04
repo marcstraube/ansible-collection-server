@@ -54,6 +54,7 @@ __postfix_sql_dir: '{{ __postfix_config_dir }}/sql'
 __postfix_sender_permissions_file: '{{ __postfix_config_dir }}/sender_permissions'
 __postfix_relay_password_file: '{{ __postfix_config_dir }}/relay_password'
 __postfix_submission_header_checks_file: '{{ __postfix_config_dir }}/submission_header_checks'
+__postfix_header_checks_file: '{{ __postfix_config_dir }}/received_header_checks'
 
 # Compatibility level written to main.cf
 __postfix_compatibility_level_effective: >-

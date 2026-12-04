@@ -139,6 +139,10 @@
           - smtp_sasl_auth_enable
           - smtpd_sender_login_maps
           - default_database_type
+          - mime_header_checks
+          - nested_header_checks
+          - header_checks
+          - lmtp_destination_recipient_limit
       register: __verify_postconf
       changed_when: false
 
@@ -154,6 +158,10 @@
           - __verify_postconf.stdout_lines[6] == 'no'
           - __verify_postconf.stdout_lines[7] is match('^unionmap:\{proxy:')
           - __verify_postconf.stdout_lines[8] == 'lmdb'
+          - __verify_postconf.stdout_lines[9] == ''
+          - __verify_postconf.stdout_lines[10] == ''
+          - __verify_postconf.stdout_lines[11] == 'regexp:/etc/postfix/received_header_checks'
+          - __verify_postconf.stdout_lines[12] == '1'
         fail_msg: '{{ __verify_postconf.stdout_lines | to_json }}'
 
     - name: Verify | Read the master.cf parameters
@@ -172,6 +180,20 @@
             == ['465/inet/smtpd_tls_mandatory_exclude_ciphers = SHA1,SHA256,SHA384,kRSA',
                 '587/inet/smtpd_tls_mandatory_exclude_ciphers = SHA1,SHA256,SHA384,kRSA']
         fail_msg: '{{ __verify_postconf_master.stdout_lines | to_json }}'
+
+    # Without -h: postconf -h -F drops the space between command and flags
+    - name: Verify | Read the command of the lmtp service
+      ansible.builtin.command:
+        argv: [postconf, '-F', 'lmtp/unix/command']
+      register: __verify_lmtp_command
+      changed_when: false
+
+    # X-Original-To with the recipient as given to Postfix
+    - name: Verify | Assert the flags of the lmtp service
+      ansible.builtin.assert:
+        that:
+          - __verify_lmtp_command.stdout == 'lmtp/unix/command = lmtp flags=O'
+        fail_msg: '{{ __verify_lmtp_command.stdout }}'
 
     - name: Verify | Stat the SQL lookup files
       ansible.builtin.stat:
@@ -297,22 +319,24 @@
       ansible.builtin.include_tasks: tasks/smtp.yml
       vars:
         # Every message carries the headers webmail software adds with the
-        # address of the browser
+        # address of the browser and an X-Original-To of the sender
         __verify_message: |
           From: {sender}
           To: {rcpt}
           Subject: {subject}
+          X-Original-To: forged@example.net
           X-Forward: 192.0.2.10
           X-Originating-IP: [192.0.2.10]
           Received: from [192.0.2.10] by webmail.example.com with HTTP (HTTP/1.1 POST); Mon, 2 Jan 2023 12:00:00 +0000
 
           Test message of the postfix molecule scenario.
         # A forwarded message: the attached one has headers with a client
-        # address of its own
+        # address and an X-Original-To of its own
         __verify_message_forward: |
           From: {sender}
           To: {rcpt}
           Subject: {subject}
+          X-Original-To: forged@example.net
           X-Forward: 192.0.2.10
           X-Originating-IP: [192.0.2.10]
           Received: from [192.0.2.10] by webmail.example.com with HTTP (HTTP/1.1 POST); Mon, 2 Jan 2023 12:00:00 +0000
@@ -330,6 +354,7 @@
           From: carol@example.net
           To: alice@example.com
           Subject: attached
+          X-Original-To: alice@example.com
           X-Originating-IP: [192.0.2.20]
 
           Attached message.
@@ -349,6 +374,15 @@
               - 'dave@example.net'
             data: "{{ __verify_message | replace('{sender}', 'carol@example.net')
                       | replace('{rcpt}', 'alice@example.com') | replace('{subject}', 'inbound-' ~ __verify_run) }}"
+          # Port 25 to an alias of alice that is not in To (a BCC copy) and
+          # to bob: one copy each, with its own original recipient
+          two_mailboxes:
+            host: '{{ __verify_external }}'
+            port: 25
+            mail_from: 'carol@example.net'
+            rcpt: ['info@example.com', 'bob@example.com']
+            data: "{{ __verify_message | replace('{sender}', 'carol@example.net')
+                      | replace('{rcpt}', 'bob@example.com') | replace('{subject}', 'two-' ~ __verify_run) }}"
           # Port 25 from mynetworks: relaying permitted
           relay_mynetworks:
             host: '127.0.0.1'
@@ -594,6 +628,7 @@
         argv: [sendmail, '-i', 'root']
         stdin: |
           Subject: local-{{ __verify_run }}
+          X-Original-To: forged@example.net
 
           Mail of the local system through the sendmail of Postfix.
       changed_when: true
@@ -685,7 +720,61 @@
         that:
           - __verify_submitted_body.stdout is search('(?m)^Received:.* with ESMTPSA id 0123456789;')
           - __verify_submitted_body.stdout is search('(?m)^X-Originating-IP:[ ]\\[192[.]0[.]2[.]20\\]')
+          - __verify_submitted_body.stdout is search('(?m)^X-Original-To:[ ]alice@example[.]com$')
         fail_msg: '{{ __verify_submitted_body.stdout }}'
+
+    - name: Verify | Read the headers of the other delivered messages
+      ansible.builtin.command:
+        argv: [doveadm, fetch, '-u', '{{ item.user }}', hdr, header, subject, '{{ item.subject }}']
+      loop:
+        - {user: 'bob@example.com', subject: 'submission-{{ __verify_run }}', to: ['bob@example.com']}
+        - {user: 'bob@example.com', subject: 'submissions-{{ __verify_run }}', to: ['bob@example.com']}
+        - {user: 'alice@example.com', subject: 'two-{{ __verify_run }}', to: ['info@example.com']}
+        - {user: 'bob@example.com', subject: 'two-{{ __verify_run }}', to: ['bob@example.com']}
+        - user: 'alice@example.com'
+          subject: 'inbound-{{ __verify_run }}'
+          to: ['alice@example.com', 'alice@example.org', 'info@example.com']
+        - {user: 'alice@example.com', subject: 'local-{{ __verify_run }}', to: []}
+      loop_control:
+        label: '{{ item.user }}: {{ item.subject }}'
+      register: __verify_original_other
+      # doveadm starts every message with a line 'hdr:'
+      until: >-
+        __verify_original_other.stdout | regex_findall('(?m)^hdr:') | length
+        >= [item.to | length, 1] | max
+      retries: 20
+      delay: 3
+      changed_when: false
+
+    # Every copy: exactly one X-Original-To, the one Postfix prepended with
+    # the recipient of that copy; the forged one is removed on port 25, on
+    # submission and for local mail. The message from port 25 to the
+    # mailbox, the alias and the alias domain of alice arrives three times.
+    - name: Verify | Assert the original recipient of each message
+      ansible.builtin.assert:
+        that:
+          - __verify_headers | length == item.stdout | regex_findall('(?m)^hdr:') | length
+          - item.item.to | length == 0 or __verify_headers | sort == item.item.to | sort
+          - item.stdout is not search('forged@example')
+        fail_msg: '{{ item.stdout }}'
+      vars:
+        __verify_headers: "{{ item.stdout | regex_findall('(?mi)^X-Original-To: (\\S+)$') }}"
+      loop: '{{ __verify_original_other.results }}'
+      loop_control:
+        label: '{{ item.item.user }}: {{ item.item.subject }}'
+
+    # Port 25 from the internet (two messages) and from mynetworks, 587, 465
+    # and local mail
+    - name: Verify | Assert the removed X-Original-To headers are in the mail log
+      ansible.builtin.assert:
+        that:
+          - __verify_strip_lines | length >= 6
+        fail_msg: "{{ __verify_mail_log.stdout_lines | select('search', 'strip: ') | list | join(' | ') }}"
+      vars:
+        __verify_strip_lines: >-
+          {{ __verify_mail_log.stdout_lines
+             | select('search', 'postfix/cleanup.[0-9]+.: [0-9A-Za-z]+: strip: header X-Original-To: forged@')
+             | list }}
 
     - name: Verify | Read the headers of the message from port 25
       ansible.builtin.command:
@@ -1022,6 +1111,139 @@
           message: 'postfix_postscreen_dnsbl_allowlist_threshold must be 0 or a negative integer'
       loop_control:
         loop_var: __verify_invalid
+
+    #
+    # X-Original-To off, an own header check table
+    #
+
+    - name: Verify | Deploy an own header check table
+      ansible.builtin.copy:
+        content: "/^X-Molecule-Test:/ IGNORE\n"
+        dest: /etc/postfix/header_checks.molecule
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Verify | Run the role without X-Original-To and with an own table  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        mta_enabled: false
+        postfix_lmtp_original_recipient_header: false
+        postfix_header_checks: ['regexp:/etc/postfix/header_checks.molecule']
+
+    - name: Verify | Apply the configuration without X-Original-To
+      ansible.builtin.meta: flush_handlers
+
+    - name: Verify | Read the header settings without X-Original-To
+      ansible.builtin.command:
+        argv:
+          - postconf
+          - '-h'
+          - lmtp_destination_recipient_limit
+          - header_checks
+          - mime_header_checks
+          - nested_header_checks
+      register: __verify_header_off
+      changed_when: false
+
+    - name: Verify | Read the lmtp service without X-Original-To
+      ansible.builtin.command:
+        argv: [postconf, '-F', 'lmtp/unix/command']
+      register: __verify_lmtp_off
+      changed_when: false
+
+    # The Postfix default recipient limit and no flags; the strip of
+    # received X-Original-To stays, the own table follows it
+    - name: Verify | Assert the header settings without X-Original-To
+      ansible.builtin.assert:
+        that:
+          - __verify_header_off.stdout_lines[0] == '$default_destination_recipient_limit'
+          - __verify_header_off.stdout_lines[1]
+            == 'regexp:/etc/postfix/received_header_checks, regexp:/etc/postfix/header_checks.molecule'
+          - __verify_header_off.stdout_lines[2] == 'regexp:/etc/postfix/header_checks.molecule'
+          - __verify_header_off.stdout_lines[3] == 'regexp:/etc/postfix/header_checks.molecule'
+          - __verify_lmtp_off.stdout == 'lmtp/unix/command = lmtp'
+        fail_msg: '{{ __verify_header_off.stdout_lines | to_json }} {{ __verify_lmtp_off.stdout }}'
+
+    - name: Verify | Send mail to an alias without X-Original-To
+      ansible.builtin.include_tasks: tasks/smtp.yml
+      vars:
+        __verify_sessions:
+          header_off:
+            host: '127.0.0.1'
+            port: 25
+            mail_from: 'carol@example.net'
+            rcpt: ['info@example.com']
+            data: "From: carol@example.net\nTo: alice@example.com\nSubject: header-off-{{ __verify_run }}\n\
+              X-Original-To: forged-off@example.net\nX-Molecule-Test: own table\n\nTest.\n"
+
+    - name: Verify | Wait for the mail without X-Original-To
+      ansible.builtin.include_tasks: tasks/mailbox.yml
+      vars:
+        __verify_mail:
+          - {user: 'alice@example.com', subject: 'header-off-{{ __verify_run }}'}
+
+    - name: Verify | Read the headers of the mail without X-Original-To
+      ansible.builtin.command:
+        argv: [doveadm, fetch, '-u', 'alice@example.com', hdr, header, subject, 'header-off-{{ __verify_run }}']
+      register: __verify_header_off_mail
+      changed_when: false
+
+    - name: Verify | Read the mail log without X-Original-To
+      ansible.builtin.command:
+        argv: [journalctl, '--no-pager', '--output=short', 'SYSLOG_FACILITY=2']
+      register: __verify_mail_log_off
+      changed_when: false
+
+    # No header of Postfix, the forged one stripped, the own table applied
+    - name: Verify | Assert the mail without X-Original-To
+      ansible.builtin.assert:
+        that:
+          - __verify_header_off_mail.stdout is not search('(?mi)^X-Original-To:')
+          - __verify_header_off_mail.stdout is not search('(?mi)^X-Molecule-Test:')
+          - __verify_strip_off | length == 1
+        fail_msg: '{{ __verify_header_off_mail.stdout }}'
+      vars:
+        __verify_strip_off: >-
+          {{ __verify_mail_log_off.stdout_lines | select('search', 'strip: header X-Original-To: forged-off@') | list }}
+
+    # A table of postfix_header_checks that cannot be opened
+    - name: Verify | Run the role with a missing header check table
+      block:
+        - name: Verify | Include postfix role with a missing header check table  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            mta_enabled: false
+            postfix_header_checks: ['regexp:/etc/postfix/header_checks.missing']
+
+        - name: Verify | Fail when the missing table was accepted
+          ansible.builtin.fail:
+            msg: 'The role accepted a missing header check table'
+      rescue:
+        - name: Verify | Assert the missing table was reported
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Configure | Open the tables of postfix_header_checks'
+            fail_msg: '{{ ansible_failed_task.name }}'
+
+    # header_checks would replace the strip of X-Original-To; a higher
+    # recipient limit would defer mail to several local recipients
+    - name: Verify | Run the role with an invalid header setting
+      ansible.builtin.include_tasks: tasks/invalid_header.yml
+      loop:
+        - vars: {postfix_extra_main_cf: {defer_transports: 'smtp', header_checks: 'regexp:/etc/postfix/x'}}
+          message: 'postfix_extra_main_cf must not set header_checks'
+        - vars: {postfix_extra_main_cf: {defer_transports: 'smtp', lmtp_destination_recipient_limit: 20}}
+          message: 'postfix_extra_main_cf must not set lmtp_destination_recipient_limit'
+        - vars: {postfix_header_checks: '/etc/postfix/x'}
+          message: 'postfix_header_checks must be a list of lookup tables'
+        - vars: {postfix_lmtp_original_recipient_header: 'maybe'}
+          message: 'postfix_lmtp_original_recipient_header must be true or false'
+      loop_control:
+        loop_var: __verify_invalid
+        label: '{{ __verify_invalid.message }}'
 
     # Back to the settings of converge: own state of the relay host removed
     - name: Verify | Run the role with the converge settings again  # noqa: role-name[path]

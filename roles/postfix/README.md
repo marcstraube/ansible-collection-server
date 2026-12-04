@@ -247,10 +247,43 @@ domains:
 
 ### Delivery
 
-| Variable               | Default                       | Description                                  |
-| ---------------------- | ----------------------------- | -------------------------------------------- |
-| `postfix_lmtp_address` | `'unix:private/dovecot-lmtp'` | Dovecot LMTP; `inet:<host>:24` for remote    |
-| `postfix_sasl_path`    | `'private/auth'`              | Dovecot SASL; `inet:<host>:12345` for remote |
+| Variable                                 | Default                       | Description                        |
+| ---------------------------------------- | ----------------------------- | ---------------------------------- |
+| `postfix_lmtp_address`                   | `'unix:private/dovecot-lmtp'` | Dovecot LMTP (`inet:<host>:24`)    |
+| `postfix_sasl_path`                      | `'private/auth'`              | Dovecot SASL (`inet:<host>:12345`) |
+| `postfix_lmtp_original_recipient_header` | `true`                        | Prepend `X-Original-To`            |
+
+Dovecot writes the mailbox a message is delivered to in `Delivered-To`; the
+address the sender used is lost when it is an alias, an alias domain or a
+catch-all and does not appear in `To` or `Cc` (a BCC copy, mail from a
+list). With `postfix_lmtp_original_recipient_header` the LMTP client of
+Postfix prepends it as `X-Original-To` (`flags=O` of the `lmtp` service), so
+header based filters (the filters of SOGo, Sieve `header`) can sort by it:
+
+```text
+X-Original-To: info@example.com
+Delivered-To: alice@example.com
+```
+
+Sieve `envelope :to` still sees the mailbox: Dovecot takes the original
+recipient only from the `ORCPT` parameter, and Postfix sends it only to
+servers that announce DSN, which Dovecot LMTP does not.
+
+The header needs one recipient per delivery
+(`lmtp_destination_recipient_limit = 1`): a message to several local
+recipients is delivered once per recipient instead of once for all of them.
+The per-destination concurrency of LMTP then applies per recipient, and the
+deliveries run in parallel up to the process limits: the `lmtp` service of
+`master.cf` (`default_process_limit`, 100) and the `lmtp` service of
+Dovecot (`process_limit`). `postfix_extra_main_cf` cannot raise the
+recipient limit while the header is on; Postfix would defer every message to
+several local recipients. `false` restores the Postfix default of one
+delivery for up to 50 recipients and writes no header.
+
+`X-Original-To` in received mail is removed either way, on every port and
+for local mail: a filter on the header must not match an address the sender
+wrote. The cleanup service logs each removed header as a `strip:` record
+with the queue ID.
 
 ### Submission
 
@@ -283,6 +316,7 @@ ports pass their mail through a cleanup service of their own
 - `X-Originating-IP` (other webmail software)
 - `Received` of an HTTP request (`with HTTP`, Roundcube with
   `http_received_header`)
+- `X-Original-To` the sender wrote (see [Delivery](#delivery))
 
 The list is complete: a header other software adds with the address passes
 unchanged and is turned off there. The address stays in the mail log: smtpd
@@ -292,10 +326,12 @@ arrives on port 25 keeps these headers, and so does a message attached to
 submitted mail (a forwarded message, an abuse report).
 
 The service has `header_checks` of its own and empty `mime_header_checks`
-and `nested_header_checks`: these three set in `postfix_extra_main_cf` apply
-to the other mail, not to mail from submission (`body_checks` apply to
-both). `postfix_submission_hide_client: false` sends the mail of the two
-ports through the common cleanup service and keeps the headers.
+and `nested_header_checks`: the tables of `postfix_header_checks` (and these
+parameters set in `postfix_extra_main_cf`) apply to the other mail, not to
+mail from submission (`body_checks` apply to both).
+`postfix_submission_hide_client: false` sends the mail of the two ports
+through the common cleanup service and keeps the headers with the client
+address; `X-Original-To` is removed there as well.
 
 A shared mailbox (`support@example.com`, see the dovecot role) owns its own
 address. Read access to it never allows sending as it; the logins that may
@@ -479,15 +515,31 @@ of `marcstraube.common.pki`; for renewals of the certbot timer set
 
 ### Extra Configuration
 
-| Variable                  | Default | Description                                  |
-| ------------------------- | ------- | -------------------------------------------- |
-| `postfix_extra_main_cf`   | `{}`    | Further `main.cf` parameters (name: value)   |
-| `postfix_extra_master_cf` | `''`    | Further `master.cf` lines, appended verbatim |
+| Variable                  | Default | Description                                    |
+| ------------------------- | ------- | ---------------------------------------------- |
+| `postfix_extra_main_cf`   | `{}`    | Further `main.cf` parameters (name: value)     |
+| `postfix_extra_master_cf` | `''`    | Further `master.cf` lines, appended verbatim   |
+| `postfix_header_checks`   | `[]`    | Further header check tables (`'type:name'`)    |
 
 A parameter of `postfix_extra_main_cf` replaces the one the role writes; a
 list is joined with a comma and a space, `true`/`false` become `yes`/`no`.
-Header checks set here do not reach mail from submission while
+`header_checks` is refused there: it would replace the table of the role
+that removes `X-Original-To` from received mail (see
+[Delivery](#delivery)). Own tables go into `postfix_header_checks`; Postfix
+reads them after the table of the role (`/etc/postfix/received_header_checks`;
+the `header_checks` file of the package stays untouched and can be listed
+here), as `header_checks` and, like the Postfix default, as
+`mime_header_checks` and `nested_header_checks` (the table of the role
+applies to the headers of the message only, not to those of an attached
+message). Before `main.cf` is replaced, the role opens each table with
+`postmap`: a missing file fails the run, as cleanup would refuse every
+message with it. These tables do not reach mail from submission while
 `postfix_submission_hide_client` is on (see [Submission](#submission)).
+
+```yaml
+postfix_header_checks:
+  - 'regexp:/etc/postfix/header_checks'
+```
 
 The role renders `main.cf` and `master.cf` into
 `/etc/postfix/ansible-staging` and checks them there before they replace the

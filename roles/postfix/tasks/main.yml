@@ -206,6 +206,10 @@
       {{ [
            ("postfix_lmtp_address must be 'unix:<path>' or 'inet:<host>:<port>' (got '" ~ postfix_lmtp_address ~ "').")
              if postfix_lmtp_address is not match(__postfix_endpoint_regex) else '',
+           ("postfix_lmtp_original_recipient_header must be true or false (got '"
+            ~ postfix_lmtp_original_recipient_header ~ "').")
+             if postfix_lmtp_original_recipient_header | string | lower
+                not in ['true', 'false', 'yes', 'no', '1', '0'] else '',
            ("postfix_sasl_path must be a socket path such as 'private/auth' or 'inet:<host>:<port>' (got '"
             ~ postfix_sasl_path ~ "').")
              if postfix_sasl_path is not match('^(inet:\S+:[0-9]{1,5}|[^:\s]+)$') else '',
@@ -360,6 +364,19 @@
              else '',
            "postfix_extra_master_cf must be a string of master.cf lines."
              if postfix_extra_master_cf is not string else '',
+           ("postfix_extra_main_cf must not set header_checks: it would replace the table of the role that"
+            ~ " removes X-Original-To from received mail. Add own tables to postfix_header_checks.")
+             if postfix_extra_main_cf is mapping and 'header_checks' in postfix_extra_main_cf else '',
+           ("postfix_extra_main_cf must not set lmtp_destination_recipient_limit while"
+            ~ " postfix_lmtp_original_recipient_header is on: X-Original-To needs one recipient per delivery,"
+            ~ " Postfix defers mail to several local recipients otherwise.")
+             if postfix_extra_main_cf is mapping and 'lmtp_destination_recipient_limit' in postfix_extra_main_cf
+                and postfix_lmtp_original_recipient_header | string | lower in ['true', 'yes', '1']
+                and postfix_extra_main_cf['lmtp_destination_recipient_limit'] | string != '1' else '',
+           "postfix_header_checks must be a list of lookup tables ('type:name', e.g. 'regexp:/etc/postfix/checks')."
+             if postfix_header_checks is string or postfix_header_checks is mapping
+                or postfix_header_checks | map('string') | reject('match', '^[a-z0-9_]+:[^\s,]+$') | list | length > 0
+             else '',
            ("postfix_dns_resolver_port must be 1-65535 (got '" ~ postfix_dns_resolver_port ~ "').")
              if not (postfix_dns_resolver_port | string is match('^[0-9]+$')
                      and postfix_dns_resolver_port | int > 0 and postfix_dns_resolver_port | int <= 65535) else '',

@@ -1,0 +1,31 @@
+---
+# Runs the role with one invalid header setting of __verify_invalid.vars and
+# asserts that the validation stops it with the expected message.
+
+- name: Verify | Run the role with an invalid header setting
+  block:
+    - name: Verify | Include postfix role with an invalid header setting  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        mta_enabled: false
+        postfix_extra_main_cf: >-
+          {{ __verify_invalid.vars.postfix_extra_main_cf | default({'defer_transports': 'smtp'}) }}
+        postfix_header_checks: '{{ __verify_invalid.vars.postfix_header_checks | default([]) }}'
+        postfix_lmtp_original_recipient_header: >-
+          {{ __verify_invalid.vars.postfix_lmtp_original_recipient_header | default(true) }}
+
+    - name: Verify | Fail when the invalid header setting was accepted
+      ansible.builtin.fail:
+        msg: 'The role accepted {{ __verify_invalid.vars | to_json }}'
+  rescue:
+    - name: Verify | Assert the invalid header setting was reported
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_task.name in __verify_validations
+          - ansible_failed_result.msg is search(__verify_invalid.message)
+        fail_msg: '{{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default("") }}'
+      vars:
+        __verify_validations:
+          - 'Main | Validate the Dovecot, milter and policy settings'
+          - 'Main | Validate limits, extra configuration and DNS settings'

@@ -156,6 +156,22 @@
   when: not __postfix_relay_auth | bool
 
 #
+# Header Checks
+#
+
+# Read by every cleanup service except the one of submission; main.cf
+# names it in header_checks
+- name: Maps | Deploy the header checks
+  ansible.builtin.template:
+    src: header_checks.j2
+    dest: '{{ __postfix_header_checks_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload Postfix server
+  when: not __postfix_check_mode_install | default(false) | bool
+
+#
 # Submission Header Checks
 #
 

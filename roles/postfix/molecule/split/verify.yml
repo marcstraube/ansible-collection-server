@@ -169,6 +169,36 @@
       vars:
         __verify_backend_address: "{{ hostvars[__molecule_backend]['ansible_facts']['default_ipv4']['address'] }}"
 
+    # LMTP over TCP prepends X-Original-To as well
+    - name: Verify | Read the headers of the inbound message on the Dovecot host
+      ansible.builtin.command:
+        argv: [doveadm, fetch, '-u', 'alice@example.com', hdr, header, subject, 'inbound-{{ __verify_run }}']
+      register: __verify_inbound_header
+      changed_when: false
+      delegate_to: '{{ __molecule_backend }}'
+
+    - name: Verify | Read the mail log
+      ansible.builtin.command:
+        argv: [journalctl, '--no-pager', '--output=short', 'SYSLOG_FACILITY=2']
+      register: __verify_mail_log
+      changed_when: false
+
+    # The redirect carried the X-Original-To of its delivery to bob; port 25
+    # removes it, so the internal address does not leave with the message
+    - name: Verify | Assert X-Original-To on delivery and on the redirect
+      ansible.builtin.assert:
+        that:
+          - __verify_inbound_header.stdout | regex_findall('(?mi)^X-Original-To:') | length == 1
+          - __verify_inbound_header.stdout is search('(?m)^X-Original-To:[ ]alice@example[.]com$')
+          - __verify_redirect_headers.stdout is not search('(?mi)^X-Original-To:')
+          - __verify_strip_lines | length > 0
+        fail_msg: '{{ __verify_inbound_header.stdout }} {{ __verify_redirect_headers.stdout }}'
+      vars:
+        __verify_strip_lines: >-
+          {{ __verify_mail_log.stdout_lines
+             | select('search', 'postfix/cleanup.[0-9]+.: [0-9A-Za-z]+: strip: header X-Original-To: bob@')
+             | list }}
+
     # The first install: the package must not have started Postfix with the
     # packaged configuration, and the role's temporary policy-rc.d is gone,
     # also the one side effect left behind on the installed host. The
