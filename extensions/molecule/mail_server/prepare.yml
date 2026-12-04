@@ -258,9 +258,11 @@
 # clamd of marcstraube.common.clamav (base system in converge) on the test
 # signature database: the tests never download the official databases. One
 # hand-written signature (the EICAR test file) is enough for clamd to load
-# and detect EICAR. The unit of Debian requires the official daily database
-# (ConditionPathExistsGlob), which the override resets; the override also
-# runs clamd in the foreground as the containers expect.
+# and detect EICAR. The service and the socket unit of Debian require the
+# official main and daily databases (ConditionPathExistsGlob), which the
+# overrides reset; without the reset the socket unit stays inactive and
+# every run starts it again. The override of the service also runs clamd in
+# the foreground as the containers expect.
 - name: Prepare — clamd host
   hosts: mail-server-clamd
   gather_facts: false
@@ -287,6 +289,24 @@
           Type=simple
           ExecStart=
           ExecStart=/usr/sbin/clamd --foreground
+
+    - name: Prepare | Create the systemd override directory for the clamd socket
+      ansible.builtin.file:
+        path: /etc/systemd/system/clamav-daemon.socket.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Prepare | Deploy the systemd override for the clamd socket
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/clamav-daemon.socket.d/override.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Unit]
+          ConditionPathExistsGlob=
 
     - name: Prepare | Reload systemd for clamd
       ansible.builtin.systemd_service:
