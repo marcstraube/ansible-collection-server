@@ -15,6 +15,8 @@ heading or rename it to a concrete version — the workflow handles that.
 
 ## Unreleased
 
+## v1.2.0 - 2026-12-04
+
 ### `nginx` — the role serves the ACME challenge on hosts with certbot
 
 With `certbot_enabled: true` the role now serves
