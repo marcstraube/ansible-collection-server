@@ -1,0 +1,247 @@
+---
+# Parent of the default data directories; a data_dir elsewhere is created
+# with its instance
+- name: Configure | Data root directory
+  ansible.builtin.file:
+    path: '{{ foundryvtt_data_root }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: __foundryvtt_present_instances | length > 0
+
+# Root-owned: the pending restarts (see instance.yml) and the helper that
+# writes options.json and admin.txt as the instance user
+- name: Configure | Release root and restart directories
+  ansible.builtin.file:
+    path: '{{ __foundryvtt_dir.path }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '{{ __foundryvtt_dir.mode }}'
+  loop:
+    - path: '{{ foundryvtt_install_root }}'
+      mode: '0755'
+    - path: '{{ __foundryvtt_restart_dir }}'
+      mode: '0700'
+  loop_control:
+    loop_var: __foundryvtt_dir
+    label: '{{ __foundryvtt_dir.path }}'
+
+# Pending restarts left by earlier runs, before this run writes any. The
+# record also tells service.yml that the configuration tasks ran.
+- name: Configure | Find the pending restarts of earlier runs
+  ansible.builtin.find:
+    paths: '{{ __foundryvtt_restart_dir }}'
+    file_type: file
+  register: __foundryvtt_restart_earlier
+
+- name: Configure | Record the pending restarts of earlier runs
+  ansible.builtin.set_fact:
+    __foundryvtt_restart_carried: >-
+      {{ __foundryvtt_restart_earlier.files | map(attribute='path') | map('basename') | list }}
+
+- name: Configure | Deploy the instance configuration helper
+  ansible.builtin.copy:
+    src: foundryvtt-configure-instance.cjs
+    dest: '{{ __foundryvtt_helper_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  register: __foundryvtt_helper_result
+
+# Shared by every instance; version and data directory come from the
+# drop-in of the instance
+- name: Configure | Check the systemd template unit
+  ansible.builtin.stat:
+    path: '{{ __foundryvtt_unit_file }}'
+    get_checksum: false
+    get_mime: false
+  register: __foundryvtt_unit_stat
+
+- name: Configure | Deploy the systemd template unit
+  ansible.builtin.template:
+    src: foundryvtt@.service.j2
+    dest: '{{ __foundryvtt_unit_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  register: __foundryvtt_unit_result
+
+# Check mode on a new host has no template unit; the service tasks have
+# nothing to start or stop then
+- name: Configure | Record a pending first install in check mode
+  ansible.builtin.set_fact:
+    __foundryvtt_check_mode_install: '{{ ansible_check_mode and not __foundryvtt_unit_stat.stat.exists }}'
+
+# A changed unit restarts every configured instance, also one outside the
+# loop below (its new release is missing) or after an instance that fails
+# in it; the files of the pending restarts are written before
+- name: Configure | Check the drop-ins of the present instances
+  ansible.builtin.stat:
+    path: >-
+      {{ __foundryvtt_dropin_dir | replace('{name}', __foundryvtt_instance.name) }}/{{ __foundryvtt_dropin_file }}
+    get_checksum: false
+    get_mime: false
+  loop: '{{ __foundryvtt_present_instances }}'
+  loop_control:
+    loop_var: __foundryvtt_instance
+    label: '{{ __foundryvtt_instance.name }}'
+  register: __foundryvtt_dropin_stats
+  when:
+    - __foundryvtt_unit_result is changed
+    - not ansible_check_mode
+
+- name: Configure | Record the pending restarts of a changed unit
+  ansible.builtin.copy:
+    content: ''
+    dest: '{{ __foundryvtt_restart_dir }}/{{ __foundryvtt_name }}'
+    owner: root
+    group: root
+    mode: '0600'
+    force: false
+  loop: >-
+    {{ __foundryvtt_dropin_stats.results | default([]) | selectattr('stat', 'defined')
+       | selectattr('stat.exists') | map(attribute='__foundryvtt_instance.name') | list }}
+  loop_control:
+    loop_var: __foundryvtt_name
+
+#
+# Shared Directories
+#
+# The shared directories of the instances configured below. Root creates a
+# missing one with the owner, group and mode of its entry (the first entry
+# of a path decides) and missing parents as root:root 0755; an existing one
+# stays as it is, and the role never touches the content. Every existing
+# parent must be a directory of root that no one else can change, so no
+# other user can swap a path component for a link between the checks and
+# the creation; root follows no link. A link in place of the directory is
+# refused, its target was never checked. The instance users link them
+# (instance.yml).
+#
+
+- name: Configure | Record the shared directories
+  ansible.builtin.set_fact:
+    __foundryvtt_shared_targets: >-
+      {{ __foundryvtt_present_instances | selectattr('version', 'in', __foundryvtt_unpacked_versions)
+         | map(attribute='shared_dirs') | flatten(levels=1) | unique(attribute='path') | list }}
+
+# Every parent of every shared directory except /, sorted so a parent comes
+# before its children; the paths hold no whitespace (main.yml)
+- name: Configure | Check the parents of the shared directories
+  ansible.builtin.stat:
+    path: '{{ __foundryvtt_parent }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+  loop: "{{ __foundryvtt_parents | trim | split(' ') | select | unique | sort | list }}"
+  loop_control:
+    loop_var: __foundryvtt_parent
+  register: __foundryvtt_shared_parent_stats
+  vars:
+    __foundryvtt_parents: >-
+      {%- set ns = namespace(dirs=[]) -%}
+      {%- for target in __foundryvtt_shared_targets -%}
+      {%- set parts = target.path.split('/') -%}
+      {%- for count in range(2, parts | length) -%}
+      {%- set ns.dirs = ns.dirs + [parts[:count] | join('/')] -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ ns.dirs | join(' ') }}
+
+# Writable by group or others, another user could replace the next path
+# component, unless the sticky bit (first digit of mode 1, 3, 5 or 7) keeps
+# entries to their owners
+- name: Configure | Assert the parents of the shared directories belong to root
+  ansible.builtin.assert:
+    that:
+      - not __foundryvtt_result.stat.exists
+        or (__foundryvtt_result.stat.isdir and not __foundryvtt_result.stat.islnk
+            and __foundryvtt_result.stat.pw_name == 'root'
+            and (not (__foundryvtt_result.stat.wgrp or __foundryvtt_result.stat.woth)
+                 or __foundryvtt_result.stat.mode is match('[1357]...')))
+    fail_msg: >-
+      Shared directories: the parent {{ __foundryvtt_result.__foundryvtt_parent }} must be a directory (not a
+      link) that belongs to root and is not writable by group or others without the sticky bit (got
+      {{ 'a link' if __foundryvtt_result.stat.islnk | default(false) else
+         ((__foundryvtt_result.stat.pw_name | default('?') ~ ' ' ~ __foundryvtt_result.stat.mode | default('?'))
+          if __foundryvtt_result.stat.isdir | default(false) else 'another file type') }}).
+    quiet: true
+  loop: '{{ __foundryvtt_shared_parent_stats.results }}'
+  loop_control:
+    loop_var: __foundryvtt_result
+    label: '{{ __foundryvtt_result.__foundryvtt_parent }}'
+
+- name: Configure | Check the shared directories
+  ansible.builtin.stat:
+    path: '{{ __foundryvtt_shared.path }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+  loop: '{{ __foundryvtt_shared_targets }}'
+  loop_control:
+    loop_var: __foundryvtt_shared
+    label: '{{ __foundryvtt_shared.path }}'
+  register: __foundryvtt_shared_stats
+
+- name: Configure | Assert the shared directories are directories
+  ansible.builtin.assert:
+    that:
+      - not __foundryvtt_result.stat.exists
+        or (__foundryvtt_result.stat.isdir and not __foundryvtt_result.stat.islnk)
+    fail_msg: >-
+      Shared directory {{ __foundryvtt_result.__foundryvtt_shared.path }} exists but is not a directory (a
+      link or another file type); the role checked the path, not the target of a link.
+    quiet: true
+  loop: '{{ __foundryvtt_shared_stats.results }}'
+  loop_control:
+    loop_var: __foundryvtt_result
+    label: '{{ __foundryvtt_result.__foundryvtt_shared.path }}'
+
+# One level at a time, parents first: owner and mode only for directories
+# the role creates, never for an existing one
+- name: Configure | Create the missing parents of the shared directories
+  ansible.builtin.file:
+    path: '{{ __foundryvtt_result.__foundryvtt_parent }}'
+    state: directory
+    follow: false
+    owner: root
+    group: root
+    mode: '0755'
+  loop: "{{ __foundryvtt_shared_parent_stats.results | rejectattr('stat.exists') | list }}"
+  loop_control:
+    loop_var: __foundryvtt_result
+    label: '{{ __foundryvtt_result.__foundryvtt_parent }}'
+
+# The mode lets others enter (main.yml)
+- name: Configure | Create the missing shared directories
+  ansible.builtin.file:
+    path: '{{ __foundryvtt_result.__foundryvtt_shared.path }}'
+    state: directory
+    follow: false
+    owner: "{{ __foundryvtt_result.__foundryvtt_shared.owner | default('root') }}"
+    group: "{{ __foundryvtt_result.__foundryvtt_shared.group | default('root') }}"
+    mode: "{{ __foundryvtt_result.__foundryvtt_shared.mode | default('0755') }}"
+  loop: "{{ __foundryvtt_shared_stats.results | rejectattr('stat.exists') | list }}"
+  loop_control:
+    loop_var: __foundryvtt_result
+    label: '{{ __foundryvtt_result.__foundryvtt_shared.path }}'
+
+# Instances on a version without release skip the whole configuration: the
+# user, options.json and the administrator password follow once the release
+# is there
+- name: Configure | Include instance tasks
+  ansible.builtin.include_tasks:
+    file: instance.yml
+    apply:
+      tags:
+        - foundryvtt
+        - foundryvtt:configure
+  loop: >-
+    {{ __foundryvtt_present_instances | selectattr('version', 'in', __foundryvtt_unpacked_versions) | list }}
+  loop_control:
+    loop_var: __foundryvtt_instance
+    label: '{{ __foundryvtt_instance.name }}'
+  tags:
+    - foundryvtt
+    - foundryvtt:configure

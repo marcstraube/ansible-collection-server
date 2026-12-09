@@ -1,0 +1,69 @@
+---
+# Runs the configuration helper for options.json and admin.txt as the
+# instance user. Input: __foundryvtt_instance, __foundryvtt_helper_mode
+# (read: report the salt; check: report the changes; write: make them;
+# links: link the shared directories into Data, only reported in check
+# mode), for check and write __foundryvtt_admin_hash and __foundryvtt_salt
+# (the salt of the hash, null for the built-in one). Output:
+# __foundryvtt_helper_output.
+#
+# The helper reads and writes inside the data directory with no more rights
+# than the instance itself, refuses links and other file types, and
+# replaces files by rename. It gets the hash, never the password.
+
+- name: Helper | Run the instance configuration helper
+  ansible.builtin.command:
+    argv:
+      - 'runuser'
+      - '-u'
+      - '{{ __foundryvtt_instance.user }}'
+      - '--'
+      - '{{ foundryvtt_node_binary }}'
+      - '{{ __foundryvtt_helper_file }}'
+    chdir: '/'
+    stdin: >-
+      {{ ({'dataDir': __foundryvtt_instance.data_dir,
+           'links': __foundryvtt_instance.shared_dirs,
+           'check': ansible_check_mode}
+          if __foundryvtt_helper_mode == 'links' else
+          {'dataDir': __foundryvtt_instance.data_dir,
+           'options': __foundryvtt_instance.options,
+           'check': __foundryvtt_helper_mode != 'write' or ansible_check_mode}
+          | combine({'adminHash': __foundryvtt_admin_hash.stdout, 'expectedSalt': __foundryvtt_salt}
+                    if __foundryvtt_helper_mode != 'read' else {}))
+         | to_json }}
+  register: __foundryvtt_helper_run
+  # The check run reports the changes in check mode only; in a normal run
+  # the write run makes them. The links run does both.
+  changed_when: >-
+    __foundryvtt_helper_run.rc == 0
+    and __foundryvtt_helper_mode in ['links', 'check' if ansible_check_mode else 'write']
+    and (__foundryvtt_helper_run.stdout | from_json).values() | select('sameas', true) | list | length > 0
+  # no_log hides the output of a failure; the next task fails with the
+  # error of the helper, which holds neither the password nor the hash
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+# The output of the helper holds neither the password nor its hash; the
+# task above hides it anyway, so its error is shown here
+- name: Helper | Assert the helper succeeded
+  ansible.builtin.assert:
+    that:
+      - __foundryvtt_helper_run.rc == 0
+      - __foundryvtt_helper_parsed.error is not defined
+    fail_msg: >-
+      Instance {{ __foundryvtt_instance.name }}:
+      {{ __foundryvtt_helper_parsed.error
+         | default('the helper failed (rc ' ~ __foundryvtt_helper_run.rc ~ '): '
+                   ~ __foundryvtt_helper_run.stderr | default('') | trim) }}
+    quiet: true
+  vars:
+    # Exit code 1 with a JSON error, or a crash of node without JSON
+    __foundryvtt_helper_parsed: >-
+      {{ __foundryvtt_helper_run.stdout | from_json
+         if __foundryvtt_helper_run.stdout | default('') is match('[{]') else {} }}
+
+- name: Helper | Record the result of the helper
+  ansible.builtin.set_fact:
+    __foundryvtt_helper_output: '{{ __foundryvtt_helper_run.stdout | from_json }}'

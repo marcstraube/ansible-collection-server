@@ -1,0 +1,151 @@
+---
+# Unpacks one release version from the controller into its own directory
+# below foundryvtt_install_root. Input: __foundryvtt_version. A missing
+# release file prints a notice and skips the instances on that version; the
+# play goes on.
+
+- name: Release | Set the release file name and directories
+  ansible.builtin.set_fact:
+    __foundryvtt_release_file: "{{ foundryvtt_source_file_pattern | replace('{version}', __foundryvtt_version) }}"
+    __foundryvtt_release_dir: '{{ foundryvtt_install_root }}/{{ __foundryvtt_version }}'
+    __foundryvtt_release_temp: '{{ foundryvtt_install_root }}/.ansible-unpack-{{ __foundryvtt_version }}'
+
+- name: Release | Check the release file on the controller
+  ansible.builtin.stat:
+    path: '{{ foundryvtt_source_dir }}/{{ __foundryvtt_release_file }}'
+    get_checksum: false
+    get_mime: false
+  delegate_to: localhost
+  become: false
+  register: __foundryvtt_release_local
+
+- name: Release | Notice about the missing release file
+  ansible.builtin.debug:
+    msg: >-
+      Foundry Virtual Tabletop {{ __foundryvtt_version }}: {{ __foundryvtt_release_file }}
+      not found on the Ansible controller in {{ foundryvtt_source_dir }}. Download the
+      Node.js build of {{ __foundryvtt_version }} from https://foundryvtt.com/me/licenses
+      (Operating System: Node.js) and place it there. Skipped on this run:
+      {{ __foundryvtt_waiting | join(', ') }}; an instance that already runs another
+      version keeps it.
+  vars:
+    __foundryvtt_waiting: >-
+      {{ __foundryvtt_present_instances | selectattr('version', 'eq', __foundryvtt_version)
+         | map(attribute='name') | list }}
+  when: not (__foundryvtt_release_local.stat.isreg | default(false))
+
+# The version directory appears complete, with the marker, or not at all:
+# the release is unpacked and checked in a directory of its own below
+# foundryvtt_install_root and then renamed. A version directory without
+# the marker is not the role's; the role neither unpacks into it nor
+# removes it.
+- name: Release | Unpack and check the release
+  when: __foundryvtt_release_local.stat.isreg | default(false)
+  block:
+    - name: Release | Check the version directory
+      ansible.builtin.stat:
+        path: '{{ __foundryvtt_release_dir }}'
+        follow: false
+        get_checksum: false
+        get_mime: false
+      register: __foundryvtt_release_dir_stat
+
+    - name: Release | Assert the version directory is free
+      ansible.builtin.assert:
+        that:
+          - not __foundryvtt_release_dir_stat.stat.exists
+        fail_msg: >-
+          {{ __foundryvtt_release_dir }} exists without the marker {{ __foundryvtt_marker_file }}, so it
+          is not a release the role unpacked. Move it away; the role neither unpacks into it nor removes it.
+        quiet: true
+
+    # Left over from an interrupted run, the role's own
+    - name: Release | Remove an earlier unpack directory
+      ansible.builtin.file:
+        path: '{{ __foundryvtt_release_temp }}'
+        state: absent
+
+    - name: Release | Unpack directory
+      ansible.builtin.file:
+        path: '{{ __foundryvtt_release_temp }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    # The archive holds main.js, package.json and the application
+    # directories at its root. Check mode creates no directory to unpack
+    # into.
+    - name: Release | Unpack the release
+      ansible.builtin.unarchive:
+        src: '{{ foundryvtt_source_dir }}/{{ __foundryvtt_release_file }}'
+        dest: '{{ __foundryvtt_release_temp }}'
+        owner: root
+        group: root
+        mode: 'u+rwX,go+rX,go-w'
+      when: not ansible_check_mode
+
+    - name: Release | Read the release information
+      ansible.builtin.slurp:
+        src: '{{ __foundryvtt_release_temp }}/package.json'
+      register: __foundryvtt_release_package
+      when: not ansible_check_mode
+
+    # release.generation and release.build make up the version; a file
+    # named for another version is removed again, the instances on this
+    # version must not start another release
+    - name: Release | Record the unpacked version
+      ansible.builtin.set_fact:
+        __foundryvtt_release_found: >-
+          {{ (__foundryvtt_release.release.generation | default('') | string)
+             ~ '.' ~ (__foundryvtt_release.release.build | default('') | string) }}
+      vars:
+        __foundryvtt_release: '{{ __foundryvtt_release_package.content | b64decode | from_json }}'
+      when: not ansible_check_mode
+
+    - name: Release | Remove a release of another version
+      ansible.builtin.file:
+        path: '{{ __foundryvtt_release_temp }}'
+        state: absent
+      when:
+        - not ansible_check_mode
+        - __foundryvtt_release_found != __foundryvtt_version
+
+    - name: Release | Assert the release matches its version
+      ansible.builtin.assert:
+        that:
+          - __foundryvtt_release_found == __foundryvtt_version
+        fail_msg: >-
+          {{ foundryvtt_source_dir }}/{{ __foundryvtt_release_file }} holds release
+          {{ __foundryvtt_release_found }}, not {{ __foundryvtt_version }}. Replace the file
+          with the Node.js build of {{ __foundryvtt_version }}.
+        quiet: true
+      when: not ansible_check_mode
+
+    - name: Release | Marker of the unpacked release
+      ansible.builtin.copy:
+        content: "{{ __foundryvtt_version }}\n"
+        dest: '{{ __foundryvtt_release_temp }}/{{ __foundryvtt_marker_file }}'
+        owner: root
+        group: root
+        mode: '0644'
+      when: not ansible_check_mode
+
+    # A rename on the same file system: the version directory appears at
+    # once; --no-target-directory fails instead of moving into a directory
+    # that appeared since the check
+    - name: Release | Move the release into place
+      ansible.builtin.command:
+        argv:
+          - 'mv'
+          - '--no-target-directory'
+          - '{{ __foundryvtt_release_temp }}'
+          - '{{ __foundryvtt_release_dir }}'
+        creates: '{{ __foundryvtt_release_dir }}'
+      when: not ansible_check_mode
+
+    # In check mode a release with its file on the controller counts as
+    # available, so the run reports the instance changes it would make
+    - name: Release | Record the available release
+      ansible.builtin.set_fact:
+        __foundryvtt_unpacked_versions: '{{ __foundryvtt_unpacked_versions + [__foundryvtt_version] }}'

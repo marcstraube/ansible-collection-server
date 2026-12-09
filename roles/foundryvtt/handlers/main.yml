@@ -1,0 +1,21 @@
+---
+# After the drop-in of an absent instance is removed and after a changed
+# backup unit; the restarts and the service management of the role reload
+# the units themselves. failed_when: false keeps the daemon reload
+# container-safe (molecule).
+- name: Reload Foundry Virtual Tabletop systemd units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  failed_when: false
+  when: foundryvtt_enabled | bool
+
+# A new schedule takes effect with the restart of the timer. Check mode on
+# a host without the timer unit has nothing to restart.
+- name: Restart Foundry Virtual Tabletop backup timer
+  ansible.builtin.systemd_service:
+    name: '{{ __foundryvtt_backup_timer_name }}'
+    state: restarted
+  when:
+    - foundryvtt_backup_enabled | bool
+    - foundryvtt_backup_timer_enabled | bool
+    - not (ansible_check_mode and not __foundryvtt_backup_timer_unit.stat.exists | default(true))

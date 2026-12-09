@@ -1,0 +1,30 @@
+---
+# =============================================================================
+# Foundry Virtual Tabletop Playbook
+# =============================================================================
+# Foundry VTT stack: Node.js, the Foundry instances and nginx as TLS
+# frontend. The stack and its order live in tasks/foundryvtt.yml; this play
+# adds the Arch Linux system update in front of it.
+#
+# Usage:
+#   ansible-playbook marcstraube.server.foundryvtt -i inventory/
+#   ansible-playbook marcstraube.server.foundryvtt -i inventory/ --tags foundryvtt
+#
+# Configure roles via inventory variables (group_vars/host_vars).
+# See each role's defaults/main.yml for available variables.
+# =============================================================================
+
+- name: Foundry Virtual Tabletop
+  hosts: foundryvtt_servers
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: Foundry VTT | Import system update tasks
+      ansible.builtin.import_tasks:
+        file: tasks/system_update.yml
+
+  tasks:
+    - name: Foundry VTT | Import foundryvtt tasks
+      ansible.builtin.import_tasks:
+        file: tasks/foundryvtt.yml
