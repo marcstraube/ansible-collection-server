@@ -16,7 +16,7 @@ nginx_service_enabled: true
 # Install nginx-mainline instead of stable (Arch only)
 nginx_mainline: false
 
-# Additional modules to install
+# Additional dynamic modules to install and load
 nginx_modules: []
 #   - 'http_geoip'
 #   - 'http_image_filter'
@@ -50,6 +50,16 @@ nginx_packages_state: 'present'
 # mixed hosts in one run; a host without a matching key fails:
 #   -e @nginx-minimum.yml
 nginx_packages_minimum: ''
+
+#
+# User
+#
+
+# Supplementary groups of the user nginx runs as, added to its existing ones;
+# the groups must exist. For files that belong to a shared group, e.g. the
+# group of the PHP-FPM workers.
+nginx_user_groups: []
+#   - 'apache'
 
 #
 # Worker Configuration
@@ -560,23 +570,27 @@ nginx_create_directories: []
 #
 # Directories the applications write to (cache, uploads, logs). On RedHat with
 # SELinux enabled each path gets a persistent file context for '<path>(/.*)?'
-# and its labels are restored; elsewhere only the directory is created.
+# and its labels (of every match, for a path with '*') are restored;
+# elsewhere only the directory is created.
 
 # Directories the web server and its PHP-FPM workers write to. Keys:
 #   path:  absolute path without a trailing slash; letters, digits and
-#          '.', '_', '@', '-' only
+#          '.', '_', '@', '-' only, and '*' as a whole component, which
+#          matches exactly one component (one directory per release), after
+#          at least two components ('/var/www/*/cache', not '/var/*')
 #   type:  SELinux type, 'httpd_sys_rw_content_t' (default), 'httpd_log_t'
 #          for log directories, 'httpd_sys_ra_content_t' for append-only
 #          directories or 'httpd_cache_t'
 #   owner, group, mode: when any of them is set, the role creates the
 #          directory and enforces all three on every run; unset ones default
 #          to the nginx user, the nginx group and '0755'. Without them the
-#          path is only labeled.
+#          path is only labeled. Not allowed with '*' in the path.
 # Example:
 #   - path: '/var/www/app.example.com/var/cache'
 #     owner: 'nginx'
 #     group: 'nginx'
 #     mode: '0750'
+#   - path: '/srv/app/builds/*/cache'
 #   - path: '/var/log/app'
 #     type: 'httpd_log_t'
 #     owner: 'nginx'

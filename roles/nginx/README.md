@@ -43,13 +43,33 @@ See [defaults/main.yml](defaults/main.yml) for all available variables.
 | Variable         | Default | Description                           |
 | ---------------- | ------- | ------------------------------------- |
 | `nginx_mainline` | `false` | Use mainline instead of stable (Arch) |
-| `nginx_modules`  | `[]`    | Additional modules to install         |
+| `nginx_modules`  | `[]`    | Dynamic modules to install and load   |
 
 `nginx_modules` takes the module names `http_geoip`, `http_image_filter`,
 `stream` and `mail` on all platforms, and `http_perl` and
 `http_xslt_filter` on Debian and EL. On Arch Linux with `nginx_mainline` the
 role installs the mainline builds (`nginx-mainline-mod-*`); the stable
 module packages depend on `nginx` and conflict with `nginx-mainline`.
+
+The role loads each module with a `load_module` line at the top of
+`nginx.conf` (`/usr/lib/nginx/modules/ngx_<name>_module.so`, on EL
+`/usr/lib64/nginx/modules`); the `nginx.conf` of the role does not include
+the module snippets of the distribution packages. nginx refuses a module
+loaded twice, so a module that a `load_module` line in `nginx_extra_config`
+loads is left to that line, as is the module of a single snippet that
+`nginx_extra_config` includes (`/usr/share/nginx/modules/mod-stream.conf` on
+EL, `/etc/nginx/modules-enabled/50-mod-stream.conf` on Debian,
+`modules.d/10-stream.conf` on Arch Linux), or of the snippets a narrower
+wildcard matches (`/usr/share/nginx/modules/mod-http-*.conf`). An `include`
+of every snippet (`/usr/share/nginx/modules/*.conf`,
+`/etc/nginx/modules-enabled/*.conf`, `modules.d/*.conf`) loads every
+installed module, so the role then loads none itself. In each case the role
+warns on every run until the line is removed. Any other source that loads a
+module of `nginx_modules`, such as a snippet directory of your own that
+`nginx_extra_config` includes, or a `load_module` after a quoted `#` on the
+same line, is not detected: remove it, or `nginx -t` fails with "module
+already loaded" (see
+[MIGRATION.md](https://github.com/marcstraube/ansible-collection-server/blob/main/MIGRATION.md)).
 
 ### Package Updates
 
@@ -107,6 +127,26 @@ On Arch Linux `nginx_packages_state` is ignored: updating single packages is
 a partial upgrade there, nginx updates with the full system upgrade. Run the
 role with `latest` together with the system upgrade (`--tags
 system-update,nginx`) to restart nginx after it.
+
+### User
+
+| Variable            | Default | Description                                    |
+| ------------------- | ------- | ---------------------------------------------- |
+| `nginx_user_groups` | `[]`    | Supplementary groups of the user nginx runs as |
+
+Use it when static files belong to a shared group, for example the group the
+PHP-FPM workers run as. The groups are added to the existing ones and must
+exist; the run fails on a missing group. Removing an entry does not remove the
+membership; remove it by hand (`gpasswd -d <user> <group>`). The role reloads
+nginx when the membership changes: the master starts new workers, which take
+the groups of the user at their start. On Debian (`www-data`) and Arch Linux
+(`http`) the user is shared with other web services, which get the groups as
+well and need a restart of their own.
+
+Every group is granted to all code that runs as the web server user, on
+Debian and Arch Linux including PHP-FPM pools and other services that share
+the user. Avoid privileged groups such as `root`, `wheel`, `sudo`, `adm`,
+`shadow`, `ssl-cert`, `systemd-journal`, `docker`, `libvirt` or `disk`.
 
 ### HTTP Core
 
@@ -515,8 +555,26 @@ which provides `semanage`.
 
 `type` accepts `httpd_sys_rw_content_t`, `httpd_sys_ra_content_t` (append
 only), `httpd_log_t` and `httpd_cache_t`. A `path` consists of letters,
-digits and `.`, `_`, `@`, `-`; it becomes part of the file context regex,
-with the dots escaped.
+digits and `.`, `_`, `@`, `-`, and `*` as a whole component; it becomes part
+of the file context regex, with the dots escaped.
+
+A `*` component matches exactly one component, for a writable directory whose
+path changes with every release (`/srv/app/builds/*/cache`); it becomes
+`[^/]+` in the file context. At least two components precede the first
+`*` (`/var/www/*/cache`), so a context never covers every directory below a
+top level directory (`/*`, `/var/*` and `/*/data` are rejected). The role
+creates no directory for such an entry, so `owner`, `group` and `mode` are
+rejected with it, as is a `*` inside a component (`release-*`). On every run the role checks the label of
+every existing match and restores the labels below a match whose label
+differs. A directory the deployment creates later inherits the type of its
+parent, like any new directory; the deployment runs `restorecon -R` on it
+right after creating it. The file context makes that the right label and
+keeps it when the file system is relabeled:
+
+```bash
+mkdir -p /srv/app/builds/2026-12-08/cache
+restorecon -R /srv/app/builds/2026-12-08/cache
+```
 
 With `owner`, `group` or `mode` set, the role creates the directory on every
 platform and enforces all three on every run. Missing parent directories are
@@ -545,7 +603,7 @@ nginx_writable_paths:
 
 Removing an entry leaves the directory and its file context in place. Remove
 the context by hand with `semanage fcontext -d '<path>(/.*)?'` (dots escaped
-as `\.`) and run `restorecon -R <path>`.
+as `\.`, `*` written as `[^/]+`) and run `restorecon -R <path>`.
 
 ```yaml
 nginx_writable_paths:
@@ -554,6 +612,8 @@ nginx_writable_paths:
     owner: 'nginx'
     group: 'nginx'
     mode: '0750'
+  # Cache of every release, labeled only
+  - path: '/srv/app/builds/*/cache'
   # Log directory below /var/log
   - path: '/var/log/app'
     type: 'httpd_log_t'
@@ -595,18 +655,14 @@ Stream connections are not logged: the `stream` context of nginx has no
 access log by default and the role has no variable for one. Errors still go
 to the error log.
 
-The stream module is a dynamic module on all supported platforms. Install it
-with `nginx_modules: ['stream']` and load it with `nginx_extra_config`; the
-role's `nginx.conf` does not include the module snippets of the distribution
-packages. The module path is the same for stable and mainline on Arch Linux.
-Bind a stream server to the address it serves rather than to all interfaces;
-see [Firewall](#firewall) for opening its port.
+The stream module is a dynamic module on all supported platforms; the role
+installs and loads it with `nginx_modules: ['stream']`. Bind a stream server
+to the address it serves rather than to all interfaces; see
+[Firewall](#firewall) for opening its port.
 
 ```yaml
 nginx_modules:
   - 'stream'
-# Arch Linux and Debian; EL: /usr/lib64/nginx/modules/ngx_stream_module.so
-nginx_extra_config: 'load_module /usr/lib/nginx/modules/ngx_stream_module.so;'
 nginx_stream_enabled: true
 nginx_stream_upstreams:
   - name: 'mysql_backend'

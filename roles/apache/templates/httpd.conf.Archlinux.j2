@@ -140,6 +140,12 @@ DocumentRoot "{{ __apache_document_root }}"
 </DirectoryMatch>
 {% endif %}
 
+# Hide dotfiles, backup files and version control files from directory
+# listings, as the autoindex configuration of the package does
+<IfModule autoindex_module>
+    IndexIgnore .??* *~ *# HEADER* README* RCS CVS *,v *,t
+</IfModule>
+
 #
 # SSL/TLS Configuration
 #

@@ -257,12 +257,16 @@
     - apache_remove_default_vhost | bool
   notify: Reload Apache
 
-# httpd ships conf.d/autoindex.conf with IndexOptions and icon directives
-# outside <IfModule>, so Apache refuses to start without mod_autoindex.
-# Deleting the file is not enough: an httpd update restores it and the
-# package's restart then fails. The file is %config(noreplace), so a
-# replaced one survives updates (rpm writes autoindex.conf.rpmnew instead,
-# which is not included).
+# httpd ships conf.d/autoindex.conf with server-wide settings (IndexOptions,
+# icons, an Alias /icons/ for every vhost) outside <IfModule>, so Apache
+# refuses to start without mod_autoindex. On EL and Arch Linux
+# apache_modules_enabled loads the module only; like every other module, it
+# is configured through the role variables or apache_extra_config (Debian
+# keeps the mods-enabled/autoindex.conf of its package). The file is
+# therefore replaced with a neutral one whether autoindex is loaded or not.
+# Deleting it is not enough: an httpd update restores it. The file is
+# %config(noreplace), so a replaced one survives updates (rpm writes
+# autoindex.conf.rpmnew instead, which is not included).
 - name: Configure | Neutralize the package autoindex.conf (RedHat)
   ansible.builtin.template:
     src: 'autoindex.conf.j2'
@@ -270,9 +274,7 @@
     owner: root
     group: root
     mode: '0644'
-  when:
-    - ansible_facts['os_family'] == 'RedHat'
-    - "'autoindex' not in __apache_modules"
+  when: ansible_facts['os_family'] == 'RedHat'
   notify: Reload Apache
 
 - name: Configure | Remove default welcome page (RedHat/Arch)
@@ -283,6 +285,49 @@
     - ansible_facts['os_family'] in ['RedHat', 'Archlinux']
     - apache_remove_default_vhost | bool
   notify: Reload Apache
+
+# Running children keep their groups; a graceful reload replaces them with
+# new ones, which set the groups of the user at their start (initgroups when
+# mod_unixd drops privileges). Check mode creates neither the Apache user on
+# a new host nor a group another role adds in the same run, and the user
+# module refuses a missing group; apachectl -V above answers only when Apache
+# is installed and its configuration parses. The user module would create a missing home directory
+# (Debian /var/www, Arch Linux /srv/http) with the files of /etc/skel, so
+# only the groups change.
+- name: Configure | Look up the supplementary groups
+  ansible.builtin.getent:
+    database: group
+    key: '{{ item }}'
+    fail_key: false
+  loop: '{{ apache_user_groups }}'
+  register: __apache_user_groups_lookup
+  when: ansible_check_mode
+
+- name: Configure | Add the Apache user to supplementary groups
+  ansible.builtin.user:
+    name: '{{ __apache_user }}'
+    groups: '{{ apache_user_groups }}'
+    append: true
+    create_home: false
+  notify: Reload Apache
+  when:
+    - apache_user_groups | length > 0
+    - >-
+      not ansible_check_mode
+      or (__apache_mpm_loaded | length > 0
+          and __apache_user_groups_missing | length == 0)
+
+# The real run fails on these groups unless something creates them first
+- name: Configure | Warn about missing supplementary groups (check mode)
+  ansible.builtin.debug:
+    msg: >-
+      apache_user_groups lists {{ __apache_user_groups_missing | join(', ') }},
+      which do not exist, so check mode skips adding the Apache user to the
+      groups.
+  when:
+    - ansible_check_mode
+    - __apache_mpm_loaded | length > 0
+    - __apache_user_groups_missing | length > 0
 
 - name: Configure | Ensure SSL session cache directory exists
   ansible.builtin.file:

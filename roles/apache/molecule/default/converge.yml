@@ -36,6 +36,8 @@
     apache_modules_enabled:
       - 'auth_basic'
     apache_acme_challenge_enabled: true
+    apache_user_groups:
+      - 'webshare'
     apache_vhosts:
       # default_vhost deploys this as 00-testsite.local.conf, so the functional
       # HTTP test against 127.0.0.1 without a Host header lands here explicitly
@@ -66,6 +68,10 @@
         listen_address: '127.0.0.2'
         listen_port: 8081
         php_fpm_socket: '{{ apache_php_fpm_socket }}'
+      # Document root readable through the supplementary group only
+      - server_name: 'group.example.local'
+        document_root: '/srv/group-site'
+        listen_port: 80
       # One vhost per document root policy. prepare.yml plants the existing
       # paths with owners and modes the role must keep or correct; verify.yml
       # asserts each outcome. testsite.local and bound.example.local above set
@@ -94,7 +100,8 @@
         document_root: '/var/www/docroot-legacy'
         create_document_root: true
     # Cache below a document root (owner and group default to the web server
-    # user), a log directory created below /var/log and a label-only path.
+    # user), a log directory created below /var/log, a label-only path and a
+    # path with one directory per release.
     apache_writable_paths:
       - path: '/var/www/writable.example.local/var/cache'
         mode: '0750'
@@ -104,6 +111,7 @@
         group: 'root'
         mode: '0770'
       - path: '/var/www/writable.example.local/uploads'
+      - path: '/var/www/writable.example.local/builds/*/cache'
     # The client address from X-Forwarded-For replaces the peer address only for
     # requests from 127.0.0.1; verify.yml also sends one from 127.0.0.2, whose
     # header must be ignored.

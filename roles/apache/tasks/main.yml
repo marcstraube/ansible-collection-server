@@ -66,9 +66,31 @@
   tags:
     - always
 
+# The user module passes the groups to usermod as one comma-separated list,
+# so a name with a comma would add two groups. Fails before any change.
+- name: Main | Validate the supplementary groups
+  ansible.builtin.assert:
+    that:
+      - apache_user_groups is sequence
+      - apache_user_groups is not string
+      - apache_user_groups is not mapping
+      - apache_user_groups | reject('string') | list | length == 0
+      - apache_user_groups | reject('match', '^[^,:\s]+$') | list | length == 0
+    fail_msg: >-
+      apache_user_groups must be a list of group names without commas, colons
+      or whitespace, got {{ apache_user_groups | to_json }}
+    quiet: true
+  when: apache_enabled | bool
+  tags:
+    - always
+
 # The path becomes part of a file context regex and of a restorecon call, so
-# only plain path characters are accepted; the dots are escaped in the regex.
-# Fails before any change.
+# only plain path characters are accepted; the dots are escaped in the regex
+# and '*', allowed only as a whole component, becomes '[^/]+'. At least two
+# components precede the first '*', so a context never covers a whole top
+# level directory such as /var. The role creates no directory for a path
+# with '*', so such an entry takes no owner, group or mode. Fails before any
+# change.
 - name: Main | Validate the writable paths
   ansible.builtin.assert:
     that:
@@ -85,11 +107,18 @@
         if item is not mapping or item.path is not defined or item.path is not string
         else ("path '" ~ item.path ~ "' must be absolute, without a trailing slash"
               ~ " or '.' and '..' components, and contain only letters, digits"
-              ~ " and '.', '_', '@', '-'")
-        if item.path is not match('^(/(?!\.\.?(/|$))[A-Za-z0-9._@-]+)+$')
+              ~ " and '.', '_', '@', '-', or '*' as a whole component")
+        if item.path is not match('^(/(\*|(?!\.\.?(/|$))[A-Za-z0-9._@-]+))+$')
+        else ('path ' ~ item.path ~ " needs at least two components before the"
+              ~ " first '*', such as /var/www/*/cache")
+        if '*' in item.path and item.path is not match('^/[^/*]+/[^/*]+/')
         else ("type '" ~ item.type ~ "' of " ~ item.path ~ " must be one of "
               ~ __apache_writable_path_types | join(', '))
         if item.type | default('httpd_sys_rw_content_t') not in __apache_writable_path_types
+        else ('path ' ~ item.path ~ " contains '*' and is only labeled, so owner,"
+              ~ ' group and mode are not allowed')
+        if '*' in item.path
+           and (item.owner is defined or item.group is defined or item.mode is defined)
         else ('owner and group of ' ~ item.path ~ ' must be non-empty strings')
         if (item.owner is defined and (item.owner is not string or item.owner | length == 0))
            or (item.group is defined and (item.group is not string or item.group | length == 0))

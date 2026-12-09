@@ -10,6 +10,83 @@ __nginx_packages:
 # Default mainline package (Arch overrides with nginx-mainline)
 __nginx_mainline_package: 'nginx'
 
+# Directory of the dynamic modules (RedHat overrides with /usr/lib64), the
+# same for stable and mainline on Arch Linux. The module <name> of
+# nginx_modules is the file ngx_<name>_module.so on every platform.
+__nginx_modules_dir: '/usr/lib/nginx/modules'
+
+# Module files of nginx_modules: the modules with a package on this platform
+__nginx_modules_files: >-
+  {{ nginx_modules | select('in', __nginx_module_packages) | unique
+     | map('regex_replace', '^(.*)$', 'ngx_\1_module.so') | list }}
+
+# nginx_extra_config without comments, for the module lookups below
+__nginx_extra_config_directives: >-
+  {{ nginx_extra_config | regex_replace('#[^\n]*', '') }}
+
+# Paths of the module snippets of the packages that nginx_extra_config
+# includes (EL /usr/share/nginx/modules, Debian modules-enabled or
+# modules-available, Arch Linux modules.d), at the start of a line or after
+# another directive on it
+__nginx_modules_snippet_includes: >-
+  {{ __nginx_extra_config_directives
+     | regex_findall('(?m)(?:^|;)\s*include\s+["\x27]?((?:/usr/share/nginx/modules(?:-available)?/'
+                     ~ '|(?:/etc/nginx/)?modules-enabled/|(?:/etc/nginx/)?modules\.d/)[^\s"\x27;]*)') }}
+
+# Whether one of these includes loads every snippet ('*' or '*.conf') of a
+# snippet directory of this platform. It loads every installed module, so
+# the role then loads none itself. The directory of another platform holds
+# no snippets here, nginx accepts the empty wildcard.
+__nginx_modules_snippets_included: >-
+  {{ __nginx_modules_snippet_includes
+     | select('search', '(?:^|/)(?:' ~ (__nginx_module_snippet_files | map('dirname') | unique
+                                         | map('regex_escape') | join('|')) ~ ')/\*(?:\.conf)?$')
+     | list | length > 0 }}
+
+# File names of the snippets these includes load: the file of an include
+# without a wildcard, and the snippets of the packages a narrower wildcard
+# matches (glob: '*' and '?' within a component, '[...]', '[!...]' and
+# '[^...]').
+__nginx_modules_snippet_loaded: >-
+  {%- set files = [] -%}
+  {%- for include in __nginx_modules_snippet_includes -%}
+    {%- if include is search('[*?[]') -%}
+      {%- set pattern = include.split('/')[-2:] | join('/') | regex_escape
+            | replace('\*', '[^/]*') | replace('\?', '[^/]') | replace('\[', '[')
+            | replace('\]', ']') | replace('\-', '-') | replace('[!', '[^')
+            | replace('[\^', '[^') -%}
+      {%- set _ = files.extend(__nginx_module_snippet_files | select('match', '^' ~ pattern ~ '$')
+                               | map('basename') | list) -%}
+    {%- else -%}
+      {%- set _ = files.append(include | basename) -%}
+    {%- endif -%}
+  {%- endfor -%}
+  {{ files }}
+
+# Module files nginx_extra_config loads (file names): of a load_module line,
+# at the start of a line or after another directive on it, and of an
+# included snippet. The snippet name is the module name without a leading
+# number, 'mod-' and on Arch Linux 'http-' (mod-http-image-filter,
+# 50-mod-stream, 20-image-filter), so both the name and http_<name> count.
+# nginx refuses a module loaded twice, so the role leaves these to
+# nginx_extra_config.
+__nginx_modules_extra_loaded: >-
+  {{ (__nginx_extra_config_directives
+      | regex_findall('(?m)(?:^|;)\s*load_module\s+["\x27]?(?:[^\s"\x27;]*/)?([^/\s"\x27;]+)'))
+     + (__nginx_modules_snippet_names | map('regex_replace', '^(.*)$', 'ngx_\1_module.so') | list)
+     + (__nginx_modules_snippet_names | map('regex_replace', '^(.*)$', 'ngx_http_\1_module.so') | list) }}
+
+# Module names of the included snippets
+__nginx_modules_snippet_names: >-
+  {{ __nginx_modules_snippet_loaded
+     | map('regex_replace', '^(?:[0-9]+-)?(?:mod-)?(.*)\.conf$', '\1')
+     | map('replace', '-', '_') | list }}
+
+# Module files the role loads in nginx.conf
+__nginx_modules_load: >-
+  {{ [] if __nginx_modules_snippets_included | bool
+     else __nginx_modules_files | reject('in', __nginx_modules_extra_loaded) | list }}
+
 # Service name
 __nginx_service_name: 'nginx'
 
@@ -43,3 +120,10 @@ __nginx_writable_path_types:
 # and does not count.
 __nginx_acme_own_regex: >-
   (?m)^[^#\n]*\blocation\s+(?:(?:\^~\s*)?["']?/\.well-known/acme-challenge/?["']?\s*(?:\{|$)|~(?:(?!\(\?<?!)[^{\n])*acme-challenge)
+
+# Groups of nginx_user_groups the check mode lookup did not find (check mode
+# only; every group outside of it)
+__nginx_user_groups_missing: >-
+  {{ nginx_user_groups | reject('in', __nginx_user_groups_lookup.results | default([])
+     | selectattr('ansible_facts', 'defined') | map(attribute='ansible_facts.getent_group')
+     | map('dict2items') | flatten | selectattr('value') | map(attribute='key') | list) | list }}

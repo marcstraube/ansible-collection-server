@@ -151,6 +151,38 @@
                   | zip(__apache_docroot_stat.results | map(attribute='stat'))) }}
 
     #
+    # Supplementary Groups
+    #
+
+    - name: Verify | Read the groups of the Apache user
+      ansible.builtin.command:
+        argv: ['id', '-nG', '{{ __apache_user }}']
+      register: __verify_user_groups
+      changed_when: false
+
+    - name: Verify | Request the files of the group-readable site
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1/{{ item.name }}'
+        headers:
+          Host: group.example.local
+        status_code: '{{ item.status }}'
+      loop:
+        - name: 'shared.txt'
+          status: 200
+        - name: 'private.txt'
+          status: 403
+      loop_control:
+        label: '{{ item.name }}'
+
+    - name: Verify | Assert the Apache user keeps its group and has the shared one
+      ansible.builtin.assert:
+        that:
+          - "'webshare' in __verify_user_groups.stdout.split()"
+          - __apache_group in __verify_user_groups.stdout.split()
+        fail_msg: 'Groups of {{ __apache_user }}: {{ __verify_user_groups.stdout }}'
+        success_msg: 'The Apache user keeps its group and serves the file of the shared group'
+
+    #
     # Writable Paths
     #
     # Owner and mode on every platform. The SELinux part needs a host with
@@ -164,6 +196,7 @@
         - '/var/www/writable.example.local/var/cache'
         - '/var/log/molecule-writable'
         - '/var/www/writable.example.local/uploads'
+        - '/var/www/writable.example.local/builds/release-1/cache'
       register: __verify_writable_stat
 
     - name: Verify | Assert the writable path directories
@@ -180,6 +213,8 @@
           # label only: left as prepare.yml planted it
           - __writable['/var/www/writable.example.local/uploads'].pw_name == 'root'
           - __writable['/var/www/writable.example.local/uploads'].mode == '0755'
+          - __writable['/var/www/writable.example.local/builds/release-1/cache'].pw_name == 'root'
+          - __writable['/var/www/writable.example.local/builds/release-1/cache'].mode == '0755'
         fail_msg: 'The writable paths do not have the expected state: {{ __writable }}'
         success_msg: 'Writable paths are created and corrected, label-only paths are left alone'
       vars:
@@ -216,6 +251,8 @@
           - '/var/log/molecule-writable'
           - '/var/www/writable.example.local/uploads'
           - '/var/www/writable.example.local/uploads/existing.txt'
+          - '/var/www/writable.example.local/builds/release-1/cache'
+          - '/var/www/writable.example.local/builds/release-1/cache/existing.txt'
       register: __verify_writable_labels
       changed_when: false
       when:
@@ -229,25 +266,78 @@
           - __fcontexts[__fc_cache] | default('') is search(':httpd_sys_rw_content_t:')
           - __fcontexts[__fc_log] | default('') is search(':httpd_log_t:')
           - __fcontexts[__fc_uploads] | default('') is search(':httpd_sys_rw_content_t:')
+          - __fcontexts[__fc_builds] | default('') is search(':httpd_sys_rw_content_t:')
           - __labels['/var/www/writable.example.local/var/cache'] is search(':httpd_sys_rw_content_t:')
           - __labels['/var/www/writable.example.local/var/cache/existing.txt'] is search(':httpd_sys_rw_content_t:')
           - __labels['/var/log/molecule-writable'] is search(':httpd_log_t:')
           - __labels['/var/www/writable.example.local/uploads'] is search(':httpd_sys_rw_content_t:')
           - __labels['/var/www/writable.example.local/uploads/existing.txt'] is search(':httpd_sys_rw_content_t:')
+          - __labels['/var/www/writable.example.local/builds/release-1/cache'] is search(':httpd_sys_rw_content_t:')
+          - >-
+            __labels['/var/www/writable.example.local/builds/release-1/cache/existing.txt']
+            is search(':httpd_sys_rw_content_t:')
         fail_msg: >-
           Unexpected SELinux state. File contexts: {{ __fcontexts }}, labels: {{ __labels }}
         success_msg: 'The writable paths, and the files in them, carry the type of their entry'
       vars:
-        # The role escapes the dots of a path in the file context regex
+        # The role escapes the dots of a path in the file context regex and
+        # writes a '*' component as '[^/]+'
         __fc_cache: '/var/www/writable\.example\.local/var/cache(/.*)?'
         __fc_log: '/var/log/molecule-writable(/.*)?'
         __fc_uploads: '/var/www/writable\.example\.local/uploads(/.*)?'
+        __fc_builds: '/var/www/writable\.example\.local/builds/[^/]+/cache(/.*)?'
         __fcontexts: >-
           {{ dict(__verify_writable_fcontexts.stdout_lines | map('split') | map('first')
                   | zip(__verify_writable_fcontexts.stdout_lines | map('split') | map('last'))) }}
         __labels: >-
           {{ dict(__verify_writable_labels.stdout_lines | map('split') | map('first')
                   | zip(__verify_writable_labels.stdout_lines | map('split') | map('last'))) }}
+      when:
+        - ansible_facts['os_family'] == 'RedHat'
+        - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
+
+    # A release directory the deployment creates after the run inherits the
+    # type of its parent; restorecon gives it the type of the file context.
+    - name: Verify | Create the cache of a later release
+      ansible.builtin.file:
+        path: '/var/www/writable.example.local/builds/release-2/cache'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      when:
+        - ansible_facts['os_family'] == 'RedHat'
+        - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
+
+    - name: Verify | Restore the labels of the later release like a deployment
+      ansible.builtin.command:
+        argv:
+          - restorecon
+          - '-R'
+          - '/var/www/writable.example.local/builds/release-2/cache'
+      changed_when: true
+      when:
+        - ansible_facts['os_family'] == 'RedHat'
+        - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
+
+    - name: Verify | Read the SELinux label of the later release
+      ansible.builtin.command:
+        argv:
+          - stat
+          - '--format=%C'
+          - '/var/www/writable.example.local/builds/release-2/cache'
+      register: __verify_writable_later_label
+      changed_when: false
+      when:
+        - ansible_facts['os_family'] == 'RedHat'
+        - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
+
+    - name: Verify | Assert the later release gets the type of the file context
+      ansible.builtin.assert:
+        that:
+          - __verify_writable_later_label.stdout is search(':httpd_sys_rw_content_t:')
+        fail_msg: 'Label of builds/release-2/cache after restorecon: {{ __verify_writable_later_label.stdout }}'
+        success_msg: 'A release created later gets the type of the file context from restorecon'
       when:
         - ansible_facts['os_family'] == 'RedHat'
         - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
@@ -342,6 +432,23 @@
           foreign={{ __apache_prune_stats.results[1].stat.exists }},
           keep={{ __apache_prune_stats.results[2].stat.exists }}
         success_msg: "Orphaned config pruned, foreign and keep-listed configs kept"
+
+    # The neutral autoindex.conf carries the managed header, but exclusive
+    # mode keeps it; side_effect.yml covers it with autoindex loaded
+    - name: Verify | Read the neutral autoindex.conf (RedHat)
+      ansible.builtin.slurp:
+        src: '{{ __apache_vhosts_dir }}/autoindex.conf'
+      register: __verify_autoindex_conf
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Verify | Assert autoindex.conf is kept without directives (RedHat)
+      ansible.builtin.assert:
+        that:
+          - __verify_autoindex_conf.content | b64decode is search('Ansible managed')
+          - __verify_autoindex_conf.content | b64decode is not search('(?m)^\s*[A-Z]')
+        fail_msg: 'autoindex.conf is not the neutral file: {{ __verify_autoindex_conf.content | b64decode }}'
+        success_msg: 'autoindex.conf is neutral and kept by exclusive mode'
+      when: ansible_facts['os_family'] == 'RedHat'
 
     - name: Verify | Check orphaned vhost symlink state (Debian)
       ansible.builtin.stat:

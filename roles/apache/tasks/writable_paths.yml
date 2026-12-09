@@ -5,6 +5,12 @@
 # __apache_writable_path_types). A directory created below the document root
 # inherits httpd_sys_content_t, which is read-only for httpd_t; the symptom is
 # a bare "Permission denied" from the application.
+#
+# A '*' component matches exactly one directory, for a writable directory
+# whose path changes with every release (/srv/app/builds/*/cache). Such an
+# entry is only labeled: the file context covers every match, the existing
+# matches are checked on every run, and a match created later gets the type
+# of the context from restorecon.
 
 # Missing parent directories are created with the same owner, group and mode.
 - name: Writable Paths | Create directories
@@ -21,11 +27,12 @@
   when: item.owner is defined or item.group is defined or item.mode is defined
 
 # The file context covers the directory and everything below it. Dots are
-# escaped, so the regex matches the path only; the validation in main.yml
-# admits no other regex characters.
+# escaped, so the regex matches the path only, and a '*' component becomes
+# '[^/]+', which matches one component; the validation in main.yml admits no
+# other regex characters.
 - name: Writable Paths | Add SELinux file contexts
   community.general.sefcontext:
-    target: '{{ item.path | replace(".", "\.") }}(/.*)?'
+    target: '{{ item.path | replace(".", "\.") | replace("*", "[^/]+") }}(/.*)?'
     setype: '{{ item.type | default("httpd_sys_rw_content_t") }}'
     ftype: a
     state: present
@@ -37,11 +44,77 @@
     - ansible_facts['os_family'] == 'RedHat'
     - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
 
-# Compares the label of each existing path with the file context, on every
-# run: a directory the application created after the context was added
-# inherits the type of its parent. Only the path itself is checked, not its
-# content. Read-only (-n), so it also runs in check mode; -i skips a path
-# that does not exist yet.
+# The start directory of a path with '*': the components before the first
+# '*'. It may not exist yet, and find warns about a missing path.
+- name: Writable Paths | Check the start directories of the paths with wildcards
+  ansible.builtin.stat:
+    path: "{{ (item.path.split('/*') | first) or '/' }}"
+  loop: '{{ apache_writable_paths }}'
+  loop_control:
+    label: '{{ item.path }}'
+  register: __apache_writable_paths_bases
+  when:
+    - ansible_facts['os_family'] == 'RedHat'
+    - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
+    - "'*' in item.path"
+
+# The directories a path with '*' matches now: the search starts at the
+# components before the first '*' and descends as many levels as follow it,
+# the regex of the file context then keeps the exact matches. Read-only, so
+# it also runs in check mode; a missing start directory yields no match.
+- name: Writable Paths | Find the matches of the paths with wildcards
+  ansible.builtin.find:
+    paths: '{{ __apache_writable_path_base }}'
+    file_type: directory
+    recurse: true
+    depth: '{{ __apache_writable_path_depth }}'
+    hidden: true
+  loop: '{{ apache_writable_paths }}'
+  loop_control:
+    label: '{{ item.path }}'
+    index_var: __apache_writable_path_index
+  vars:
+    __apache_writable_path_base: "{{ (item.path.split('/*') | first) or '/' }}"
+    # Components after the start directory
+    __apache_writable_path_depth: >-
+      {{ item.path.count('/')
+         - (__apache_writable_path_base.count('/') if __apache_writable_path_base != '/' else 0) }}
+  register: __apache_writable_paths_matches
+  when:
+    - ansible_facts['os_family'] == 'RedHat'
+    - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
+    - "'*' in item.path"
+    - __apache_writable_paths_bases.results[__apache_writable_path_index].stat.isdir | default(false)
+
+# The paths whose label is checked: the path of an entry without '*', the
+# current matches of an entry with it. 'entry' is the index of the entry,
+# which links the path to its file context.
+- name: Writable Paths | List the paths to check
+  ansible.builtin.set_fact:
+    __apache_writable_paths_targets: >-
+      {%- set targets = [] -%}
+      {%- for entry in apache_writable_paths -%}
+        {%- set index = loop.index0 -%}
+        {%- if '*' in entry.path -%}
+          {%- set regex = '^' ~ (entry.path | replace('.', '\.') | replace('*', '[^/]+')) ~ '$' -%}
+          {%- for path in __apache_writable_paths_matches.results[index].files | default([])
+                          | map(attribute='path') | select('match', regex) | sort -%}
+            {%- set _ = targets.append({'path': path, 'entry': index}) -%}
+          {%- endfor -%}
+        {%- else -%}
+          {%- set _ = targets.append({'path': entry.path, 'entry': index}) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ targets }}
+  when:
+    - ansible_facts['os_family'] == 'RedHat'
+    - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
+
+# Compares the label of each path with the file context, on every run: a
+# directory the application created after the context was added inherits
+# the type of its parent. Only the path itself is checked, not its content.
+# Read-only (-n), so it also runs in check mode; -i skips a path that does
+# not exist yet.
 - name: Writable Paths | Check the SELinux labels
   ansible.builtin.command:
     argv:
@@ -50,7 +123,7 @@
       - '-v'
       - '-i'
       - '{{ item.path }}'
-  loop: '{{ apache_writable_paths }}'
+  loop: '{{ __apache_writable_paths_targets | default([]) }}'
   loop_control:
     label: '{{ item.path }}'
   register: __apache_writable_paths_labels
@@ -61,7 +134,7 @@
     - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
 
 # Relabels the path and everything below it after a new or changed file
-# context, or when the check found a wrong label on the path.
+# context of its entry, or when the check found a wrong label on the path.
 - name: Writable Paths | Restore the SELinux labels
   ansible.builtin.command:
     argv:
@@ -70,7 +143,7 @@
       - '-v'
       - '-i'
       - '{{ item.path }}'
-  loop: '{{ apache_writable_paths }}'
+  loop: '{{ __apache_writable_paths_targets | default([]) }}'
   loop_control:
     label: '{{ item.path }}'
     index_var: __apache_writable_path_index
@@ -80,5 +153,5 @@
     - not ansible_check_mode
     - ansible_facts['os_family'] == 'RedHat'
     - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
-    - __apache_writable_paths_fcontexts.results[__apache_writable_path_index] | default({}) is changed
+    - __apache_writable_paths_fcontexts.results[item.entry] | default({}) is changed
       or __apache_writable_paths_labels.results[__apache_writable_path_index].stdout | default('') | length > 0

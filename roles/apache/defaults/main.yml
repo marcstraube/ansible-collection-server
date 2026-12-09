@@ -38,6 +38,16 @@ apache_packages_state: 'present'
 apache_packages_minimum: ''
 
 #
+# User
+#
+
+# Supplementary groups of the user Apache runs as, added to its existing
+# ones; the groups must exist. For files that belong to a shared group, e.g.
+# the group of the PHP-FPM workers.
+apache_user_groups: []
+#   - 'webshare'
+
+#
 # Modules
 #
 
@@ -49,7 +59,11 @@ apache_packages_minimum: ''
 # Additional modules an application needs, e.g. rewrite for .htaccess rules,
 # auth_basic + authn_file + authz_user for Basic Auth, access_compat for
 # Apache 2.2 syntax (Order/Allow/Deny), autoindex for directory listings.
-# Names without the mod_ prefix.
+# Names without the mod_ prefix. On EL and Arch Linux the role loads a
+# listed module only; its configuration (e.g. IndexOptions of autoindex)
+# goes into apache_extra_config. Debian also enables the module's package
+# configuration (mods-enabled/autoindex.conf with IndexOptions, Alias
+# /icons/ ...).
 apache_modules_enabled: []
 
 # Modules to keep out even if a feature or apache_modules_enabled lists them.
@@ -435,23 +449,27 @@ apache_vhosts_ssl: []
 #
 # Directories the applications write to (cache, uploads, logs). On RedHat with
 # SELinux enabled each path gets a persistent file context for '<path>(/.*)?'
-# and its labels are restored; elsewhere only the directory is created.
+# and its labels (of every match, for a path with '*') are restored;
+# elsewhere only the directory is created.
 
 # Directories the web server and its PHP-FPM workers write to. Keys:
 #   path:  absolute path without a trailing slash; letters, digits and
-#          '.', '_', '@', '-' only
+#          '.', '_', '@', '-' only, and '*' as a whole component, which
+#          matches exactly one component (one directory per release), after
+#          at least two components ('/var/www/*/cache', not '/var/*')
 #   type:  SELinux type, 'httpd_sys_rw_content_t' (default), 'httpd_log_t'
 #          for log directories, 'httpd_sys_ra_content_t' for append-only
 #          directories or 'httpd_cache_t'
 #   owner, group, mode: when any of them is set, the role creates the
 #          directory and enforces all three on every run; unset ones default
 #          to the Apache user, the Apache group and '0755'. Without them the
-#          path is only labeled.
+#          path is only labeled. Not allowed with '*' in the path.
 # Example:
 #   - path: '/var/www/app.example.com/var/cache'
 #     owner: 'apache'
 #     group: 'apache'
 #     mode: '0750'
+#   - path: '/srv/app/builds/*/cache'
 #   - path: '/var/log/app'
 #     type: 'httpd_log_t'
 #     owner: 'apache'

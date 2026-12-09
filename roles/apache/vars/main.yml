@@ -91,12 +91,7 @@ __apache_modules: >-
 # Files other than vhosts that the role writes into the vhost directory;
 # exclusive vhost pruning must leave them alone.
 __apache_vhosts_dir_role_files: >-
-  {{
-    (['ssl.conf'] if ansible_facts['os_family'] == 'RedHat' else [])
-    + (['autoindex.conf']
-       if (ansible_facts['os_family'] == 'RedHat' and 'autoindex' not in __apache_modules)
-       else [])
-  }}
+  {{ ['ssl.conf', 'autoindex.conf'] if ansible_facts['os_family'] == 'RedHat' else [] }}
 
 # PHP-FPM handler address for the server-wide block. Same rule as in
 # vhost_ssl.conf.j2: the placeholder URL belongs to a Unix socket only.
@@ -119,3 +114,10 @@ __apache_writable_path_types:
   - 'httpd_sys_ra_content_t'
   - 'httpd_log_t'
   - 'httpd_cache_t'
+
+# Groups of apache_user_groups the check mode lookup did not find (check mode
+# only; every group outside of it)
+__apache_user_groups_missing: >-
+  {{ apache_user_groups | reject('in', __apache_user_groups_lookup.results | default([])
+     | selectattr('ansible_facts', 'defined') | map(attribute='ansible_facts.getent_group')
+     | map('dict2items') | flatten | selectattr('value') | map(attribute='key') | list) | list }}
