@@ -1,0 +1,212 @@
+---
+# Test environment: the database server of forgejo_db_type through the role
+# of this collection, the system SSH daemon (the role never configures it),
+# a Git client and an SSH key for the push tests.
+- name: Prepare
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __prepare_packages:
+      Archlinux:
+        - systemd
+        - dbus
+        - procps-ng
+        - openssh
+        - git
+        - sudo
+      Debian:
+        - systemd
+        - dbus
+        - procps
+        - gnupg
+        - ca-certificates
+        - locales
+        - openssh-server
+        - openssh-client
+        - git
+        - sudo
+      RedHat:
+        - systemd
+        - dbus
+        - procps-ng
+        - glibc-langpack-en
+        - openssh-server
+        - openssh-clients
+        - git
+        - sudo
+    __prepare_sshd_service:
+      Archlinux: 'sshd'
+      Debian: 'ssh'
+      RedHat: 'sshd'
+
+  tasks:
+    # Sudo PAM bypass — required for tasks using `become_user` on
+    # geerlingguy Rocky containers under GitHub-hosted runners
+    # (test container only).
+
+    - name: Prepare | Bypass sudo PAM stack (RedHat container)
+      ansible.builtin.copy:
+        content: |
+          #%PAM-1.0
+          auth       sufficient   pam_permit.so
+          account    sufficient   pam_permit.so
+          password   sufficient   pam_permit.so
+          session    sufficient   pam_permit.so
+        dest: /etc/pam.d/sudo
+        owner: root
+        group: root
+        mode: '0644'
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Prepare | Disable sudoers authentication (RedHat container)
+      ansible.builtin.copy:
+        content: 'Defaults !authenticate'
+        dest: /etc/sudoers.d/molecule-no-auth
+        owner: root
+        group: root
+        mode: '0440'
+        validate: 'visudo -cf %s'
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Prepare | Update package cache (Arch)
+      community.general.pacman:
+        update_cache: true
+        upgrade: true
+      when: ansible_facts['os_family'] == 'Archlinux'
+
+    # The pacman ignore drop-in setup of marcstraube.common.package_management
+    # that the postgresql and mariadb roles expect; pacman fails on an
+    # Include glob without a match, so a file is in place before the
+    # Include line
+    - name: Prepare | Create pacman ignore drop-in directory (Arch)
+      ansible.builtin.file:
+        path: /etc/pacman.d/ignore.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      when: ansible_facts['os_family'] == 'Archlinux'
+
+    - name: Prepare | Create pacman ignore drop-in (Arch)
+      ansible.builtin.copy:
+        content: "# molecule\n"
+        dest: /etc/pacman.d/ignore.d/00-molecule.conf
+        owner: root
+        group: root
+        mode: '0644'
+      when: ansible_facts['os_family'] == 'Archlinux'
+
+    - name: Prepare | Include pacman ignore drop-ins (Arch)
+      ansible.builtin.lineinfile:
+        path: /etc/pacman.conf
+        line: 'Include = /etc/pacman.d/ignore.d/*.conf'
+        insertafter: '^\[options\]'
+        firstmatch: true
+      when: ansible_facts['os_family'] == 'Archlinux'
+
+    - name: Prepare | Update package cache (Debian)
+      ansible.builtin.apt:
+        update_cache: true
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Prepare | Update package cache (RedHat)
+      ansible.builtin.dnf:
+        update_cache: true
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Prepare | Install container dependencies
+      ansible.builtin.package:
+        name: '{{ __prepare_packages[ansible_facts["os_family"]] }}'
+        state: present
+      retries: 3
+      delay: 5
+
+    - name: Prepare | Generate en_US.UTF-8 locale (Debian)
+      community.general.locale_gen:
+        name: en_US.UTF-8
+        state: present
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Prepare | Enable PostgreSQL 16 module stream (EL9)
+      ansible.builtin.dnf:
+        name: '@postgresql:16'
+        state: present
+      when:
+        - forgejo_db_type == 'postgresql'
+        - ansible_facts['os_family'] == 'RedHat'
+        - ansible_facts['distribution_major_version'] == '9'
+
+    - name: Prepare | Include postgresql role  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../../../postgresql'
+      vars:
+        postgresql_enabled: true
+      when: forgejo_db_type == 'postgresql'
+
+    - name: Prepare | Include mariadb role  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../../../mariadb'
+      vars:
+        mariadb_enabled: true
+      when: forgejo_db_type == 'mariadb'
+
+    # The SSH daemon of the system for Git over SSH; with the command
+    # method it asks Forgejo for the keys of the service user, as the
+    # README shows for marcstraube.common.openssh
+    - name: Prepare | Generate the SSH host keys
+      ansible.builtin.command:
+        cmd: ssh-keygen -A
+        creates: /etc/ssh/ssh_host_ed25519_key
+
+    - name: Prepare | Create the sshd drop-in directory
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Prepare | Configure sshd for Forgejo
+      ansible.builtin.copy:
+        content: |
+          # As the distributions ship it; the locked package account of
+          # Arch Linux logs in with keys only through PAM
+          UsePAM yes
+          AcceptEnv GIT_PROTOCOL
+          {% if forgejo_ssh_keys_method | default('file') == 'command' %}
+          Match User git
+              AuthorizedKeysFile none
+              AuthorizedKeysCommandUser git
+              AuthorizedKeysCommand /usr/local/bin/forgejo keys -c /etc/forgejo/app.ini -e git -u %u -t %t -k %k
+          {% endif %}
+        dest: /etc/ssh/sshd_config.d/50-forgejo.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    # Arch Linux and EL include the drop-ins of sshd_config.d already
+    - name: Prepare | Include the sshd drop-ins
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        line: 'Include /etc/ssh/sshd_config.d/*.conf'
+        insertbefore: BOF
+
+    - name: Prepare | Start sshd
+      ansible.builtin.systemd_service:
+        name: '{{ __prepare_sshd_service[ansible_facts["os_family"]] }}'
+        state: started
+        enabled: true
+
+    - name: Prepare | Create the SSH directory of root
+      ansible.builtin.file:
+        path: /root/.ssh
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Prepare | Create the SSH key of the test client
+      ansible.builtin.command:
+        cmd: ssh-keygen -q -t ed25519 -N '' -f /root/.ssh/molecule_forgejo
+        creates: /root/.ssh/molecule_forgejo

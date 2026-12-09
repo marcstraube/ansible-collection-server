@@ -1,0 +1,31 @@
+---
+# =============================================================================
+# Forgejo Git Forge Playbook
+# =============================================================================
+# Forgejo stack: optional postgresql or mariadb, pki-issued certificates,
+# forgejo and nginx as TLS frontend. The stack and its order live in
+# tasks/forgejo.yml; this play adds the Arch Linux system update in front of
+# it.
+#
+# Usage:
+#   ansible-playbook marcstraube.server.forgejo -i inventory/
+#   ansible-playbook marcstraube.server.forgejo -i inventory/ --tags forgejo
+#
+# Configure roles via inventory variables (group_vars/host_vars).
+# See each role's defaults/main.yml for available variables.
+# =============================================================================
+
+- name: Forgejo Git Forge
+  hosts: forgejo_servers
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: Forgejo | Import system update tasks
+      ansible.builtin.import_tasks:
+        file: tasks/system_update.yml
+
+  tasks:
+    - name: Forgejo | Import forgejo tasks
+      ansible.builtin.import_tasks:
+        file: tasks/forgejo.yml

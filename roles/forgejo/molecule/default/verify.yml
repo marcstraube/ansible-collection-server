@@ -1,0 +1,729 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __molecule_binary: "{{ forgejo_install_method | default('binary') == 'binary' }}"
+    __molecule_socket_enabled: '{{ forgejo_http_socket_enabled | default(false) | bool }}'
+    __molecule_api: >-
+      {{ 'http://localhost/api/v1' if __molecule_socket_enabled | bool else 'http://127.0.0.1:3000/api/v1' }}
+    __molecule_socket: "{{ '/run/forgejo/forgejo.sock' if __molecule_socket_enabled | bool else omit }}"
+    __molecule_user: >-
+      {{ forgejo_user | default('', true)
+         or ('git' if __molecule_binary | bool and ansible_facts['os_family'] != 'Archlinux' else 'forgejo') }}
+    __molecule_admin: 'molecule-admin'
+    __molecule_password: 'molecule-admin-password'  # pragma: allowlist secret
+    __molecule_secrets:
+      - '{{ forgejo_secret_key }}'
+      - '{{ forgejo_internal_token }}'
+      - '{{ forgejo_jwt_secret }}'
+      - '{{ forgejo_lfs_jwt_secret }}'
+      - '{{ forgejo_db_password }}'
+    # UUID of the runner: the first 16 characters of its secret as bytes
+    __molecule_runner_uuid: '36643666-3663-3635-3633-373536633635'
+    __molecule_ssh_port: "{{ 2222 if forgejo_ssh_mode | default('openssh') == 'builtin' else 22 }}"
+    __molecule_git: >-
+      git -c user.name=Molecule -c user.email=molecule@forgejo.example.com
+      -c init.defaultBranch=main
+
+  tasks:
+    #
+    # Service and files
+    #
+
+    - name: Verify | Gather service facts
+      ansible.builtin.service_facts:
+
+    - name: Verify | Assert Forgejo and the backup timer run
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['services']['forgejo.service']['state'] == 'running'
+          - ansible_facts['services']['forgejo.service']['status'] == 'enabled'
+
+    - name: Verify | Read the backup timer state
+      ansible.builtin.command:
+        argv: [systemctl, is-active, forgejo-backup.timer]
+      register: __molecule_timer
+      changed_when: false
+
+    - name: Verify | Assert the backup timer runs
+      ansible.builtin.assert:
+        that:
+          - __molecule_timer.stdout == 'active'
+
+    - name: Verify | Stat the configuration files
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /etc/forgejo/app.ini
+        - /etc/forgejo/secrets/secret_key
+        - /etc/forgejo/secrets/internal_token
+        - /etc/forgejo/secrets/jwt_secret
+        - /etc/forgejo/secrets/lfs_jwt_secret
+      register: __molecule_config_stats
+
+    - name: Verify | Assert app.ini and the secret files are read-only for Forgejo
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == 'root'
+          - item.stat.gr_name == __molecule_user
+          - item.stat.mode == '0640'
+        quiet: true
+      loop: '{{ __molecule_config_stats.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Verify | Stat the secrets and backup directories
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /etc/forgejo/secrets
+        - /var/backups/forgejo
+      register: __molecule_dir_stats
+
+    - name: Verify | Assert the secrets and backup directories are closed
+      ansible.builtin.assert:
+        that:
+          - __molecule_dir_stats.results[0].stat.isdir
+          - __molecule_dir_stats.results[0].stat.pw_name == 'root'
+          - __molecule_dir_stats.results[0].stat.gr_name == __molecule_user
+          - __molecule_dir_stats.results[0].stat.mode == '0750'
+          - __molecule_dir_stats.results[1].stat.isdir
+          - __molecule_dir_stats.results[1].stat.pw_name == 'root'
+          - __molecule_dir_stats.results[1].stat.gr_name == 'root'
+          - __molecule_dir_stats.results[1].stat.mode == '0700'
+        quiet: true
+
+    - name: Verify | Read app.ini
+      ansible.builtin.slurp:
+        src: /etc/forgejo/app.ini
+      register: __molecule_app_ini
+
+    - name: Verify | Assert app.ini holds no secret and the role's settings
+      ansible.builtin.assert:
+        that:
+          - __molecule_secrets | select('in', __molecule_ini) | list | length == 0
+          - "'SECRET_KEY_URI = file:///etc/forgejo/secrets/secret_key' in __molecule_ini"
+          - "'INSTALL_LOCK = true' in __molecule_ini"
+          - "'DISABLE_REGISTRATION = true' in __molecule_ini"
+          - "'RUN_USER = ' ~ __molecule_user in __molecule_ini"
+        quiet: true
+      vars:
+        __molecule_ini: '{{ __molecule_app_ini.content | b64decode }}'
+
+    - name: Verify | Restart Forgejo
+      ansible.builtin.systemd_service:
+        name: forgejo.service
+        state: restarted
+
+    - name: Verify | Wait for Forgejo after the restart
+      ansible.builtin.uri:
+        url: "{{ __molecule_api | replace('/api/v1', '/api/healthz') }}"
+        unix_socket: '{{ __molecule_socket }}'
+      register: __molecule_health
+      until: __molecule_health.status == 200
+      retries: 30
+      delay: 2
+
+    - name: Verify | Read app.ini after the restart
+      ansible.builtin.slurp:
+        src: /etc/forgejo/app.ini
+      register: __molecule_app_ini_after
+
+    - name: Verify | Assert Forgejo left app.ini unchanged
+      ansible.builtin.assert:
+        that:
+          - __molecule_app_ini_after.content == __molecule_app_ini.content
+
+    - name: Verify | Read the unit (binary method)
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/forgejo.service
+      register: __molecule_unit
+      when: __molecule_binary | bool
+
+    - name: Verify | Assert the unit is hardened (binary method)
+      ansible.builtin.assert:
+        that:
+          - "'ProtectSystem=strict' in __molecule_unit_text"
+          - "'ReadWritePaths=/var/lib/forgejo' in __molecule_unit_text"
+          - "'NoNewPrivileges=true' in __molecule_unit_text"
+          - "('User=' ~ __molecule_user) in __molecule_unit_text"
+          - >-
+            forgejo_db_type == 'sqlite'
+            or ('Requires=' ~ ('mariadb' if forgejo_db_type == 'mariadb' else 'postgresql')) in __molecule_unit_text
+        quiet: true
+      vars:
+        __molecule_unit_text: '{{ __molecule_unit.content | b64decode }}'
+      when: __molecule_binary | bool
+
+    - name: Verify | Read the drop-in and the tmpfiles.d entry (package method)
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - /etc/systemd/system/forgejo.service.d/ansible.conf
+        - /etc/tmpfiles.d/forgejo.conf
+      register: __molecule_package_files
+      when: not __molecule_binary | bool
+
+    - name: Verify | Assert the package unit keeps app.ini read-only (package method)
+      ansible.builtin.assert:
+        that:
+          - "'ReadWritePaths=\n' in __molecule_package_files.results[0].content | b64decode"
+          - "'z /etc/forgejo/app.ini 0640 root forgejo' in __molecule_package_files.results[1].content | b64decode"
+        quiet: true
+      when: not __molecule_binary | bool
+
+    #
+    # Version (the restore took the binary instances back)
+    #
+
+    - name: Verify | Read the version
+      ansible.builtin.command:
+        argv: ["{{ '/usr/local/bin/forgejo' if __molecule_binary | bool else '/usr/bin/forgejo' }}", --version]
+      register: __molecule_version
+      changed_when: false
+
+    - name: Verify | Assert the restored release runs (binary method)
+      ansible.builtin.assert:
+        that:
+          - ('version ' ~ __molecule_previous_version ~ '+') in __molecule_version.stdout
+      when: __molecule_binary | bool
+
+    #
+    # Accounts, runner and restore
+    #
+
+    - name: Verify | Sign in as the admin user
+      ansible.builtin.uri:
+        url: '{{ __molecule_api }}/user'
+        unix_socket: '{{ __molecule_socket }}'
+        url_username: '{{ __molecule_admin }}'
+        url_password: '{{ __molecule_password }}'
+        force_basic_auth: true
+      register: __molecule_me
+
+    - name: Verify | Assert the admin user
+      ansible.builtin.assert:
+        that:
+          - __molecule_me.json.login == __molecule_admin
+          - __molecule_me.json.is_admin
+
+    - name: Verify | List the runners
+      ansible.builtin.uri:
+        url: '{{ __molecule_api }}/admin/actions/runners'
+        unix_socket: '{{ __molecule_socket }}'
+        url_username: '{{ __molecule_admin }}'
+        url_password: '{{ __molecule_password }}'
+        force_basic_auth: true
+      register: __molecule_runners
+
+    - name: Verify | Assert the runner shows up with the UUID derived from its secret
+      ansible.builtin.assert:
+        that:
+          - __molecule_runner | length == 1
+          - __molecule_runner[0].name == 'molecule-runner'
+          - "'docker' in __molecule_runner[0].labels"
+      vars:
+        __molecule_runner: >-
+          {{ (__molecule_runners.json.runners | default(__molecule_runners.json))
+             | selectattr('uuid', 'equalto', __molecule_runner_uuid) | list }}
+
+    - name: Verify | Look up the repository created after the restored set
+      ansible.builtin.uri:
+        url: '{{ __molecule_api }}/repos/{{ __molecule_admin }}/after-the-set'
+        unix_socket: '{{ __molecule_socket }}'
+        url_username: '{{ __molecule_admin }}'
+        url_password: '{{ __molecule_password }}'
+        force_basic_auth: true
+        status_code: [200, 404]
+      register: __molecule_after_the_set
+
+    - name: Verify | Assert the restore removed it
+      ansible.builtin.assert:
+        that:
+          - __molecule_after_the_set.status == 404
+
+    #
+    # Backup sets
+    #
+
+    - name: Verify | Find the backup sets
+      ansible.builtin.find:
+        paths: /var/backups/forgejo
+        file_type: directory
+        patterns: 'forgejo-*'
+      register: __molecule_sets
+
+    - name: Verify | Assert the sets of the run
+      ansible.builtin.assert:
+        that:
+          - __molecule_names | select('match', '^forgejo-scheduled-') | list | length == 1
+          - not __molecule_binary | bool
+            or __molecule_names | select('match', '^forgejo-' ~ (__molecule_previous_version | regex_escape) ~ '-')
+               | list | length == 1
+          - __molecule_names | reject('match', '^forgejo-scheduled-') | list | length >= 1
+        fail_msg: 'Backup sets: {{ __molecule_names }}'
+      vars:
+        __molecule_names: "{{ __molecule_sets.files | map(attribute='path') | map('basename') | list }}"
+
+    - name: Verify | Set the scheduled set fact
+      ansible.builtin.set_fact:
+        __molecule_scheduled_set: >-
+          {{ __molecule_sets.files | map(attribute='path') | select('search', 'scheduled') | first }}
+
+    - name: Verify | Stat the scheduled set
+      ansible.builtin.stat:
+        path: '{{ __molecule_scheduled_set }}'
+      register: __molecule_scheduled_set_stat
+
+    - name: Verify | Assert the scheduled set is closed
+      ansible.builtin.assert:
+        that:
+          - __molecule_scheduled_set_stat.stat.pw_name == 'root'
+          - __molecule_scheduled_set_stat.stat.mode == '0700'
+        quiet: true
+
+    - name: Verify | Stat the files of the scheduled set
+      ansible.builtin.stat:
+        path: '{{ __molecule_scheduled_set }}/{{ item }}'
+      loop: >-
+        {{ ['data.tar.gz', 'app.ini', 'VERSION']
+           + (['db.dump'] if forgejo_db_type == 'postgresql' else [])
+           + (['db.sql'] if forgejo_db_type == 'mariadb' else []) }}
+      register: __molecule_set_files
+
+    - name: Verify | Assert the scheduled set is complete
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.size > 0
+        quiet: true
+      loop: '{{ __molecule_set_files.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Verify | List the data archive of the scheduled set
+      ansible.builtin.command:
+        argv:
+          - tar
+          - -tzf
+          - '{{ __molecule_scheduled_set }}/data.tar.gz'
+      register: __molecule_archive
+      changed_when: false
+
+    - name: Verify | Assert the archive holds the data (SQLite database, host keys)
+      ansible.builtin.assert:
+        that:
+          - "'data/' in __molecule_archive.stdout_lines"
+          - forgejo_db_type != 'sqlite' or 'data/forgejo.db' in __molecule_archive.stdout_lines
+          - >-
+            forgejo_ssh_mode | default('openssh') != 'builtin'
+            or __molecule_archive.stdout_lines | select('match', '^data/ssh/') | list | length > 0
+        quiet: true
+
+    #
+    # Git over HTTP and SSH
+    #
+
+    - name: Verify | Create the test repositories
+      ansible.builtin.uri:
+        url: '{{ __molecule_api }}/user/repos'
+        unix_socket: '{{ __molecule_socket }}'
+        method: POST
+        url_username: '{{ __molecule_admin }}'
+        url_password: '{{ __molecule_password }}'
+        force_basic_auth: true
+        body_format: json
+        body:
+          name: '{{ item }}'
+        status_code: [201, 409]
+      loop:
+        - 'molecule-http'
+        - 'molecule-ssh'
+
+    - name: Verify | Read the public key of the test client
+      ansible.builtin.slurp:
+        src: /root/.ssh/molecule_forgejo.pub
+      register: __molecule_pubkey
+
+    # side_effect added the key after the restored set: the restore has to
+    # take it out of authorized_keys along with the database
+    - name: Verify | Read authorized_keys after the restore
+      ansible.builtin.slurp:
+        src: /var/lib/forgejo/.ssh/authorized_keys
+      register: __molecule_restored_keys
+      when:
+        - forgejo_ssh_mode | default('openssh') == 'openssh'
+        - forgejo_ssh_keys_method | default('file') == 'file'
+
+    - name: Verify | Assert the restore left no key of the replaced database
+      ansible.builtin.assert:
+        that:
+          - (__molecule_pubkey.content | b64decode | split)[1] not in (__molecule_restored_keys.content | b64decode)
+      when:
+        - forgejo_ssh_mode | default('openssh') == 'openssh'
+        - forgejo_ssh_keys_method | default('file') == 'file'
+
+    - name: Verify | Add the key of the test client
+      ansible.builtin.uri:
+        url: '{{ __molecule_api }}/user/keys'
+        unix_socket: '{{ __molecule_socket }}'
+        method: POST
+        url_username: '{{ __molecule_admin }}'
+        url_password: '{{ __molecule_password }}'
+        force_basic_auth: true
+        body_format: json
+        body:
+          title: 'molecule'
+          key: '{{ __molecule_pubkey.content | b64decode | trim }}'
+        status_code: [201, 422]
+
+    - name: Verify | Stat authorized_keys of the service user
+      ansible.builtin.stat:
+        path: /var/lib/forgejo/.ssh/authorized_keys
+      register: __molecule_authorized_keys
+
+    - name: Verify | Assert authorized_keys exists only with the file method
+      ansible.builtin.assert:
+        that:
+          - >-
+            __molecule_authorized_keys.stat.exists ==
+            (forgejo_ssh_mode | default('openssh') == 'openssh'
+             and forgejo_ssh_keys_method | default('file') == 'file')
+
+    # The socket instance has no TCP listener git could use
+    - name: Verify | Push and clone over HTTP
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          rm -rf /tmp/molecule-http /tmp/molecule-http-clone
+          mkdir /tmp/molecule-http
+          cd /tmp/molecule-http
+          {{ __molecule_git }} init -q
+          echo http > README
+          {{ __molecule_git }} add README
+          {{ __molecule_git }} commit -q -m http
+          {{ __molecule_git }} push -q "$URL" main
+          git clone -q "$URL" /tmp/molecule-http-clone
+          cat /tmp/molecule-http-clone/README
+        executable: /bin/bash
+      environment:
+        URL: >-
+          http://{{ __molecule_admin }}:{{ __molecule_password }}@127.0.0.1:3000/{{ __molecule_admin
+          }}/molecule-http.git
+      register: __molecule_http_git
+      changed_when: true
+      when: not __molecule_socket_enabled | bool
+
+    - name: Verify | Assert the HTTP clone holds the pushed commit
+      ansible.builtin.assert:
+        that:
+          - __molecule_http_git.stdout_lines[-1] == 'http'
+      when: not __molecule_socket_enabled | bool
+
+    # The package creates its user expired; the role removes the expiry for
+    # the system sshd and leaves the password locked
+    - name: Verify | Read the shadow entry of the package user
+      ansible.builtin.command:
+        argv: [getent, shadow, forgejo]
+      register: __molecule_shadow
+      changed_when: false
+      no_log: true
+      when:
+        - not __molecule_binary | bool
+        - forgejo_ssh_mode | default('openssh') == 'openssh'
+
+    - name: Verify | Assert the package user has no expiry and stays locked
+      ansible.builtin.assert:
+        that:
+          - (__molecule_shadow.stdout | split(':'))[7] == ''
+          - (__molecule_shadow.stdout | split(':'))[1] is match('^!')
+        quiet: true
+      when:
+        - not __molecule_binary | bool
+        - forgejo_ssh_mode | default('openssh') == 'openssh'
+
+    - name: Verify | Push and clone over SSH
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          rm -rf /tmp/molecule-ssh /tmp/molecule-ssh-clone
+          mkdir /tmp/molecule-ssh
+          cd /tmp/molecule-ssh
+          {{ __molecule_git }} init -q
+          echo ssh > README
+          {{ __molecule_git }} add README
+          {{ __molecule_git }} commit -q -m ssh
+          {{ __molecule_git }} push -q "$URL" main
+          git clone -q "$URL" /tmp/molecule-ssh-clone
+          cat /tmp/molecule-ssh-clone/README
+        executable: /bin/bash
+      environment:
+        URL: 'ssh://{{ __molecule_user }}@127.0.0.1:{{ __molecule_ssh_port }}/{{ __molecule_admin }}/molecule-ssh.git'
+        GIT_SSH_COMMAND: >-
+          ssh -i /root/.ssh/molecule_forgejo -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
+          -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
+      register: __molecule_ssh_git
+      changed_when: true
+
+    - name: Verify | Assert the SSH clone holds the pushed commit
+      ansible.builtin.assert:
+        that:
+          - __molecule_ssh_git.stdout_lines[-1] == 'ssh'
+
+    #
+    # Failure cases: nothing changes, Forgejo keeps running
+    #
+
+    - name: Verify | Stat the binary before the failure cases
+      ansible.builtin.stat:
+        path: "{{ '/usr/local/bin/forgejo' if __molecule_binary | bool else '/usr/bin/forgejo' }}"
+        checksum_algorithm: sha256
+      register: __molecule_binary_before
+
+    - name: Verify | Run the role with a malformed JWT secret
+      block:
+        - name: Verify | Include forgejo role for the failure case  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            forgejo_jwt_secret: 'too-short'  # pragma: allowlist secret
+
+        - name: Verify | Fail when the role passed
+          ansible.builtin.fail:
+            msg: 'The role passed: Run the role with a malformed JWT secret'
+      rescue:
+        - name: Verify | Assert the role failed for the expected reason
+          ansible.builtin.assert:
+            that:
+              - "'forgejo_jwt_secret must be 32 bytes in base64url' in __molecule_failure"
+            fail_msg: '{{ __molecule_failure }}'
+          vars:
+            # A failed loop reports its reasons per item
+            __molecule_failure: >-
+              {{ ansible_failed_result.msg | default('') }}
+              {{ ansible_failed_result.results | default([]) | map(attribute='msg', default='') | join(' ') }}
+
+    - name: Verify | Run the role with a runner secret that is not hexadecimal
+      block:
+        - name: Verify | Include forgejo role for the failure case  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            forgejo_actions_runners:
+              - name: 'bad-runner'
+                secret: 'not-hexadecimal-not-hexadecimal-not-hex'  # pragma: allowlist secret
+
+        - name: Verify | Fail when the role passed
+          ansible.builtin.fail:
+            msg: 'The role passed: Run the role with a runner secret that is not hexadecimal'
+      rescue:
+        - name: Verify | Assert the role failed for the expected reason
+          ansible.builtin.assert:
+            that:
+              - "'secret must be 40 hexadecimal characters' in __molecule_failure"
+            fail_msg: '{{ __molecule_failure }}'
+          vars:
+            # A failed loop reports its reasons per item
+            __molecule_failure: >-
+              {{ ansible_failed_result.msg | default('') }}
+              {{ ansible_failed_result.results | default([]) | map(attribute='msg', default='') | join(' ') }}
+
+    - name: Verify | Run the role with a binary that does not match its checksum
+      when: __molecule_binary | bool
+      block:
+        - name: Verify | Include forgejo role for the failure case  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            forgejo_version: '{{ __molecule_previous_version }}'
+            forgejo_checksum:
+              amd64: 'sha256:0000000000000000000000000000000000000000000000000000000000000000'
+              arm64: 'sha256:0000000000000000000000000000000000000000000000000000000000000000'
+
+        - name: Verify | Fail when the role passed
+          ansible.builtin.fail:
+            msg: 'The role passed: Run the role with a binary that does not match its checksum'
+      rescue:
+        - name: Verify | Assert the role failed for the expected reason
+          ansible.builtin.assert:
+            that:
+              - "'checksum' in __molecule_failure"
+            fail_msg: '{{ __molecule_failure }}'
+          vars:
+            # A failed loop reports its reasons per item
+            __molecule_failure: >-
+              {{ ansible_failed_result.msg | default('') }}
+              {{ ansible_failed_result.results | default([]) | map(attribute='msg', default='') | join(' ') }}
+
+    # A failing archive step must leave neither a set nor a partial
+    # directory; the update kind leaves Forgejo running
+    - name: Verify | Count the backup sets before the failing backup
+      ansible.builtin.find:
+        paths: /var/backups/forgejo
+        file_type: directory
+        hidden: true
+        patterns: ['forgejo-*', '.partial-*']
+      register: __molecule_sets_before
+
+    - name: Verify | Create the directory of the failing tar
+      ansible.builtin.file:
+        path: /tmp/molecule-failbin
+        state: directory
+        mode: '0755'
+
+    - name: Verify | Put a failing tar in front of the PATH
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          echo 'tar: simulated failure' >&2
+          exit 2
+        dest: /tmp/molecule-failbin/tar
+        mode: '0755'
+
+    - name: Verify | Run the backup script with the failing tar
+      ansible.builtin.command:
+        argv: [/usr/local/bin/forgejo-backup, update]
+      environment:
+        PATH: '/tmp/molecule-failbin:{{ ansible_env.PATH }}'
+      register: __molecule_failed_backup
+      changed_when: false
+      failed_when: __molecule_failed_backup.rc == 0
+
+    - name: Verify | Count the backup sets after the failing backup
+      ansible.builtin.find:
+        paths: /var/backups/forgejo
+        file_type: directory
+        hidden: true
+        patterns: ['forgejo-*', '.partial-*']
+      register: __molecule_sets_after
+
+    - name: Verify | Assert the failing backup left no set behind
+      ansible.builtin.assert:
+        that:
+          - __molecule_sets_after.files | map(attribute='path') | sort
+            == __molecule_sets_before.files | map(attribute='path') | sort
+          - "'simulated failure' in __molecule_failed_backup.stderr"
+        fail_msg: >-
+          Before: {{ __molecule_sets_before.files | map(attribute='path') | list }};
+          after: {{ __molecule_sets_after.files | map(attribute='path') | list }};
+          {{ __molecule_failed_backup.stderr }}
+
+    # A set with VERSION but without data.tar.gz (and the dump): the role
+    # has to refuse it before it stops Forgejo or removes anything
+    - name: Verify | Set the incomplete set fact
+      ansible.builtin.set_fact:
+        __molecule_incomplete_set: >-
+          forgejo-{{ __molecule_version.stdout | regex_search('version ([0-9]+\.[0-9]+\.[0-9]+)', '\1') | first
+          }}-20000101T000000
+
+    - name: Verify | Create the directory of the incomplete set
+      ansible.builtin.file:
+        path: '/var/backups/forgejo/{{ __molecule_incomplete_set }}'
+        state: directory
+        mode: '0700'
+
+    - name: Verify | Create the incomplete set
+      ansible.builtin.copy:
+        content: "{{ __molecule_incomplete_set | regex_replace('^forgejo-(.*)-[0-9T]+$', '\\1') }}\n"
+        dest: '/var/backups/forgejo/{{ __molecule_incomplete_set }}/VERSION'
+        mode: '0600'
+
+    - name: Verify | Run the role with the restore of the incomplete set
+      block:
+        - name: Verify | Include forgejo role for the failure case  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            forgejo_version: '{{ __molecule_previous_version }}'
+            forgejo_checksum: '{{ __molecule_previous_checksum }}'
+            forgejo_update_restore: '{{ __molecule_incomplete_set }}'
+
+        - name: Verify | Fail when the role passed
+          ansible.builtin.fail:
+            msg: 'The role passed: Run the role with the restore of the incomplete set'
+      rescue:
+        - name: Verify | Assert the role failed for the expected reason
+          ansible.builtin.assert:
+            that:
+              - "'lacks data.tar.gz' in __molecule_failure"
+            fail_msg: '{{ __molecule_failure }}'
+          vars:
+            # A failed loop reports its reasons per item
+            __molecule_failure: >-
+              {{ ansible_failed_result.msg | default('') }}
+              {{ ansible_failed_result.results | default([]) | map(attribute='msg', default='') | join(' ') }}
+
+    - name: Verify | Stat the data directory and the update marker after the refused restore
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /var/lib/forgejo/data
+        - /run/forgejo-update-in-progress
+      register: __molecule_after_refused
+
+    - name: Verify | Count the backup sets after the refused restore
+      ansible.builtin.find:
+        paths: /var/backups/forgejo
+        file_type: directory
+        hidden: true
+        patterns: ['forgejo-*', '.partial-*']
+      register: __molecule_sets_refused
+
+    - name: Verify | Assert the refused restore changed nothing
+      ansible.builtin.assert:
+        that:
+          - __molecule_after_refused.results[0].stat.isdir | default(false)
+          - not __molecule_after_refused.results[1].stat.exists
+          # The sets of before plus the incomplete one, no pre-update set
+          - __molecule_sets_refused.matched == __molecule_sets_before.matched + 1
+
+    - name: Verify | Remove the incomplete set
+      ansible.builtin.file:
+        path: '/var/backups/forgejo/{{ __molecule_incomplete_set }}'
+        state: absent
+
+    - name: Verify | Stat the binary after the failure cases
+      ansible.builtin.stat:
+        path: "{{ '/usr/local/bin/forgejo' if __molecule_binary | bool else '/usr/bin/forgejo' }}"
+        checksum_algorithm: sha256
+      register: __molecule_binary_after
+
+    - name: Verify | Assert the binary is unchanged and Forgejo still runs
+      ansible.builtin.assert:
+        that:
+          - __molecule_binary_after.stat.checksum == __molecule_binary_before.stat.checksum
+
+    - name: Verify | Check Forgejo still runs
+      ansible.builtin.command:
+        argv: [systemctl, is-active, forgejo.service]
+      changed_when: false
+
+    #
+    # Package account unlocked for UsePAM no (forgejo_ssh_unlock_account)
+    #
+
+    - name: Verify | Run the role with the unlocked package account  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        forgejo_ssh_unlock_account: true
+      when: not __molecule_binary | bool
+
+    - name: Verify | Read the shadow entry of the unlocked package user
+      ansible.builtin.command:
+        argv: [getent, shadow, forgejo]
+      register: __molecule_shadow_unlocked
+      changed_when: false
+      no_log: true
+      when: not __molecule_binary | bool
+
+    - name: Verify | Assert the package user has the password field '*' and no expiry
+      ansible.builtin.assert:
+        that:
+          - (__molecule_shadow_unlocked.stdout | split(':'))[1] == '*'
+          - (__molecule_shadow_unlocked.stdout | split(':'))[7] == ''
+        quiet: true
+      when: not __molecule_binary | bool

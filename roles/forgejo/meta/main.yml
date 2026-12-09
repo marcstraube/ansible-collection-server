@@ -1,0 +1,31 @@
+---
+galaxy_info:
+  author: Marc Straube
+  description: Install, configure, back up and update the Forgejo Git forge
+  license: MIT
+  min_ansible_version: '2.19'
+
+  platforms:
+    - name: ArchLinux
+      versions:
+        - all
+
+    - name: Debian
+      versions:
+        - trixie
+
+    - name: EL
+      versions:
+        - all
+
+  galaxy_tags:
+    - forgejo
+    - gitea
+    - git
+    - forge
+    - scm
+    - development
+    - actions
+    - ci
+
+dependencies: []

@@ -1,0 +1,17 @@
+---
+#
+# forgejo — Debian
+#
+
+# Packages Forgejo needs besides its binary
+__forgejo_packages:
+  - git
+
+# No distribution package: the binary method only
+__forgejo_package: ''
+
+# Socket of a MariaDB server of the distribution
+__forgejo_mariadb_socket: '/run/mysqld/mysqld.sock'
+
+# Service user of the binary method when forgejo_user is empty
+__forgejo_default_user: 'git'

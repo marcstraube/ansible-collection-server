@@ -1,0 +1,63 @@
+{{ ansible_managed | comment }}
+
+[Unit]
+Description=Forgejo
+Documentation=https://forgejo.org/docs/latest/
+After=network-online.target
+Wants=network-online.target
+{% if __forgejo_db_service | default('') | length > 0 %}
+Requires={{ __forgejo_db_service }}
+After={{ __forgejo_db_service }}
+{% endif %}
+
+[Service]
+Type=simple
+User={{ __forgejo_user }}
+Group={{ __forgejo_group }}
+WorkingDirectory={{ __forgejo_work_dir }}
+ExecStart={{ __forgejo_binary }} web --config {{ __forgejo_config_file }}
+Restart=always
+RestartSec=2s
+Environment=USER={{ __forgejo_user }} HOME={{ __forgejo_work_dir }} FORGEJO_WORK_DIR={{ __forgejo_work_dir }}
+# Holds the HTTP socket when Forgejo listens on one
+RuntimeDirectory=forgejo
+RuntimeDirectoryMode=0755
+UMask=0027
+
+# Sandboxing: the work directory (repositories, data, ~/.ssh) is the only
+# writable path; app.ini and the secret files stay read-only. No
+# MemoryDenyWriteExecute: the commit search needs writable and executable
+# memory.
+NoNewPrivileges=true
+{% if __forgejo_privileged_port | bool %}
+# The HTTP or the built-in SSH listener is a port below 1024
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+{% else %}
+CapabilityBoundingSet=
+AmbientCapabilities=
+{% endif %}
+ProtectSystem=strict
+ReadWritePaths={{ __forgejo_work_dir }}
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RemoveIPC=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

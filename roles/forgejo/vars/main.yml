@@ -1,0 +1,265 @@
+---
+#
+# forgejo — Shared Variables
+#
+
+# Release architecture per machine architecture (ansible_facts['architecture'])
+__forgejo_architectures:
+  x86_64: 'amd64'
+  aarch64: 'arm64'
+
+__forgejo_arch: "{{ __forgejo_architectures[ansible_facts['architecture']] | default('') }}"
+
+# Service user and group derived from the install method
+__forgejo_user: >-
+  {{ forgejo_user if forgejo_user | length > 0
+     else ('forgejo' if forgejo_install_method == 'package' else __forgejo_default_user) }}
+__forgejo_group: '{{ forgejo_group if forgejo_group | length > 0 else __forgejo_user }}'
+
+# The unit of the package sets the work directory to 0755 on every start
+# (StateDirectory=forgejo); the role keeps that mode there instead of
+# fighting it
+__forgejo_work_dir_mode: "{{ '0755' if forgejo_install_method == 'package' else '0750' }}"
+
+# Home and work directory of the service user
+__forgejo_work_dir: '/var/lib/forgejo'
+__forgejo_data_dir: '{{ __forgejo_work_dir }}/data'
+__forgejo_custom_dir: '{{ __forgejo_work_dir }}/custom'
+__forgejo_ssh_dir: '{{ __forgejo_work_dir }}/.ssh'
+
+# Configuration: app.ini and the secret files it references
+__forgejo_config_dir: '/etc/forgejo'
+__forgejo_config_file: '{{ __forgejo_config_dir }}/app.ini'
+__forgejo_secrets_dir: '{{ __forgejo_config_dir }}/secrets'
+
+# Binary per install method; the binary method installs to the path
+# upstream recommends, which authorized_keys and the Git hooks reference
+__forgejo_binary: "{{ '/usr/bin/forgejo' if forgejo_install_method == 'package' else '/usr/local/bin/forgejo' }}"
+
+# Unit: the role's own for the binary method, the package's with a drop-in
+# for the package method
+__forgejo_service_name: 'forgejo.service'
+__forgejo_unit_file: '/etc/systemd/system/{{ __forgejo_service_name }}'
+__forgejo_dropin_file: '/etc/systemd/system/{{ __forgejo_service_name }}.d/ansible.conf'
+
+# tmpfiles.d entry that replaces the package's (same file name), so the
+# boot does not make app.ini writable for Forgejo again
+__forgejo_tmpfiles_file: '/etc/tmpfiles.d/forgejo.conf'
+
+# Runtime directory of the unit and the HTTP socket in it
+__forgejo_runtime_dir: '/run/forgejo'
+__forgejo_http_socket: '{{ __forgejo_runtime_dir }}/forgejo.sock'
+
+# Backup script and the units that run it on a schedule
+__forgejo_backup_script: '/usr/local/bin/forgejo-backup'
+
+# Lock file every run of the backup script holds, and the marker the role
+# keeps while an update or a restore replaces the binary or the data: a
+# scheduled set refuses to start then
+__forgejo_backup_lock: '/run/forgejo-backup.lock'
+__forgejo_update_marker: '/run/forgejo-update-in-progress'
+__forgejo_backup_service_name: 'forgejo-backup.service'
+__forgejo_backup_timer_name: 'forgejo-backup.timer'
+
+# Registered runners: one file per runner with a digest of its settings,
+# so a run registers only new or changed runners
+__forgejo_runners_state_dir: '/var/lib/forgejo-ansible/runners'
+
+# Addresses of a database server on the host itself
+__forgejo_loopback_hosts:
+  - 'localhost'
+  - '127.0.0.1'
+  - '::1'
+
+# The database server runs on this host: a loopback address or a socket
+__forgejo_db_local: >-
+  {{ forgejo_db_type != 'sqlite'
+     and (forgejo_db_host in __forgejo_loopback_hosts or forgejo_db_host is match('/')) }}
+
+# Port per database type
+__forgejo_db_default_ports:
+  postgresql: 5432
+  mariadb: 3306
+__forgejo_db_port: >-
+  {{ forgejo_db_port if forgejo_db_port | string | length > 0
+     else __forgejo_db_default_ports[forgejo_db_type] | default('') }}
+
+# Socket the MariaDB connection uses: the path in forgejo_db_host, or the
+# socket of the platform for 'localhost' (the convention of the MySQL
+# clients); empty for TCP
+__forgejo_mariadb_db_socket: >-
+  {{ forgejo_db_host if forgejo_db_host is match('/')
+     else (__forgejo_mariadb_socket if forgejo_db_host == 'localhost' else '') }}
+
+# Socket directory of PostgreSQL for the postgres user, when
+# forgejo_db_host is one
+__forgejo_pg_socket_dir: "{{ forgejo_db_host if forgejo_db_host is match('/') else '' }}"
+
+# Account host of the database user on MariaDB: socket connections log in
+# as 'localhost', TCP connections with the loopback address
+__forgejo_mariadb_user_host: >-
+  {{ 'localhost' if __forgejo_mariadb_db_socket | length > 0 else forgejo_db_host }}
+
+# [database] of app.ini per type
+__forgejo_db_types:
+  postgresql: 'postgres'
+  mariadb: 'mysql'
+  sqlite: 'sqlite3'
+
+# HOST of [database]: host:port, or the socket (MariaDB: path; PostgreSQL:
+# socket directory, the port names the socket file)
+__forgejo_db_config_host: >-
+  {{ (__forgejo_mariadb_db_socket if __forgejo_mariadb_db_socket | length > 0
+      else (forgejo_db_host if ':' not in forgejo_db_host else '[' ~ forgejo_db_host ~ ']') ~ ':' ~ __forgejo_db_port)
+     if forgejo_db_type == 'mariadb'
+     else (forgejo_db_host if forgejo_db_host is match('/')
+           else ((forgejo_db_host if ':' not in forgejo_db_host else '[' ~ forgejo_db_host ~ ']')
+                 ~ ':' ~ __forgejo_db_port)) }}
+
+# SSL_MODE of [database] per type and forgejo_db_tls
+__forgejo_db_ssl_modes:
+  postgresql: "{{ 'verify-full' if forgejo_db_tls | bool else 'disable' }}"
+  mariadb: "{{ 'true' if forgejo_db_tls | bool else 'false' }}"
+
+# Unit names of a database server on this host
+__forgejo_db_unit_patterns:
+  postgresql: '^postgresql(-[0-9]+)?\.service$'
+  mariadb: '^mariadb\.service$'
+__forgejo_db_unit_globs:
+  postgresql: 'postgresql*.service'
+  mariadb: 'mariadb.service'
+
+# Secret files: name in the secrets directory, value, and the app.ini
+# option that references it
+__forgejo_secret_files: >-
+  {{ [{'name': 'secret_key', 'value': forgejo_secret_key},
+      {'name': 'internal_token', 'value': forgejo_internal_token},
+      {'name': 'jwt_secret', 'value': forgejo_jwt_secret},
+      {'name': 'lfs_jwt_secret', 'value': forgejo_lfs_jwt_secret}]
+     + ([{'name': 'db_password', 'value': forgejo_db_password}] if forgejo_db_type != 'sqlite' else [])
+     + ([{'name': 'mailer_password', 'value': forgejo_mailer_password}]
+        if forgejo_mailer_enabled | bool and forgejo_mailer_password | length > 0 else []) }}
+
+# app.ini keys the role owns and forgejo_config_extra must not set
+__forgejo_reserved_config:
+  DEFAULT: ['RUN_USER', 'WORK_PATH']
+  security: ['INSTALL_LOCK', 'SECRET_KEY', 'SECRET_KEY_URI', 'INTERNAL_TOKEN', 'INTERNAL_TOKEN_URI']
+  oauth2: ['JWT_SECRET', 'JWT_SECRET_URI']
+  server: ['LFS_JWT_SECRET', 'LFS_JWT_SECRET_URI', 'APP_DATA_PATH', 'LFS_CONTENT_PATH']
+  database: ['PASSWD', 'PASSWD_URI']
+  mailer: ['PASSWD', 'PASSWD_URI', 'PASSWORD', 'PASSWORD_URI']
+  # The backup and the doctor checks expect the repositories and the LFS
+  # objects below the data directory
+  repository: ['ROOT']
+  lfs: ['PATH']
+
+# Pattern of the backup set names: the version is the first group
+__forgejo_set_pattern: '^forgejo-(?:scheduled-)?([0-9]+\.[0-9]+\.[0-9]+)-[0-9]{8}T[0-9]{6}$'
+
+# Public URL and SSH host name with their defaults
+__forgejo_root_url: "{{ forgejo_root_url if forgejo_root_url | length > 0 else 'https://' ~ forgejo_domain ~ '/' }}"
+__forgejo_ssh_domain: "{{ forgejo_ssh_domain if forgejo_ssh_domain | length > 0 else forgejo_domain }}"
+
+# app.ini from the role variables, before forgejo_config_extra; DEFAULT
+# holds the keys before the first section. Secrets only appear as file://
+# URIs.
+__forgejo_config:
+  DEFAULT:
+    APP_NAME: '{{ forgejo_app_name }}'
+    RUN_USER: '{{ __forgejo_user }}'
+    RUN_MODE: 'prod'
+    WORK_PATH: '{{ __forgejo_work_dir }}'
+  server: >-  # pragma: allowlist secret
+    {{ {'DOMAIN': forgejo_domain,
+        'ROOT_URL': __forgejo_root_url,
+        'APP_DATA_PATH': __forgejo_data_dir,
+        'LFS_START_SERVER': forgejo_lfs_enabled | bool,
+        'LFS_JWT_SECRET_URI': 'file://' ~ __forgejo_secrets_dir ~ '/lfs_jwt_secret',
+        'DISABLE_SSH': false,
+        'SSH_DOMAIN': __forgejo_ssh_domain,
+        'SSH_PORT': forgejo_ssh_port | int,
+        'START_SSH_SERVER': forgejo_ssh_mode == 'builtin',
+        'SSH_CREATE_AUTHORIZED_KEYS_FILE': forgejo_ssh_mode == 'openssh' and forgejo_ssh_keys_method == 'file'}
+       | combine({'PROTOCOL': 'http+unix',
+                  'HTTP_ADDR': __forgejo_http_socket,
+                  'UNIX_SOCKET_PERMISSION': forgejo_http_socket_permission | string}
+                 if forgejo_http_socket_enabled | bool else
+                 {'PROTOCOL': 'http',
+                  'HTTP_ADDR': forgejo_http_addr,
+                  'HTTP_PORT': forgejo_http_port | int})
+       | combine({'SSH_LISTEN_PORT': forgejo_ssh_port | int}
+                 if forgejo_ssh_mode == 'builtin' else {})
+       | combine({'SSH_LISTEN_HOST': forgejo_ssh_listen_addr}
+                 if forgejo_ssh_mode == 'builtin' and forgejo_ssh_listen_addr | length > 0 else {}) }}
+  database: >-
+    {{ {'DB_TYPE': __forgejo_db_types[forgejo_db_type] | default('')}
+       | combine({'PATH': __forgejo_data_dir ~ '/forgejo.db'}
+                 if forgejo_db_type == 'sqlite' else
+                 {'HOST': __forgejo_db_config_host,
+                  'NAME': forgejo_db_name,
+                  'USER': forgejo_db_user,
+                  'PASSWD_URI': 'file://' ~ __forgejo_secrets_dir ~ '/db_password',
+                  'SSL_MODE': __forgejo_db_ssl_modes[forgejo_db_type] | default('disable')})
+       | combine({'CHARSET_COLLATION': 'utf8mb4_bin'} if forgejo_db_type == 'mariadb' else {}) }}
+  security:
+    INSTALL_LOCK: true
+    SECRET_KEY_URI: 'file://{{ __forgejo_secrets_dir }}/secret_key'  # pragma: allowlist secret
+    INTERNAL_TOKEN_URI: 'file://{{ __forgejo_secrets_dir }}/internal_token'
+  oauth2:
+    JWT_SECRET_URI: 'file://{{ __forgejo_secrets_dir }}/jwt_secret'  # pragma: allowlist secret
+  service:
+    DISABLE_REGISTRATION: '{{ not forgejo_registration_enabled | bool }}'
+    REQUIRE_SIGNIN_VIEW: '{{ forgejo_require_signin_view | bool }}'
+    ENABLE_NOTIFY_MAIL: '{{ forgejo_mailer_enabled | bool }}'
+  mailer: >-  # pragma: allowlist secret
+    {{ {'ENABLED': forgejo_mailer_enabled | bool}
+       | combine({'PROTOCOL': forgejo_mailer_protocol,
+                  'SMTP_ADDR': forgejo_mailer_smtp_addr,
+                  'SMTP_PORT': forgejo_mailer_smtp_port | int,
+                  'FROM': forgejo_mailer_from,
+                  'USER': forgejo_mailer_user}
+                 if forgejo_mailer_enabled | bool else {})
+       | combine({'PASSWD_URI': 'file://' ~ __forgejo_secrets_dir ~ '/mailer_password'}
+                 if forgejo_mailer_enabled | bool and forgejo_mailer_password | length > 0 else {}) }}
+  log:
+    MODE: 'console'
+    LEVEL: 'Info'
+  actions:
+    ENABLED: '{{ forgejo_actions_enabled | bool }}'
+    DEFAULT_ACTIONS_URL: '{{ forgejo_actions_default_url }}'
+  cron.update_checker:
+    ENABLED: '{{ forgejo_update_checker_enabled | bool }}'
+
+# A listener on a port below 1024 needs CAP_NET_BIND_SERVICE
+__forgejo_privileged_port: >-
+  {{ (not forgejo_http_socket_enabled | bool and forgejo_http_port | int < 1024)
+     or (forgejo_ssh_mode == 'builtin' and forgejo_ssh_port | int < 1024) }}
+
+# Command prefix that runs the Forgejo binary as the service user with the
+# environment of the unit
+__forgejo_cli:
+  - runuser
+  - '-u'
+  - '{{ __forgejo_user }}'
+  - '--'
+  - env
+  - 'HOME={{ __forgejo_work_dir }}'
+  - 'USER={{ __forgejo_user }}'
+  - 'FORGEJO_WORK_DIR={{ __forgejo_work_dir }}'
+  - '{{ __forgejo_binary }}'
+  - '--config'
+  - '{{ __forgejo_config_file }}'
+  - '--work-path'
+  - '{{ __forgejo_work_dir }}'
+
+# Downloaded releases of the binary method, checked against
+# forgejo_checksum before the service stops for an update; the installed
+# binary is a copy of one of them
+__forgejo_release_dir: '/usr/local/lib/forgejo'
+__forgejo_release_file: 'forgejo-{{ forgejo_version }}-linux-{{ __forgejo_arch }}'
+
+# Address the role reaches the HTTP listener on (health check, tests)
+__forgejo_local_http_host: >-
+  {{ '127.0.0.1' if forgejo_http_addr in ['0.0.0.0', '']
+     else ('[::1]' if forgejo_http_addr == '::'
+           else ('[' ~ forgejo_http_addr ~ ']' if ':' in forgejo_http_addr else forgejo_http_addr)) }}
