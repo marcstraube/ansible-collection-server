@@ -71,6 +71,42 @@ the `custom_config` of a vhost:
 </Directory>
 ```
 
+### `nginx` — the role loads the modules of `nginx_modules`
+
+`nginx.conf` now loads every module of `nginx_modules` with a `load_module`
+line of its own. A module that a `load_module` line in `nginx_extra_config`
+already loads, as the README described before, is left to that line: nginx
+refuses a module loaded twice. The same holds for the module of a single
+snippet of the packages that `nginx_extra_config` includes, and for the
+snippets a narrower wildcard such as `mod-http-*.conf` matches. An `include`
+of every snippet (`*.conf`) loads every installed module, so with such an
+include the role loads no module itself. The role warns about such a line on
+every run.
+
+#### Required action
+
+Remove the `load_module` lines of the modules in `nginx_modules` from
+`nginx_extra_config`, and an `include` of the module snippets
+(`include /usr/share/nginx/modules/*.conf;` on EL,
+`include /etc/nginx/modules-enabled/*.conf;` on Debian,
+`include modules.d/*.conf;` on Arch Linux, a single snippet or a narrower
+wildcard). Remove as
+well any other source that loads a module of `nginx_modules` and that the
+role does not detect, such as a snippet directory of your own that
+`nginx_extra_config` includes, or a `load_module` after a quoted `#` on the
+same line; otherwise `nginx -t` fails with "module already loaded":
+
+```yaml
+# Before
+nginx_modules:
+  - 'stream'
+nginx_extra_config: 'load_module /usr/lib/nginx/modules/ngx_stream_module.so;'
+
+# After
+nginx_modules:
+  - 'stream'
+```
+
 ## v1.2.0 - 2026-12-04
 
 ### `nginx` — the role serves the ACME challenge on hosts with certbot

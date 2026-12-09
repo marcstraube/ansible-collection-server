@@ -166,6 +166,29 @@
   tags:
     - always
 
+# Before the role loaded the modules of nginx_modules, a load_module line or
+# an include of the package's module snippets in nginx_extra_config did.
+# nginx refuses a module loaded twice, so the role leaves a module loaded
+# there to it, and asks for the line's removal.
+- name: Main | Warn about modules nginx_extra_config loads
+  ansible.builtin.debug:
+    msg: >-
+      nginx_extra_config loads {{ __nginx_modules_twice | join(', ') }} of
+      nginx_modules, which the role loads itself. Remove the
+      {{ 'include of the module snippets with a wildcard'
+         if __nginx_modules_snippets_included | bool
+         else 'load_module line or the include of the module snippet' }} from
+      nginx_extra_config; until then the role leaves the module to it.
+  vars:
+    __nginx_modules_twice: >-
+      {{ __nginx_modules_files if __nginx_modules_snippets_included | bool
+         else __nginx_modules_files | select('in', __nginx_modules_extra_loaded) | list }}
+  when:
+    - nginx_enabled | bool
+    - __nginx_modules_twice | length > 0
+  tags:
+    - always
+
 - name: Main | Import install tasks
   ansible.builtin.import_tasks: install.yml
   when: nginx_enabled | bool

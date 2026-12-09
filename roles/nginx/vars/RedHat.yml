@@ -12,6 +12,7 @@ __nginx_user: 'nginx'
 __nginx_group: 'nginx'
 __nginx_default_root: '/usr/share/nginx/html'
 __nginx_htpasswd_package: 'httpd-tools'
+__nginx_modules_dir: '/usr/lib64/nginx/modules'
 
 # Installed packages a targeted update moves along (nginx, nginx-core,
 # nginx-filesystem, dynamic modules)
@@ -33,3 +34,13 @@ __nginx_selinux_default_ports:
 # file contexts of nginx_writable_paths (sefcontext)
 __nginx_selinux_packages:
   - policycoreutils-python-utils
+
+# Module snippets of the packages (directory and file), which a wildcard
+# include in nginx_extra_config may match
+__nginx_module_snippet_files:
+  - 'modules/mod-http-geoip.conf'
+  - 'modules/mod-http-image-filter.conf'
+  - 'modules/mod-http-perl.conf'
+  - 'modules/mod-http-xslt-filter.conf'
+  - 'modules/mod-mail.conf'
+  - 'modules/mod-stream.conf'

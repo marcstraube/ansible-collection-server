@@ -558,6 +558,282 @@
         name: nginx
         state: reloaded
 
+# Before the role loaded the modules of nginx_modules, the README had them
+# loaded with a load_module line in nginx_extra_config. nginx refuses a
+# module loaded twice, so the role leaves such a module to that line: the
+# run passes the configuration test and nginx.conf loads the module once.
+# The same holds for two load_module directives on one line and for an
+# included single module snippet of a package, or the snippets a narrow
+# wildcard matches; an include of every snippet ('*.conf') loads every
+# module. nginx -T shows that the effective configuration still loads each
+# module. A newly installed module package restarts nginx, so this play runs
+# before the rollback, whose restarts verify.yml counts, and removes the
+# module packages converge.yml does not install.
+- name: Side Effect | Module loaded in nginx_extra_config
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __side_effect_stream_module: >-
+      {{ '/usr/lib64/nginx/modules/ngx_stream_module.so'
+         if ansible_facts['os_family'] == 'RedHat'
+         else '/usr/lib/nginx/modules/ngx_stream_module.so' }}
+    __side_effect_mail_module: "{{ __side_effect_stream_module | replace('stream', 'mail') }}"
+    __side_effect_module_snippets: >-
+      {{ {'RedHat': '/usr/share/nginx/modules/*.conf',
+          'Debian': '/etc/nginx/modules-enabled/*.conf'}[ansible_facts['os_family']]
+         | default('modules.d/*.conf') }}
+    __side_effect_module_snippet: >-
+      {{ {'RedHat': '/usr/share/nginx/modules/mod-stream.conf',
+          'Debian': '/etc/nginx/modules-enabled/50-mod-stream.conf'}[ansible_facts['os_family']]
+         | default('modules.d/10-stream.conf') }}
+    __side_effect_module_snippets_narrow: >-
+      {{ {'RedHat': '/usr/share/nginx/modules/mod-http-*.conf',
+          'Debian': '/etc/nginx/modules-enabled/50-mod-http-*.conf'}[ansible_facts['os_family']]
+         | default('modules.d/20-*.conf') }}
+
+  tasks:
+    - name: Side Effect | Include nginx role with the module loaded in nginx_extra_config  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        nginx_enabled: true
+        nginx_modules:
+          - 'stream'
+        nginx_extra_config: 'load_module {{ __side_effect_stream_module }};'
+
+    - name: Side Effect | Reload nginx with the module loaded in nginx_extra_config
+      ansible.builtin.meta: flush_handlers
+
+    - name: Side Effect | Read nginx.conf with the module loaded in nginx_extra_config
+      ansible.builtin.slurp:
+        src: /etc/nginx/nginx.conf
+      register: __side_effect_module_conf
+
+    - name: Side Effect | Assert nginx.conf loads the module once, through nginx_extra_config
+      ansible.builtin.assert:
+        that:
+          - __side_effect_module_lines == ['load_module ' ~ __side_effect_stream_module ~ ';']
+        fail_msg: 'Unexpected load_module lines in nginx.conf: {{ __side_effect_module_lines | to_json }}'
+        success_msg: 'A module nginx_extra_config loads is loaded once'
+      vars:
+        __side_effect_module_lines: >-
+          {{ (__side_effect_module_conf.content | b64decode).splitlines()
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    - name: Side Effect | Include nginx role with two modules loaded on one line  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        nginx_enabled: true
+        nginx_modules:
+          - 'stream'
+          - 'mail'
+        nginx_extra_config: >-
+          load_module {{ __side_effect_stream_module }}; load_module {{ __side_effect_mail_module }};
+
+    - name: Side Effect | Reload nginx with two modules loaded on one line
+      ansible.builtin.meta: flush_handlers
+
+    - name: Side Effect | Read nginx.conf with two modules loaded on one line
+      ansible.builtin.slurp:
+        src: /etc/nginx/nginx.conf
+      register: __side_effect_module_conf
+
+    - name: Side Effect | Assert nginx.conf loads both modules once, through nginx_extra_config
+      ansible.builtin.assert:
+        that:
+          - >-
+            __side_effect_module_lines == ['load_module ' ~ __side_effect_stream_module
+            ~ '; load_module ' ~ __side_effect_mail_module ~ ';']
+        fail_msg: 'Unexpected load_module lines in nginx.conf: {{ __side_effect_module_lines | to_json }}'
+        success_msg: 'Two modules loaded on one line of nginx_extra_config are loaded once'
+      vars:
+        __side_effect_module_lines: >-
+          {{ (__side_effect_module_conf.content | b64decode).splitlines()
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    - name: Side Effect | Read the effective configuration with two modules loaded on one line
+      ansible.builtin.command:
+        cmd: nginx -T
+      register: __side_effect_module_effective
+      changed_when: false
+
+    - name: Side Effect | Assert the effective configuration loads stream and mail with two modules loaded on one line
+      ansible.builtin.assert:
+        that:
+          - __side_effect_module_effective_lines | select('search', 'ngx_stream_module\.so') | list | length > 0
+          - __side_effect_module_effective_lines | select('search', 'ngx_mail_module\.so') | list | length > 0
+        fail_msg: 'Unexpected load_module lines of nginx -T: {{ __side_effect_module_effective_lines | to_json }}'
+        success_msg: 'The effective configuration loads stream and mail with two modules loaded on one line'
+      vars:
+        __side_effect_module_effective_lines: >-
+          {{ __side_effect_module_effective.stdout_lines
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    - name: Side Effect | Include nginx role with the module snippets included  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        nginx_enabled: true
+        nginx_modules:
+          - 'stream'
+          - 'mail'
+        nginx_extra_config: 'include {{ __side_effect_module_snippets }};'
+
+    - name: Side Effect | Reload nginx with the module snippets included
+      ansible.builtin.meta: flush_handlers
+
+    - name: Side Effect | Read nginx.conf with the module snippets included
+      ansible.builtin.slurp:
+        src: /etc/nginx/nginx.conf
+      register: __side_effect_module_conf
+
+    - name: Side Effect | Assert nginx.conf leaves the modules to the snippets
+      ansible.builtin.assert:
+        that:
+          - __side_effect_module_lines | length == 0
+          - ('include ' ~ __side_effect_module_snippets ~ ';') in __side_effect_module_conf_text
+        fail_msg: 'Unexpected load_module lines in nginx.conf: {{ __side_effect_module_lines | to_json }}'
+        success_msg: 'With the module snippets included the role loads no module itself'
+      vars:
+        __side_effect_module_conf_text: '{{ __side_effect_module_conf.content | b64decode }}'
+        __side_effect_module_lines: >-
+          {{ __side_effect_module_conf_text.splitlines()
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    - name: Side Effect | Read the effective configuration with the module snippets included
+      ansible.builtin.command:
+        cmd: nginx -T
+      register: __side_effect_module_effective
+      changed_when: false
+
+    - name: Side Effect | Assert the effective configuration loads stream and mail with the module snippets included
+      ansible.builtin.assert:
+        that:
+          - __side_effect_module_effective_lines | select('search', 'ngx_stream_module\.so') | list | length > 0
+          - __side_effect_module_effective_lines | select('search', 'ngx_mail_module\.so') | list | length > 0
+        fail_msg: 'Unexpected load_module lines of nginx -T: {{ __side_effect_module_effective_lines | to_json }}'
+        success_msg: 'The effective configuration loads stream and mail with the module snippets included'
+      vars:
+        __side_effect_module_effective_lines: >-
+          {{ __side_effect_module_effective.stdout_lines
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    - name: Side Effect | Include nginx role with a single module snippet included  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        nginx_enabled: true
+        nginx_modules:
+          - 'stream'
+          - 'mail'
+        nginx_extra_config: 'include {{ __side_effect_module_snippet }};'
+
+    - name: Side Effect | Reload nginx with a single module snippet included
+      ansible.builtin.meta: flush_handlers
+
+    - name: Side Effect | Read nginx.conf with a single module snippet included
+      ansible.builtin.slurp:
+        src: /etc/nginx/nginx.conf
+      register: __side_effect_module_conf
+
+    - name: Side Effect | Assert nginx.conf loads only the module the snippet does not
+      ansible.builtin.assert:
+        that:
+          - __side_effect_module_lines == ['load_module ' ~ __side_effect_mail_module ~ ';']
+        fail_msg: 'Unexpected load_module lines in nginx.conf: {{ __side_effect_module_lines | to_json }}'
+        success_msg: 'With the stream snippet included the role loads mail only'
+      vars:
+        __side_effect_module_lines: >-
+          {{ (__side_effect_module_conf.content | b64decode).splitlines()
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    - name: Side Effect | Read the effective configuration with a single module snippet included
+      ansible.builtin.command:
+        cmd: nginx -T
+      register: __side_effect_module_effective
+      changed_when: false
+
+    - name: Side Effect | Assert the effective configuration loads stream and mail with a single module snippet included
+      ansible.builtin.assert:
+        that:
+          - __side_effect_module_effective_lines | select('search', 'ngx_stream_module\.so') | list | length > 0
+          - __side_effect_module_effective_lines | select('search', 'ngx_mail_module\.so') | list | length > 0
+        fail_msg: 'Unexpected load_module lines of nginx -T: {{ __side_effect_module_effective_lines | to_json }}'
+        success_msg: 'The effective configuration loads stream and mail with a single module snippet included'
+      vars:
+        __side_effect_module_effective_lines: >-
+          {{ __side_effect_module_effective.stdout_lines
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    - name: Side Effect | Include nginx role with a narrow wildcard of module snippets  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        nginx_enabled: true
+        nginx_modules:
+          - 'stream'
+          - 'http_image_filter'
+        nginx_extra_config: 'include {{ __side_effect_module_snippets_narrow }};'
+
+    - name: Side Effect | Reload nginx with a narrow wildcard of module snippets
+      ansible.builtin.meta: flush_handlers
+
+    - name: Side Effect | Read nginx.conf with a narrow wildcard of module snippets
+      ansible.builtin.slurp:
+        src: /etc/nginx/nginx.conf
+      register: __side_effect_module_conf
+
+    - name: Side Effect | Assert nginx.conf loads only the module the wildcard does not match
+      ansible.builtin.assert:
+        that:
+          - __side_effect_module_lines == ['load_module ' ~ __side_effect_stream_module ~ ';']
+        fail_msg: 'Unexpected load_module lines in nginx.conf: {{ __side_effect_module_lines | to_json }}'
+        success_msg: 'With the http module snippets included the role loads stream only'
+      vars:
+        __side_effect_module_lines: >-
+          {{ (__side_effect_module_conf.content | b64decode).splitlines()
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    - name: Side Effect | Read the effective configuration with a narrow wildcard of module snippets
+      ansible.builtin.command:
+        cmd: nginx -T
+      register: __side_effect_module_effective
+      changed_when: false
+
+    - name: Side Effect | Assert the effective configuration loads stream and image_filter
+      ansible.builtin.assert:
+        that:
+          - __side_effect_module_effective_lines | select('search', 'ngx_stream_module\.so') | list | length > 0
+          - >-
+            __side_effect_module_effective_lines
+            | select('search', 'ngx_http_image_filter_module\.so') | list | length > 0
+        fail_msg: 'Unexpected load_module lines of nginx -T: {{ __side_effect_module_effective_lines | to_json }}'
+        success_msg: 'The effective configuration loads stream and image_filter with a narrow wildcard'
+      vars:
+        __side_effect_module_effective_lines: >-
+          {{ __side_effect_module_effective.stdout_lines
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    # The include of the snippets that remains in nginx.conf matches none
+    # once the packages are gone; the next run of the role replaces it.
+    - name: Side Effect | Remove the module packages converge.yml does not install
+      ansible.builtin.package:
+        name: "{{ __side_effect_extra_module_packages[ansible_facts['os_family']] }}"
+        state: absent
+      vars:
+        __side_effect_extra_module_packages:
+          RedHat:
+            - 'nginx-mod-mail'
+            - 'nginx-mod-http-image-filter'
+          Debian:
+            - 'libnginx-mod-mail'
+            - 'libnginx-mod-http-image-filter'
+          Archlinux:
+            - 'nginx-mod-mail'
+            - 'nginx-mod-image-filter'
+
 # Targeted update: the next play rolls the nginx packages back to an older
 # build. A minimum the repository does not offer must fail before any
 # change, a mapping without a key for the host must fail, and on Debian a

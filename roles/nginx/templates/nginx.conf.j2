@@ -3,8 +3,14 @@
 user {{ __nginx_user }};
 worker_processes {{ nginx_worker_processes }};
 pid {{ __nginx_pid_file }};
+{% for module in __nginx_modules_load %}
+{% if loop.first %}
 
+{% endif %}
+load_module {{ __nginx_modules_dir }}/{{ module }};
+{% endfor %}
 {% if nginx_extra_config | length > 0 %}
+
 {{ nginx_extra_config }}
 {% endif %}
 

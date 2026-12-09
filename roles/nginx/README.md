@@ -43,13 +43,33 @@ See [defaults/main.yml](defaults/main.yml) for all available variables.
 | Variable         | Default | Description                           |
 | ---------------- | ------- | ------------------------------------- |
 | `nginx_mainline` | `false` | Use mainline instead of stable (Arch) |
-| `nginx_modules`  | `[]`    | Additional modules to install         |
+| `nginx_modules`  | `[]`    | Dynamic modules to install and load   |
 
 `nginx_modules` takes the module names `http_geoip`, `http_image_filter`,
 `stream` and `mail` on all platforms, and `http_perl` and
 `http_xslt_filter` on Debian and EL. On Arch Linux with `nginx_mainline` the
 role installs the mainline builds (`nginx-mainline-mod-*`); the stable
 module packages depend on `nginx` and conflict with `nginx-mainline`.
+
+The role loads each module with a `load_module` line at the top of
+`nginx.conf` (`/usr/lib/nginx/modules/ngx_<name>_module.so`, on EL
+`/usr/lib64/nginx/modules`); the `nginx.conf` of the role does not include
+the module snippets of the distribution packages. nginx refuses a module
+loaded twice, so a module that a `load_module` line in `nginx_extra_config`
+loads is left to that line, as is the module of a single snippet that
+`nginx_extra_config` includes (`/usr/share/nginx/modules/mod-stream.conf` on
+EL, `/etc/nginx/modules-enabled/50-mod-stream.conf` on Debian,
+`modules.d/10-stream.conf` on Arch Linux), or of the snippets a narrower
+wildcard matches (`/usr/share/nginx/modules/mod-http-*.conf`). An `include`
+of every snippet (`/usr/share/nginx/modules/*.conf`,
+`/etc/nginx/modules-enabled/*.conf`, `modules.d/*.conf`) loads every
+installed module, so the role then loads none itself. In each case the role
+warns on every run until the line is removed. Any other source that loads a
+module of `nginx_modules`, such as a snippet directory of your own that
+`nginx_extra_config` includes, or a `load_module` after a quoted `#` on the
+same line, is not detected: remove it, or `nginx -t` fails with "module
+already loaded" (see
+[MIGRATION.md](https://github.com/marcstraube/ansible-collection-server/blob/main/MIGRATION.md)).
 
 ### Package Updates
 
@@ -635,18 +655,14 @@ Stream connections are not logged: the `stream` context of nginx has no
 access log by default and the role has no variable for one. Errors still go
 to the error log.
 
-The stream module is a dynamic module on all supported platforms. Install it
-with `nginx_modules: ['stream']` and load it with `nginx_extra_config`; the
-role's `nginx.conf` does not include the module snippets of the distribution
-packages. The module path is the same for stable and mainline on Arch Linux.
-Bind a stream server to the address it serves rather than to all interfaces;
-see [Firewall](#firewall) for opening its port.
+The stream module is a dynamic module on all supported platforms; the role
+installs and loads it with `nginx_modules: ['stream']`. Bind a stream server
+to the address it serves rather than to all interfaces; see
+[Firewall](#firewall) for opening its port.
 
 ```yaml
 nginx_modules:
   - 'stream'
-# Arch Linux and Debian; EL: /usr/lib64/nginx/modules/ngx_stream_module.so
-nginx_extra_config: 'load_module /usr/lib/nginx/modules/ngx_stream_module.so;'
 nginx_stream_enabled: true
 nginx_stream_upstreams:
   - name: 'mysql_backend'

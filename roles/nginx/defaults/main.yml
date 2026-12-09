@@ -16,7 +16,7 @@ nginx_service_enabled: true
 # Install nginx-mainline instead of stable (Arch only)
 nginx_mainline: false
 
-# Additional modules to install
+# Additional dynamic modules to install and load
 nginx_modules: []
 #   - 'http_geoip'
 #   - 'http_image_filter'

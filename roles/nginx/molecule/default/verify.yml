@@ -260,6 +260,23 @@
         fail_msg: "Nginx configuration test failed"
         success_msg: "Nginx configuration syntax valid"
 
+    - name: Verify | Read nginx.conf for the module lines
+      ansible.builtin.slurp:
+        src: '{{ __nginx_config_file }}'
+      register: __verify_module_conf
+
+    # nginx_modules: ['stream'] without a load_module in nginx_extra_config
+    - name: Verify | Assert nginx.conf loads the stream module once
+      ansible.builtin.assert:
+        that:
+          - __verify_module_lines == ['load_module ' ~ __nginx_modules_dir ~ '/ngx_stream_module.so;']
+        fail_msg: 'Unexpected load_module lines in nginx.conf: {{ __verify_module_lines | to_json }}'
+        success_msg: 'nginx.conf loads the stream module of nginx_modules once'
+      vars:
+        __verify_module_lines: >-
+          {{ (__verify_module_conf.content | b64decode).splitlines()
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
     # The default site and test-redirect-default share port 443; different
     # listen options on one port make nginx warn and drop the later ones.
     - name: Verify | Assert the default site and the sites share the listen options
