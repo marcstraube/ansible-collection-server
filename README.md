@@ -7,8 +7,8 @@
 ## Description
 
 Ansible roles for self-hosted server infrastructure: web servers, Let's
-Encrypt certificates, PostgreSQL, MariaDB, and n8n and Activepieces workflow
-automation. The roles build on
+Encrypt certificates, PostgreSQL, MariaDB, n8n and Activepieces workflow
+automation, and Foundry Virtual Tabletop. The roles build on
 [marcstraube.common](https://github.com/marcstraube/ansible-collection-common)
 for the base system (podman, pki, firewalld, fail2ban).
 
@@ -26,6 +26,10 @@ for the base system (podman, pki, firewalld, fail2ban).
 - Collections: `marcstraube.common`, `community.crypto`, `community.general`
   (13.4.0 or later), `community.postgresql`, `ansible.mariadb`, `containers.podman`,
   `ansible.posix` (installed automatically with the collection)
+- `foundryvtt`: Node.js 24.22.3+ or 26.13.1+ for Foundry Virtual Tabletop
+  V14 (`marcstraube.common.nodejs`), and the licensed release files,
+  downloaded by hand onto the controller (see the
+  [role README](roles/foundryvtt/README.md))
 
 ## Included Roles
 
@@ -63,6 +67,7 @@ for the base system (podman, pki, firewalld, fail2ban).
 | ---------------- | --------------------------------------------------------------- |
 | **n8n**          | n8n workflow automation as a rootless Podman container          |
 | **activepieces** | Activepieces workflow automation as a rootless Podman container |
+| **foundryvtt**   | Foundry Virtual Tabletop instances, each on its own release     |
 
 ### Security
 
@@ -109,6 +114,7 @@ package database. Other platforms skip the upgrade.
 | `marcstraube.server.mail_server`     | `mail_servers`         | pki, certbot, the mail roles (below)         |
 | `marcstraube.server.n8n`             | `n8n_servers`          | podman, postgresql, pki, n8n, nginx          |
 | `marcstraube.server.activepieces`    | `activepieces_servers` | podman, postgresql, pki, activepieces, nginx |
+| `marcstraube.server.foundryvtt`      | `foundryvtt_servers`   | nodejs, foundryvtt, nginx                    |
 | `marcstraube.server.wazuh_server`    | `wazuh_servers`        | pki, wazuh_server                            |
 
 Every role in a stack is gated on its `<role>_enabled` toggle, so the
@@ -129,7 +135,7 @@ The roles are imported statically, so their sub-tags stay visible to
 `--tags` and `--list-tags`. A play of your own can import the task files
 under `playbooks/tasks/` instead: `system_update.yml` for the upgrade and
 `web_server.yml`, `database_server.yml`, `mail_server.yml`, `n8n.yml`,
-`activepieces.yml` or `wazuh_server.yml` for the stack.
+`activepieces.yml`, `foundryvtt.yml` or `wazuh_server.yml` for the stack.
 
 ### Mail Server
 

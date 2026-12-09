@@ -1,0 +1,26 @@
+---
+galaxy_info:
+  author: Marc Straube
+  description: Run several Foundry Virtual Tabletop instances, each on its own release
+  license: MIT
+  min_ansible_version: '2.19'
+
+  platforms:
+    - name: ArchLinux
+      versions:
+        - all
+    - name: Debian
+      versions:
+        - trixie
+    - name: EL
+      versions:
+        - all
+
+  galaxy_tags:
+    - foundryvtt
+    - tabletop
+    - vtt
+    - nodejs
+    - gaming
+
+dependencies: []

@@ -1,0 +1,32 @@
+---
+# Changes of side_effect.yml over vars/converge.yml: alpha moves to the
+# version of beta, gamma is removed. 14.360 is then unused.
+foundryvtt_instances:
+  - name: 'alpha'
+    version: '14.371'
+    port: 30000
+    admin_password: "alpha secret\n"
+    hostname: 'vtt.example.com'
+    route_prefix: 'alpha'
+    proxy_ssl: true
+    proxy_port: 443
+    options:
+      language: 'de.core'
+  - name: 'beta'
+    version: '14.371'
+    port: 30001
+    admin_password: 'beta-secret'
+    password_salt: 'molecule-salt'
+    shared_dirs:
+      - name: 'beta-maps'
+        path: '/srv/foundryvtt-beta-maps'
+  - name: 'gamma'
+    version: '14.371'
+    port: 30002
+    state: 'absent'
+    data_dir: '/srv/foundryvtt-gamma'
+    shared_dirs: []
+  - name: 'omega'
+    version: '14.999'
+    port: 30003
+    admin_password: 'omega-secret'

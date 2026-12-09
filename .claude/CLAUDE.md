@@ -65,6 +65,7 @@ Available entry task files:
 | `mail_server.yml` | Mail stack: valkey, postfixadmin, postfix, dovecot, rspamd, sogo, roundcube, mail_discovery |
 | `n8n.yml` | N8N workflow automation (podman, postgresql, pki, nginx) |
 | `activepieces.yml` | Activepieces workflow automation (podman, postgresql, pki, nginx) |
+| `foundryvtt.yml` | Foundry Virtual Tabletop (nodejs, foundryvtt, nginx) |
 | `wazuh_server.yml` | Wazuh all-in-one server with pki-issued certificates |
 | `system_update.yml` | Arch Linux full upgrade, `pre_tasks` of every collection playbook |
 

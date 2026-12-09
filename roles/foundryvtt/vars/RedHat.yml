@@ -1,0 +1,8 @@
+---
+# unzip unpacks the release archives (ansible.builtin.unarchive); ss
+# (iproute) shows which process listens on the port of an instance
+__foundryvtt_packages:
+  - unzip
+  - iproute
+
+__foundryvtt_nologin_shell: '/usr/sbin/nologin'

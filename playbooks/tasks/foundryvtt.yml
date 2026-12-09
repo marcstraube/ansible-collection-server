@@ -1,0 +1,40 @@
+---
+# =============================================================================
+# Foundry Virtual Tabletop Tasks
+# =============================================================================
+# Task file for Foundry Virtual Tabletop deployment — single source of truth.
+# Import it from a play with `ansible.builtin.import_tasks`.
+#
+# Stack: nodejs, foundryvtt, nginx.
+#
+# Every instance listens on localhost over plain HTTP; nginx terminates TLS in
+# front of it on a host name of its own. The nginx sites come from the
+# inventory (nginx_sites). There is no ACME step in this file: a host whose
+# certificates come from Let's Encrypt also runs web_server.yml (certbot), or
+# gets its certificates deployed by marcstraube.common.pki.
+# =============================================================================
+
+- name: Foundry VTT | Import nodejs role
+  ansible.builtin.import_role:
+    name: marcstraube.common.nodejs
+  tags:
+    - foundryvtt
+    - nodejs
+  when: foundryvtt_enabled | bool
+
+- name: Foundry VTT | Import foundryvtt role
+  ansible.builtin.import_role:
+    name: marcstraube.server.foundryvtt
+  tags:
+    - foundryvtt
+  when: foundryvtt_enabled | bool
+
+- name: Foundry VTT | Import nginx role
+  ansible.builtin.import_role:
+    name: marcstraube.server.nginx
+  tags:
+    - foundryvtt
+    - nginx
+  when:
+    - foundryvtt_enabled | bool
+    - nginx_enabled | bool

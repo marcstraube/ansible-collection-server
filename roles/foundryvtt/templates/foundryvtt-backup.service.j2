@@ -1,0 +1,12 @@
+{{ ansible_managed | comment }}
+
+[Unit]
+Description=Foundry Virtual Tabletop backup (mirror of the Data folder of every instance)
+Documentation=https://foundryvtt.com/article/user-data-backup/
+
+[Service]
+Type=oneshot
+ExecStart={{ __foundryvtt_backup_script }}
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=foundryvtt-backup

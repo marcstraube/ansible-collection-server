@@ -1,0 +1,271 @@
+---
+# Test environment: Node.js through marcstraube.common.nodejs as on a real
+# host, stub releases on the controller in place of the licensed archives,
+# and an options.json of the first instance with keys of its own.
+- name: Prepare
+  hosts: all
+  gather_facts: true
+
+  vars_files:
+    - vars/converge.yml
+
+  vars:
+    __prepare_packages:
+      Archlinux:
+        - systemd
+        - dbus
+        - procps-ng
+      Debian:
+        - systemd
+        - dbus
+        - procps
+        - gnupg
+        - ca-certificates
+      RedHat:
+        - systemd
+        - dbus
+        - procps-ng
+    # Stub releases: the versions of the instances plus one archive whose
+    # name does not match its content (side_effect.yml)
+    __prepare_releases:
+      - file: 'FoundryVTT-Node-14.360.zip'
+        generation: 14
+        build: 360
+      - file: 'FoundryVTT-Node-14.371.zip'
+        generation: 14
+        build: 371
+      - file: 'FoundryVTT-Node-14.380.zip'
+        generation: 14
+        build: 360
+    __prepare_stage_dir: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/foundryvtt-stage"
+    # Instances with data of an earlier installation
+    __prepare_existing:
+      - name: 'alpha'
+        data_dir: '/var/lib/foundryvtt/alpha'
+        options:
+          language: 'en.core'
+          compressStatic: false
+          moleculeForeignKey: 'kept'
+          port: 1
+          upnp: true
+          passwordSalt: 'molecule-operator-salt'
+      - name: 'gamma'
+        data_dir: '/srv/foundryvtt-gamma'
+        options:
+          port: 30002
+          upnp: false
+          passwordSalt: null
+
+  tasks:
+    - name: Prepare | Update package cache (Arch)
+      community.general.pacman:
+        update_cache: true
+        upgrade: true
+      when: ansible_facts['os_family'] == 'Archlinux'
+      retries: 3
+      delay: 5
+
+    - name: Prepare | Update package cache (Debian)
+      ansible.builtin.apt:
+        update_cache: true
+      when: ansible_facts['os_family'] == 'Debian'
+      retries: 3
+      delay: 5
+
+    - name: Prepare | Update package cache (RedHat)
+      ansible.builtin.dnf:
+        update_cache: true
+      when: ansible_facts['os_family'] == 'RedHat'
+      retries: 3
+      delay: 5
+
+    - name: Prepare | Install container dependencies
+      ansible.builtin.package:
+        name: '{{ __prepare_packages[ansible_facts["os_family"]] }}'
+        state: present
+      retries: 3
+      delay: 5
+
+    # Node.js 24: NodeSource on Debian and EL, nodejs-lts-krypton on Arch
+    # Linux
+    - name: Prepare | Include nodejs role
+      ansible.builtin.include_role:
+        name: marcstraube.common.nodejs
+      vars:
+        nodejs_enabled: true
+        nodejs_install_method: 'nodesource'
+        nodejs_version: '24'
+
+    #
+    # Stub Releases
+    #
+    # One zip per version with main.js (files/main.js) and a package.json
+    # with the release version at the archive root, like the Node.js build.
+    #
+
+    - name: Prepare | Create the stub directories on the controller
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        mode: '0755'
+      loop: >-
+        {{ [foundryvtt_source_dir]
+           + (__prepare_releases | map(attribute='file') | map('regex_replace', '^', __prepare_stage_dir ~ '/')
+              | list) }}
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    - name: Prepare | Copy the stub main.js on the controller
+      ansible.builtin.copy:
+        src: main.js
+        dest: '{{ __prepare_stage_dir }}/{{ item.file }}/main.js'
+        mode: '0644'
+      loop: '{{ __prepare_releases }}'
+      loop_control:
+        label: '{{ item.file }}'
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    - name: Prepare | Write the stub package.json on the controller
+      ansible.builtin.copy:
+        content: >-
+          {{ {'name': 'foundryvtt', 'main': 'main.js',
+              'release': {'generation': item.generation, 'build': item.build, 'node_version': 24}}
+             | to_nice_json(indent=2) }}
+        dest: '{{ __prepare_stage_dir }}/{{ item.file }}/package.json'
+        mode: '0644'
+      loop: '{{ __prepare_releases }}'
+      loop_control:
+        label: '{{ item.file }}'
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    - name: Prepare | Build the stub releases on the controller
+      community.general.archive:
+        path:
+          - '{{ __prepare_stage_dir }}/{{ item.file }}/main.js'
+          - '{{ __prepare_stage_dir }}/{{ item.file }}/package.json'
+        dest: '{{ foundryvtt_source_dir }}/{{ item.file }}'
+        format: zip
+        mode: '0644'
+      loop: '{{ __prepare_releases }}'
+      loop_control:
+        label: '{{ item.file }}'
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    #
+    # Existing options.json
+    #
+    # As left by an earlier installation: the user exists and owns the data
+    # directory, Config and options.json with modes the role tightens.
+    # alpha holds keys of the operator (language, a foreign key), values the
+    # role replaces (port, upnp) and a passwordSalt of the operator, which
+    # stays (alpha sets no password_salt) and salts admin.txt. gamma holds
+    # passwordSalt null, as Foundry Virtual Tabletop writes it without a
+    # salt: it stays as well, and admin.txt uses the built-in salt.
+    #
+
+    - name: Prepare | Create the groups of the existing instances
+      ansible.builtin.group:
+        name: 'foundryvtt-{{ item.name }}'
+        system: true
+      loop: '{{ __prepare_existing }}'
+      loop_control:
+        label: '{{ item.name }}'
+
+    - name: Prepare | Create the users of the existing instances
+      ansible.builtin.user:
+        name: 'foundryvtt-{{ item.name }}'
+        group: 'foundryvtt-{{ item.name }}'
+        home: '{{ item.data_dir }}'
+        create_home: false
+        system: true
+      loop: '{{ __prepare_existing }}'
+      loop_control:
+        label: '{{ item.name }}'
+
+    # The file module gives missing parents the owner of the path, so the
+    # parent of alpha's data directory comes first, as root's (the role
+    # refuses a parent of another owner)
+    - name: Prepare | Create the parents of the existing data directories
+      ansible.builtin.file:
+        path: '{{ item.data_dir | dirname }}'
+        state: directory
+        owner: 'root'
+        group: 'root'
+        mode: '0755'
+      loop: '{{ __prepare_existing }}'
+      loop_control:
+        label: '{{ item.data_dir | dirname }}'
+
+    - name: Prepare | Create the data, Config and Data directories of the existing instances
+      ansible.builtin.file:
+        path: '{{ item.0.data_dir }}{{ item.1 }}'
+        state: directory
+        owner: 'foundryvtt-{{ item.0.name }}'
+        group: 'foundryvtt-{{ item.0.name }}'
+        mode: '0755'
+      loop: "{{ __prepare_existing | product(['', '/Config', '/Data']) | list }}"
+      loop_control:
+        label: '{{ item.0.data_dir }}{{ item.1 }}'
+
+    - name: Prepare | Write the options.json of the existing instances
+      ansible.builtin.copy:
+        content: '{{ item.options | to_nice_json(indent=2) }}'
+        dest: '{{ item.data_dir }}/Config/options.json'
+        owner: 'foundryvtt-{{ item.name }}'
+        group: 'foundryvtt-{{ item.name }}'
+        mode: '0644'
+      loop: '{{ __prepare_existing }}'
+      loop_control:
+        label: '{{ item.name }}'
+
+    #
+    # Shared Directories
+    #
+    # The administrator who uploads the shared assets, an existing shared
+    # directory of that user with content (the role keeps owner, mode and
+    # content) and a link of alpha to another directory under the name of
+    # that shared directory (the role replaces it).
+    #
+
+    - name: Prepare | Create the group of the administrator
+      ansible.builtin.group:
+        name: 'molecule-admin'
+
+    - name: Prepare | Create the administrator
+      ansible.builtin.user:
+        name: 'molecule-admin'
+        group: 'molecule-admin'
+        create_home: false
+
+    - name: Prepare | Create the existing shared directory
+      ansible.builtin.file:
+        path: '/srv/foundryvtt-pool'
+        state: directory
+        owner: 'molecule-admin'
+        group: 'molecule-admin'
+        mode: '0755'
+
+    - name: Prepare | Write a file into the existing shared directory
+      ansible.builtin.copy:
+        content: 'uploaded by the administrator'
+        dest: '/srv/foundryvtt-pool/pool-file'
+        owner: 'molecule-admin'
+        group: 'molecule-admin'
+        mode: '0644'
+
+    - name: Prepare | Link the shared directory name of alpha to another directory
+      ansible.builtin.file:
+        src: '/srv/foundryvtt-old-pool'
+        dest: '/var/lib/foundryvtt/alpha/Data/pool'
+        state: link
+        force: true
+        follow: false
+        owner: 'foundryvtt-alpha'
+        group: 'foundryvtt-alpha'

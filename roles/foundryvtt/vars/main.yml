@@ -1,0 +1,202 @@
+---
+#
+# Shared Variables
+#
+
+# System user and group of an instance: <prefix><name>. The systemd template
+# unit derives the same name from the instance name (User=foundryvtt-%i).
+__foundryvtt_user_prefix: 'foundryvtt-'
+
+# Home of every instance user. Fixed, so a new data_dir never needs a
+# usermod of a running user; the service sets XDG_DATA_HOME and its working
+# directory to the data directory and needs no home.
+__foundryvtt_user_home: '/nonexistent'
+
+# Systemd template unit, deployed in full by the role, and the drop-in of
+# every instance (version, data directory)
+__foundryvtt_unit_file: '/etc/systemd/system/foundryvtt@.service'
+__foundryvtt_dropin_dir: '/etc/systemd/system/foundryvtt@{name}.service.d'
+__foundryvtt_dropin_file: 'instance.conf'
+
+# Pending restarts: one file per instance, written when its drop-in,
+# options.json or admin.txt or the template unit changes and removed once
+# the restarted instance listens on its port. A run that ends before the
+# restart (failure, --tags) leaves the file, and the next run restarts the
+# instance. Root-owned, outside the data directories.
+__foundryvtt_restart_dir: '{{ foundryvtt_install_root }}/.ansible-restart'
+
+# Helper that writes Config/options.json and Config/admin.txt; it runs as
+# the instance user (runuser), so no root operation touches a path inside a
+# data directory the instance user can change
+__foundryvtt_helper_file: '{{ foundryvtt_install_root }}/.ansible-configure-instance.cjs'
+
+# Backup script and its units, deployed by the role in full
+__foundryvtt_backup_script: '/usr/local/bin/foundryvtt-backup'
+__foundryvtt_backup_service_name: 'foundryvtt-backup.service'
+__foundryvtt_backup_timer_name: 'foundryvtt-backup.timer'
+
+# Packages of the backup script, the same name on every platform; installed
+# with foundryvtt_backup_enabled only
+__foundryvtt_backup_packages:
+  - rsync
+
+# Marker in a version directory, written after the release was unpacked and
+# checked: a directory without it is unpacked again, and only directories
+# with it are removed when no instance uses the version any more
+__foundryvtt_marker_file: '.ansible-foundryvtt-release'
+
+# Built-in salt of the administrator password (dist/core/auth.mjs, getSalt):
+# used when options.json sets no passwordSalt
+__foundryvtt_default_salt: '17c4f39053ac5a50d5797c665ad1f4e6'
+
+# Release version, <generation>.<build> as in package.json (release). The
+# regexes end in \Z, not $: $ also matches before a trailing line break.
+__foundryvtt_version_regex: '^[0-9]+[.][0-9]+\Z'
+
+# Instance name: part of the unit name and of the user name, which may have
+# 32 characters (prefix 'foundryvtt-' plus 21)
+__foundryvtt_name_regex: '^[a-z0-9][a-z0-9_-]{0,20}\Z'
+
+# options.json keys the role sets from the instance keys; options must not
+# set them. dataPath and adminPassword are never written: the service passes
+# --dataPath, and the password hash lives in Config/admin.txt.
+__foundryvtt_reserved_options:
+  - 'port'
+  - 'upnp'
+  - 'hostname'
+  - 'routePrefix'
+  - 'proxySSL'
+  - 'proxyPort'
+  - 'passwordSalt'
+  - 'dataPath'
+  - 'adminPassword'
+
+# Keys of an entry in foundryvtt_instances
+__foundryvtt_instance_keys:
+  - 'name'
+  - 'version'
+  - 'port'
+  - 'state'
+  - 'data_dir'
+  - 'admin_password'
+  - 'password_salt'
+  - 'hostname'
+  - 'route_prefix'
+  - 'proxy_ssl'
+  - 'proxy_port'
+  - 'options'
+  - 'shared_dirs'
+
+# Keys of an entry in foundryvtt_shared_dirs or in shared_dirs of an
+# instance
+__foundryvtt_shared_dir_keys:
+  - 'name'
+  - 'path'
+  - 'owner'
+  - 'group'
+  - 'mode'
+
+# Name of the link in Data: a relative path of one to four components
+# joined by '/', each of letters, digits and . _ @ + -, at most 100
+# characters, not starting with '.' (hidden, and the temporary links of the
+# helper start with one; this also rules out '.' and '..') or '-'. No empty
+# component, no leading or trailing '/'.
+__foundryvtt_shared_name_component: '[A-Za-z0-9_@+][A-Za-z0-9._@+-]{0,99}'
+__foundryvtt_shared_name_regex: >-
+  ^{{ __foundryvtt_shared_name_component }}(/{{ __foundryvtt_shared_name_component }}){0,3}\Z
+
+# Folders Foundry Virtual Tabletop keeps in Data itself and writes into; a
+# read-only link must not take their place. The server writes README.txt
+# into each of them on every start (createUserDataStructure), so a
+# read-only link under one of these names stops it with EROFS.
+__foundryvtt_data_folders:
+  - 'assets'
+  - 'modules'
+  - 'systems'
+  - 'worlds'
+
+# Folders of Data whose subfolders are packages: Foundry Virtual Tabletop
+# writes into them when it installs or updates a system, module or world,
+# so no link lies below them. Below assets (the recommended folder for
+# uploads) and below any other folder a link is fine.
+__foundryvtt_package_folders:
+  - 'modules'
+  - 'systems'
+  - 'worlds'
+
+# Owner and group of a new shared directory: a name or a numeric ID
+__foundryvtt_account_regex: '^[A-Za-z0-9_][A-Za-z0-9_.-]*[$]?\Z'
+
+# Mode of a new shared directory: quoted octal, three or four digits
+__foundryvtt_mode_regex: '^[0-7]?[0-7]{3}\Z'
+
+# A data directory must not lie below these paths: the service runs with
+# ProtectHome=true and PrivateTmp=true, which hide /home, /root, /run/user,
+# /tmp and /var/tmp; /run and its aliases /var/run and /var/lock are tmpfs,
+# and the others are no place for persistent data
+__foundryvtt_protected_roots:
+  - '/home'
+  - '/root'
+  - '/run'
+  - '/var/run'
+  - '/var/lock'
+  - '/tmp'
+  - '/var/tmp'
+  - '/proc'
+  - '/sys'
+  - '/dev'
+  - '/boot'
+
+# Matches a path equal to or below one of them
+__foundryvtt_protected_regex: "^({{ __foundryvtt_protected_roots | map('regex_escape') | join('|') }})(/|\\Z)"
+
+# A data directory belongs to its instance user. Below these paths an
+# existing empty directory of the system (such as /usr/local/sbin or
+# /etc/sudoers.d) would pass to that user, so a data directory lies there
+# only below foundryvtt_data_root.
+__foundryvtt_data_system_roots:
+  - '/bin'
+  - '/etc'
+  - '/lib'
+  - '/lib64'
+  - '/sbin'
+  - '/usr'
+  - '/var/cache'
+  - '/var/lib'
+  - '/var/log'
+  - '/var/mail'
+  - '/var/opt'
+  - '/var/spool'
+  - '/var/www'
+
+# Matches a path equal to or below one of them
+__foundryvtt_data_system_regex: "^({{ __foundryvtt_data_system_roots | map('regex_escape') | join('|') }})(/|\\Z)"
+
+# Directories of the system that must not become a data directory, the data
+# root or the release root (with at least two path components required,
+# the top-level directories are excluded anyway)
+__foundryvtt_system_dirs:
+  - '/usr/bin'
+  - '/usr/include'
+  - '/usr/lib'
+  - '/usr/lib64'
+  - '/usr/libexec'
+  - '/usr/local'
+  - '/usr/sbin'
+  - '/usr/share'
+  - '/usr/src'
+  - '/var/cache'
+  - '/var/lib'
+  - '/var/log'
+  - '/var/mail'
+  - '/var/opt'
+  - '/var/spool'
+  - '/var/www'
+
+# Paths end up in the systemd units, where whitespace, quotes and '%'
+# (specifiers) would change their meaning. Every component is a name: no
+# empty component ('//', trailing '/'), no '.' or '..'.
+__foundryvtt_path_regex: '^(/(?!\.{1,2}(?:/|\Z))[A-Za-z0-9._@+-]+)+\Z'
+
+# At least two path components (/srv/foundryvtt, not /srv)
+__foundryvtt_deep_path_regex: '^/[^/]+/.'
