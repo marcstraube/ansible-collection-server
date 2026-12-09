@@ -535,8 +535,26 @@ which provides `semanage`.
 
 `type` accepts `httpd_sys_rw_content_t`, `httpd_sys_ra_content_t` (append
 only), `httpd_log_t` and `httpd_cache_t`. A `path` consists of letters,
-digits and `.`, `_`, `@`, `-`; it becomes part of the file context regex,
-with the dots escaped.
+digits and `.`, `_`, `@`, `-`, and `*` as a whole component; it becomes part
+of the file context regex, with the dots escaped.
+
+A `*` component matches exactly one component, for a writable directory whose
+path changes with every release (`/srv/app/builds/*/cache`); it becomes
+`[^/]+` in the file context. At least two components precede the first
+`*` (`/var/www/*/cache`), so a context never covers every directory below a
+top level directory (`/*`, `/var/*` and `/*/data` are rejected). The role
+creates no directory for such an entry, so `owner`, `group` and `mode` are
+rejected with it, as is a `*` inside a component (`release-*`). On every run the role checks the label of
+every existing match and restores the labels below a match whose label
+differs. A directory the deployment creates later inherits the type of its
+parent, like any new directory; the deployment runs `restorecon -R` on it
+right after creating it. The file context makes that the right label and
+keeps it when the file system is relabeled:
+
+```bash
+mkdir -p /srv/app/builds/2026-12-08/cache
+restorecon -R /srv/app/builds/2026-12-08/cache
+```
 
 With `owner`, `group` or `mode` set, the role creates the directory on every
 platform and enforces all three on every run. Missing parent directories are
@@ -565,7 +583,7 @@ nginx_writable_paths:
 
 Removing an entry leaves the directory and its file context in place. Remove
 the context by hand with `semanage fcontext -d '<path>(/.*)?'` (dots escaped
-as `\.`) and run `restorecon -R <path>`.
+as `\.`, `*` written as `[^/]+`) and run `restorecon -R <path>`.
 
 ```yaml
 nginx_writable_paths:
@@ -574,6 +592,8 @@ nginx_writable_paths:
     owner: 'nginx'
     group: 'nginx'
     mode: '0750'
+  # Cache of every release, labeled only
+  - path: '/srv/app/builds/*/cache'
   # Log directory below /var/log
   - path: '/var/log/app'
     type: 'httpd_log_t'

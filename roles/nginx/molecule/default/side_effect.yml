@@ -1132,6 +1132,95 @@
                  | selectattr('failed', 'defined') | selectattr('failed')
                  | map(attribute='msg') | first | default('') }}
 
+    - name: Side Effect | Run with '*' inside a component
+      block:
+        - name: Side Effect | Include nginx role with '*' inside a component  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_writable_paths:
+              - path: '/var/www/release-*/cache'
+      rescue:
+        - name: Side Effect | Record the error for '*' inside a component
+          ansible.builtin.set_fact:
+            __side_effect_writable_errors: >-
+              {{ __side_effect_writable_errors | default({})
+                 | combine({'partial': __side_effect_writable_error}) }}
+          vars:
+            # The assert loops over the entries; the message is in the item
+            __side_effect_writable_error: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | first | default('') }}
+
+    - name: Side Effect | Run with '*' and an owner
+      block:
+        - name: Side Effect | Include nginx role with '*' and an owner  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_writable_paths:
+              - path: '/var/www/builds/*/cache'
+                owner: 'root'
+      rescue:
+        - name: Side Effect | Record the error for '*' and an owner
+          ansible.builtin.set_fact:
+            __side_effect_writable_errors: >-
+              {{ __side_effect_writable_errors | default({})
+                 | combine({'wildcard_owner': __side_effect_writable_error}) }}
+          vars:
+            # The assert loops over the entries; the message is in the item
+            __side_effect_writable_error: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | first | default('') }}
+
+    - name: Side Effect | Run with a top level wildcard
+      block:
+        - name: Side Effect | Include nginx role with a top level wildcard  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_writable_paths:
+              - path: '/*'
+      rescue:
+        - name: Side Effect | Record the error for a top level wildcard
+          ansible.builtin.set_fact:
+            __side_effect_writable_errors: >-
+              {{ __side_effect_writable_errors | default({})
+                 | combine({'root_wildcard': __side_effect_writable_error}) }}
+          vars:
+            # The assert loops over the entries; the message is in the item
+            __side_effect_writable_error: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | first | default('') }}
+
+    - name: Side Effect | Run with a wildcard after one component
+      block:
+        - name: Side Effect | Include nginx role with a wildcard after one component  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_writable_paths:
+              - path: '/var/*'
+      rescue:
+        - name: Side Effect | Record the error for a wildcard after one component
+          ansible.builtin.set_fact:
+            __side_effect_writable_errors: >-
+              {{ __side_effect_writable_errors | default({})
+                 | combine({'short_wildcard': __side_effect_writable_error}) }}
+          vars:
+            # The assert loops over the entries; the message is in the item
+            __side_effect_writable_error: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | first | default('') }}
+
     - name: Side Effect | Assert every invalid writable path failed the validation
       ansible.builtin.assert:
         that:
@@ -1141,7 +1230,11 @@
           - __errors['nopath'] | default('') is search('needs a path')
           - __errors['type'] | default('') is search('must be one of')
           - __errors['mode'] | default('') is search('must be a quoted octal string')
-        fail_msg: 'Unexpected validation results: {{ __errors }}'
+          - __errors['partial'] | default('') is search('must be absolute')
+          - __errors['wildcard_owner'] | default('') is search('is only labeled')
+          - __errors['root_wildcard'] | default('') is search('at least two components')
+          - __errors['short_wildcard'] | default('') is search('at least two components')
+        fail_msg: 'Unexpected validation results: {{ __errors | to_json }}'
         success_msg: 'The validation rejects every invalid writable path'
       vars:
         __errors: '{{ __side_effect_writable_errors | default({}) }}'

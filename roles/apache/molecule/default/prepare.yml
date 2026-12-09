@@ -163,9 +163,10 @@
           group: 'root'
 
     # Writable path fixtures, each holding a file. The cache directory has
-    # the wrong owner and mode, which the role must correct; uploads is a
-    # label-only entry the role must leave as planted. With SELinux enabled
-    # both files must get the type of their entry.
+    # the wrong owner and mode, which the role must correct; uploads and the
+    # cache of a release (a match of builds/*/cache) are label-only entries
+    # the role must leave as planted. With SELinux enabled every file must
+    # get the type of its entry.
     - name: Prepare | Create writable path fixture directories
       ansible.builtin.file:
         path: '{{ item }}'
@@ -176,6 +177,7 @@
       loop:
         - '/var/www/writable.example.local/var/cache'
         - '/var/www/writable.example.local/uploads'
+        - '/var/www/writable.example.local/builds/release-1/cache'
 
     - name: Prepare | Create writable path fixture files
       ansible.builtin.copy:
@@ -187,6 +189,7 @@
       loop:
         - '/var/www/writable.example.local/var/cache'
         - '/var/www/writable.example.local/uploads'
+        - '/var/www/writable.example.local/builds/release-1/cache'
 
     # Served through the address-bound HTTP vhost, which carries its own
     # PHP-FPM handler.

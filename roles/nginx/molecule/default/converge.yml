@@ -153,7 +153,8 @@
           - path: '/.well-known/acme-challenge/'
             config: 'root /var/www/acme-own;'
     # Cache below a document root (owner and group default to the web server
-    # user), a log directory created below /var/log and a label-only path.
+    # user), a log directory created below /var/log, a label-only path and a
+    # path with one directory per release.
     nginx_writable_paths:
       - path: '/var/www/writable.example.local/var/cache'
         mode: '0750'
@@ -163,6 +164,7 @@
         group: 'root'
         mode: '0770'
       - path: '/var/www/writable.example.local/uploads'
+      - path: '/var/www/writable.example.local/builds/*/cache'
     nginx_stub_status_enabled: true
     nginx_stub_status_path: '/nginx_status'
     # TCP proxy on a port outside http_port_t to the static site on port
