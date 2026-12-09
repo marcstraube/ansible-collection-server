@@ -43,3 +43,10 @@ __nginx_writable_path_types:
 # and does not count.
 __nginx_acme_own_regex: >-
   (?m)^[^#\n]*\blocation\s+(?:(?:\^~\s*)?["']?/\.well-known/acme-challenge/?["']?\s*(?:\{|$)|~(?:(?!\(\?<?!)[^{\n])*acme-challenge)
+
+# Groups of nginx_user_groups the check mode lookup did not find (check mode
+# only; every group outside of it)
+__nginx_user_groups_missing: >-
+  {{ nginx_user_groups | reject('in', __nginx_user_groups_lookup.results | default([])
+     | selectattr('ansible_facts', 'defined') | map(attribute='ansible_facts.getent_group')
+     | map('dict2items') | flatten | selectattr('value') | map(attribute='key') | list) | list }}

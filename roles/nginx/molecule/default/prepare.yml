@@ -143,6 +143,33 @@
         - {webroot: '/var/www/acme-own', token: 'molecule', content: 'own'}
         - {webroot: '/var/www/acme-certbot', token: 'molecule', content: 'certbot'}
 
+    # Supplementary group fixtures: a document root only root and the shared
+    # group may read, with one file the group may not read
+    - name: Prepare | Create the shared group
+      ansible.builtin.group:
+        name: 'webshare'
+
+    - name: Prepare | Create the group-readable document root
+      ansible.builtin.file:
+        path: /srv/group-site
+        state: directory
+        owner: root
+        group: webshare
+        mode: '2750'
+
+    - name: Prepare | Create the group fixture files
+      ansible.builtin.copy:
+        content: "fixture\n"
+        dest: '/srv/group-site/{{ item.name }}'
+        owner: root
+        group: '{{ item.group }}'
+        mode: '0640'
+      loop:
+        - name: 'shared.txt'
+          group: 'webshare'
+        - name: 'private.txt'
+          group: 'root'
+
     # Writable path fixtures, each holding a file. The cache directory has
     # the wrong owner and mode, which the role must correct; uploads is a
     # label-only entry the role must leave as planted. With SELinux enabled

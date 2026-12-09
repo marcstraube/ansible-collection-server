@@ -52,6 +52,16 @@ nginx_packages_state: 'present'
 nginx_packages_minimum: ''
 
 #
+# User
+#
+
+# Supplementary groups of the user nginx runs as, added to its existing ones;
+# the groups must exist. For files that belong to a shared group, e.g. the
+# group of the PHP-FPM workers.
+nginx_user_groups: []
+#   - 'apache'
+
+#
 # Worker Configuration
 #
 

@@ -649,6 +649,38 @@
         - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
 
     #
+    # Supplementary Groups
+    #
+
+    - name: Verify | Read the groups of the nginx user
+      ansible.builtin.command:
+        argv: ['id', '-nG', '{{ __nginx_user }}']
+      register: __verify_user_groups
+      changed_when: false
+
+    - name: Verify | Request the files of the group-readable site
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1/{{ item.name }}'
+        headers:
+          Host: group.example.com
+        status_code: '{{ item.status }}'
+      loop:
+        - name: 'shared.txt'
+          status: 200
+        - name: 'private.txt'
+          status: 403
+      loop_control:
+        label: '{{ item.name }}'
+
+    - name: Verify | Assert the nginx user keeps its group and has the shared one
+      ansible.builtin.assert:
+        that:
+          - "'webshare' in __verify_user_groups.stdout.split()"
+          - __nginx_group in __verify_user_groups.stdout.split()
+        fail_msg: 'Groups of {{ __nginx_user }}: {{ __verify_user_groups.stdout }}'
+        success_msg: 'The nginx user keeps its group and serves the file of the shared group'
+
+    #
     # Writable Paths
     #
     # Owner and mode on every platform. The SELinux part needs a host with

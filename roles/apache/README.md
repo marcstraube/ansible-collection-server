@@ -99,6 +99,28 @@ is a partial upgrade there, Apache updates with the full system upgrade.
 Run the role with `latest` together with the system upgrade (`--tags
 system-update,apache`) to restart Apache after it.
 
+### User
+
+| Variable             | Default | Description                                     |
+| -------------------- | ------- | ----------------------------------------------- |
+| `apache_user_groups` | `[]`    | Supplementary groups of the user Apache runs as |
+
+Use it when static files belong to a shared group, for example the group the
+PHP-FPM workers run as. The groups are added to the existing ones and must
+exist; the run fails on a missing group. Removing an entry does not remove the
+membership; remove it by hand (`gpasswd -d <user> <group>`). The role reloads
+Apache gracefully when the membership changes: the main process replaces its
+children, which take the groups of the user at their start. On Debian
+(`www-data`) and Arch Linux (`http`) the user is shared with other web
+services, on EL (`apache`) with the default PHP-FPM pool; they get the groups
+as well and need a restart of their own.
+
+Every group is granted to all code that runs as the web server user,
+including PHP code run by mod_php and CGI scripts, and also PHP-FPM pools and
+other services that share the user. Avoid privileged
+groups such as `root`, `wheel`, `sudo`, `adm`, `shadow`, `ssl-cert`,
+`systemd-journal`, `docker`, `libvirt` or `disk`.
+
 ### Essential Variables
 
 | Variable                  | Default                   | Description                       |

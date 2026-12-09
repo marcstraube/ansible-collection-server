@@ -108,6 +108,26 @@ a partial upgrade there, nginx updates with the full system upgrade. Run the
 role with `latest` together with the system upgrade (`--tags
 system-update,nginx`) to restart nginx after it.
 
+### User
+
+| Variable            | Default | Description                                    |
+| ------------------- | ------- | ---------------------------------------------- |
+| `nginx_user_groups` | `[]`    | Supplementary groups of the user nginx runs as |
+
+Use it when static files belong to a shared group, for example the group the
+PHP-FPM workers run as. The groups are added to the existing ones and must
+exist; the run fails on a missing group. Removing an entry does not remove the
+membership; remove it by hand (`gpasswd -d <user> <group>`). The role reloads
+nginx when the membership changes: the master starts new workers, which take
+the groups of the user at their start. On Debian (`www-data`) and Arch Linux
+(`http`) the user is shared with other web services, which get the groups as
+well and need a restart of their own.
+
+Every group is granted to all code that runs as the web server user, on
+Debian and Arch Linux including PHP-FPM pools and other services that share
+the user. Avoid privileged groups such as `root`, `wheel`, `sudo`, `adm`,
+`shadow`, `ssl-cert`, `systemd-journal`, `docker`, `libvirt` or `disk`.
+
 ### HTTP Core
 
 | Variable                     | Default  | Description                         |

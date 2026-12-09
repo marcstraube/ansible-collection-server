@@ -66,6 +66,24 @@
   tags:
     - always
 
+# The user module passes the groups to usermod as one comma-separated list,
+# so a name with a comma would add two groups. Fails before any change.
+- name: Main | Validate the supplementary groups
+  ansible.builtin.assert:
+    that:
+      - apache_user_groups is sequence
+      - apache_user_groups is not string
+      - apache_user_groups is not mapping
+      - apache_user_groups | reject('string') | list | length == 0
+      - apache_user_groups | reject('match', '^[^,:\s]+$') | list | length == 0
+    fail_msg: >-
+      apache_user_groups must be a list of group names without commas, colons
+      or whitespace, got {{ apache_user_groups | to_json }}
+    quiet: true
+  when: apache_enabled | bool
+  tags:
+    - always
+
 # The path becomes part of a file context regex and of a restorecon call, so
 # only plain path characters are accepted; the dots are escaped in the regex.
 # Fails before any change.

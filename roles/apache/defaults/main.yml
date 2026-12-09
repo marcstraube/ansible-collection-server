@@ -38,6 +38,16 @@ apache_packages_state: 'present'
 apache_packages_minimum: ''
 
 #
+# User
+#
+
+# Supplementary groups of the user Apache runs as, added to its existing
+# ones; the groups must exist. For files that belong to a shared group, e.g.
+# the group of the PHP-FPM workers.
+apache_user_groups: []
+#   - 'webshare'
+
+#
 # Modules
 #
 

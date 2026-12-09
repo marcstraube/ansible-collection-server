@@ -18,6 +18,8 @@
         size: '10m'
         rate: '10r/s'
     nginx_acme_challenge_enabled: true
+    nginx_user_groups:
+      - 'webshare'
     nginx_upstreams:
       - name: 'test_backend'
         strategy: 'round_robin'
@@ -34,6 +36,12 @@
           - 'static.example.com'
         root: '/var/www/html'
         index: 'index.html'
+      # Document root readable through the supplementary group only
+      - name: 'test-group'
+        server_names:
+          - 'group.example.com'
+        root: '/srv/group-site'
+        index: 'shared.txt'
       - name: 'test-proxy'
         server_names:
           - 'proxy.example.com'
