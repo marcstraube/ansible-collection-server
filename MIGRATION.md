@@ -15,6 +15,62 @@ heading or rename it to a concrete version — the workflow handles that.
 
 ## Unreleased
 
+### `apache` — `autoindex` loads the module only on EL and Arch Linux
+
+On EL and Arch Linux `autoindex` in `apache_modules_enabled` loads the module
+only; its settings go into `apache_extra_config`. Debian keeps the
+`mods-enabled/autoindex.conf` of its package (`IndexOptions`,
+`Alias /icons/`, `IndexIgnore`) and is not affected.
+
+On EL the role now replaces the `conf.d/autoindex.conf` of `httpd` with a
+neutral file whether `autoindex` is loaded or not, and exclusive vhost
+pruning always keeps it. Hosts that load `autoindex` through
+`apache_modules_enabled` or `apache_optional_modules` from the first run
+lose the settings of the package file: `IndexOptions FancyIndexing HTMLTable
+VersionSort`, `ReadmeName README.html`, `HeaderName HEADER.html`, the icons
+and an `Alias /icons/` for every vhost. The `IndexIgnore` of the package file,
+which hides dotfiles and backup files from listings, now comes from the
+role's `httpd.conf` on EL and Arch Linux, so `.git` or `.env` stay out of
+listings. Everything else runs on the built-in defaults of `mod_autoindex`.
+
+On Arch Linux the role's `httpd.conf` never included
+`extra/httpd-autoindex.conf`, so listings showed every file. The role now
+sets the `IndexIgnore` server-wide there as well: dotfiles, `README*` and
+`HEADER*` disappear from Arch Linux listings.
+
+#### Required action
+
+On EL hosts with `autoindex` in `apache_modules_enabled` or
+`apache_optional_modules` whose listings need these settings, add them to
+`apache_extra_config`:
+
+```yaml
+apache_modules_enabled:
+  - 'autoindex'
+  - 'alias'
+apache_extra_config: |
+  IndexOptions FancyIndexing HTMLTable VersionSort
+  ReadmeName README.html
+  HeaderName HEADER.html
+  Alias /icons/ "/usr/share/httpd/icons/"
+  <Directory "/usr/share/httpd/icons">
+      Options None
+      AllowOverride None
+      Require all granted
+  </Directory>
+```
+
+On EL and Arch Linux, a directory whose listing must show these files resets
+the list in its `<Directory>` block, for example in `apache_extra_config` or
+the `custom_config` of a vhost:
+
+```apache
+<Directory "/srv/http/downloads">
+    IndexIgnoreReset ON
+    IndexIgnore .??* *~
+</Directory>
+```
+
 ## v1.2.0 - 2026-12-04
 
 ### `nginx` — the role serves the ACME challenge on hosts with certbot

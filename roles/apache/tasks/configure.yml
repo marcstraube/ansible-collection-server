@@ -257,12 +257,16 @@
     - apache_remove_default_vhost | bool
   notify: Reload Apache
 
-# httpd ships conf.d/autoindex.conf with IndexOptions and icon directives
-# outside <IfModule>, so Apache refuses to start without mod_autoindex.
-# Deleting the file is not enough: an httpd update restores it and the
-# package's restart then fails. The file is %config(noreplace), so a
-# replaced one survives updates (rpm writes autoindex.conf.rpmnew instead,
-# which is not included).
+# httpd ships conf.d/autoindex.conf with server-wide settings (IndexOptions,
+# icons, an Alias /icons/ for every vhost) outside <IfModule>, so Apache
+# refuses to start without mod_autoindex. On EL and Arch Linux
+# apache_modules_enabled loads the module only; like every other module, it
+# is configured through the role variables or apache_extra_config (Debian
+# keeps the mods-enabled/autoindex.conf of its package). The file is
+# therefore replaced with a neutral one whether autoindex is loaded or not.
+# Deleting it is not enough: an httpd update restores it. The file is
+# %config(noreplace), so a replaced one survives updates (rpm writes
+# autoindex.conf.rpmnew instead, which is not included).
 - name: Configure | Neutralize the package autoindex.conf (RedHat)
   ansible.builtin.template:
     src: 'autoindex.conf.j2'
@@ -270,9 +274,7 @@
     owner: root
     group: root
     mode: '0644'
-  when:
-    - ansible_facts['os_family'] == 'RedHat'
-    - "'autoindex' not in __apache_modules"
+  when: ansible_facts['os_family'] == 'RedHat'
   notify: Reload Apache
 
 - name: Configure | Remove default welcome page (RedHat/Arch)

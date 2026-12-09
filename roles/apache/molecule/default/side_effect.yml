@@ -146,6 +146,107 @@
     - name: Side Effect | Reload Apache with the corrected vhost
       ansible.builtin.meta: flush_handlers
 
+# apache_modules_enabled loads autoindex only: on RedHat the package's
+# autoindex.conf stays neutral with the module loaded, and exclusive mode
+# keeps it. The listing settings come from apache_extra_config. A listing
+# hides dotfiles and backup files (IndexIgnore of httpd.conf on RedHat and
+# Arch Linux, of the package's autoindex.conf on Debian); the deny rules for
+# such files are off, so only IndexIgnore can hide them.
+- name: Side Effect | Autoindex
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    - name: Side Effect | Create the listing directory
+      ansible.builtin.file:
+        path: /var/www/autoindex
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Side Effect | Create the listing files
+      ansible.builtin.copy:
+        content: "fixture\n"
+        dest: '/var/www/autoindex/{{ item }}'
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - 'listed.txt'
+        - '.env'
+        - 'config.php~'
+
+    - name: Side Effect | Include apache role with autoindex loaded  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        apache_enabled: true
+        apache_vhosts_exclusive: true
+        apache_vhosts_keep:
+          - 'zz-keep.example.local.conf'
+        apache_ssl_enabled: true
+        apache_http2_enabled: true
+        apache_acme_challenge_enabled: true
+        apache_modules_enabled:
+          - 'auth_basic'
+          - 'autoindex'
+        apache_extra_config: 'IndexOptions FancyIndexing HTMLTable'
+        apache_deny_htaccess: false
+        apache_deny_sensitive_files: false
+        apache_vhosts:
+          - server_name: 'autoindex.example.local'
+            document_root: '/var/www/autoindex'
+            options: '+Indexes'
+
+    - name: Side Effect | Load Apache with autoindex
+      ansible.builtin.meta: flush_handlers
+
+    - name: Side Effect | Request the directory listing
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1/'
+        headers:
+          Host: 'autoindex.example.local'
+        return_content: true
+        status_code: 200
+      register: __side_effect_autoindex_listing
+
+    - name: Side Effect | Assert the listing hides dotfiles and backup files
+      ansible.builtin.assert:
+        that:
+          - __side_effect_autoindex_listing.content is search('listed\.txt')
+          - __side_effect_autoindex_listing.content is not search('\.env')
+          - __side_effect_autoindex_listing.content is not search('config\.php~')
+        fail_msg: 'Unexpected directory listing: {{ __side_effect_autoindex_listing.content }}'
+        success_msg: 'The listing shows listed.txt and hides .env and config.php~'
+
+    - name: Side Effect | Read the loaded modules with autoindex
+      ansible.builtin.command:
+        cmd: "{{ 'apache2ctl' if ansible_facts['os_family'] == 'Debian' else 'httpd' }} -M"
+      register: __side_effect_autoindex_modules
+      changed_when: false
+
+    - name: Side Effect | Read autoindex.conf with autoindex loaded (RedHat)
+      ansible.builtin.slurp:
+        src: /etc/httpd/conf.d/autoindex.conf
+      register: __side_effect_autoindex_conf
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Side Effect | Assert autoindex is loaded and its package file stays neutral
+      ansible.builtin.assert:
+        that:
+          - __side_effect_autoindex_modules.stdout is search('autoindex_module')
+          - >-
+            ansible_facts['os_family'] != 'RedHat'
+            or (__side_effect_autoindex_conf.content | b64decode is search('Ansible managed')
+                and __side_effect_autoindex_conf.content | b64decode is not search('(?m)^\s*[A-Z]'))
+        fail_msg: >-
+          {{ 'autoindex_module is not loaded'
+             if __side_effect_autoindex_modules.stdout is not search('autoindex_module')
+             else 'autoindex.conf is not the neutral file: '
+                  ~ (__side_effect_autoindex_conf.content | default('') | b64decode) }}
+        success_msg: 'autoindex is loaded, the package autoindex.conf stays neutral and is kept by exclusive mode'
+
 # Exclusive mode prunes the test vhost again
 - name: Side Effect | Restore the converged state
   ansible.builtin.import_playbook: converge.yml
@@ -178,6 +279,12 @@
     - name: Side Effect | Record the current Apache package version
       ansible.builtin.set_fact:
         __side_effect_version_current: '{{ __side_effect_version }}'
+
+    - name: Side Effect | Read autoindex.conf before the rollback (RedHat)
+      ansible.builtin.slurp:
+        src: /etc/httpd/conf.d/autoindex.conf
+      register: __side_effect_autoindex_before
+      when: ansible_facts['os_family'] == 'RedHat'
 
     # Debian: policy-rc.d keeps the maintainer scripts from restarting
     # Apache, so only the role can restart it
@@ -226,6 +333,28 @@
     - name: Side Effect | Record the rolled back Apache package version
       ansible.builtin.set_fact:
         __side_effect_version_rolled_back: '{{ __side_effect_version }}'
+
+    # The rollback installs another httpd build before the role runs again:
+    # rpm must keep the neutral autoindex.conf (%config(noreplace)).
+    - name: Side Effect | Read autoindex.conf after the rollback (RedHat)
+      ansible.builtin.slurp:
+        src: /etc/httpd/conf.d/autoindex.conf
+      register: __side_effect_autoindex_after
+      when:
+        - ansible_facts['os_family'] == 'RedHat'
+        - __side_effect_version_rolled_back != __side_effect_version_current
+
+    - name: Side Effect | Assert autoindex.conf came through the rollback unchanged (RedHat)
+      ansible.builtin.assert:
+        that:
+          - __side_effect_autoindex_after.content == __side_effect_autoindex_before.content
+        fail_msg: >-
+          httpd {{ __side_effect_version_current }} -> {{ __side_effect_version_rolled_back }}
+          replaced autoindex.conf: {{ __side_effect_autoindex_after.content | b64decode }}
+        success_msg: 'The neutral autoindex.conf survives a change of the httpd build'
+      when:
+        - ansible_facts['os_family'] == 'RedHat'
+        - __side_effect_version_rolled_back != __side_effect_version_current
 
     # verify.yml runs as a separate playbook; the versions before and after
     # the rollback and the time of the update reach it through this file.

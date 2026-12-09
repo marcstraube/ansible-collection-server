@@ -49,7 +49,11 @@ apache_packages_minimum: ''
 # Additional modules an application needs, e.g. rewrite for .htaccess rules,
 # auth_basic + authn_file + authz_user for Basic Auth, access_compat for
 # Apache 2.2 syntax (Order/Allow/Deny), autoindex for directory listings.
-# Names without the mod_ prefix.
+# Names without the mod_ prefix. On EL and Arch Linux the role loads a
+# listed module only; its configuration (e.g. IndexOptions of autoindex)
+# goes into apache_extra_config. Debian also enables the module's package
+# configuration (mods-enabled/autoindex.conf with IndexOptions, Alias
+# /icons/ ...).
 apache_modules_enabled: []
 
 # Modules to keep out even if a feature or apache_modules_enabled lists them.

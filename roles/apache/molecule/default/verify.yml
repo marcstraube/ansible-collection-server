@@ -343,6 +343,23 @@
           keep={{ __apache_prune_stats.results[2].stat.exists }}
         success_msg: "Orphaned config pruned, foreign and keep-listed configs kept"
 
+    # The neutral autoindex.conf carries the managed header, but exclusive
+    # mode keeps it; side_effect.yml covers it with autoindex loaded
+    - name: Verify | Read the neutral autoindex.conf (RedHat)
+      ansible.builtin.slurp:
+        src: '{{ __apache_vhosts_dir }}/autoindex.conf'
+      register: __verify_autoindex_conf
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Verify | Assert autoindex.conf is kept without directives (RedHat)
+      ansible.builtin.assert:
+        that:
+          - __verify_autoindex_conf.content | b64decode is search('Ansible managed')
+          - __verify_autoindex_conf.content | b64decode is not search('(?m)^\s*[A-Z]')
+        fail_msg: 'autoindex.conf is not the neutral file: {{ __verify_autoindex_conf.content | b64decode }}'
+        success_msg: 'autoindex.conf is neutral and kept by exclusive mode'
+      when: ansible_facts['os_family'] == 'RedHat'
+
     - name: Verify | Check orphaned vhost symlink state (Debian)
       ansible.builtin.stat:
         path: '{{ __apache_vhosts_enabled_dir }}/zz-orphan.example.local.conf'

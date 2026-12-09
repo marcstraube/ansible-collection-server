@@ -316,17 +316,52 @@ written without the `mod_` prefix. Modules a listed one depends on are added
 automatically.
 
 On EL and Arch Linux the role writes one `LoadModule` line per module into
-`httpd.conf`; the package's `conf.modules.d` is not included. Because the
-package's `conf.d/autoindex.conf` uses directives of `mod_autoindex`, the role
-replaces it with an empty file while `autoindex` is not loaded. On EL the role
-also replaces the `conf.d/ssl.conf` of `mod_ssl` with an empty file, whether
-SSL is enabled or not: the SSL configuration lives in `httpd.conf` and the
-SSL vhosts. Both replaced files survive package updates.
+`httpd.conf`; the package's `conf.modules.d` is not included. A listed
+module is loaded only; its configuration comes from the role variables or
+`apache_extra_config`. On EL the role replaces two files of the packages
+with empty ones: `conf.d/autoindex.conf` of `httpd`, whether `autoindex` is
+loaded or not, since it applies `IndexOptions`, icons and an `Alias /icons/`
+to every vhost and stops Apache from starting without `mod_autoindex`; and
+`conf.d/ssl.conf` of `mod_ssl`, whether SSL is enabled or not, since the SSL
+configuration lives in `httpd.conf` and the SSL vhosts. Both replaced files
+survive package updates, and exclusive vhost pruning keeps them. On Arch
+Linux the role's `httpd.conf` does not include `extra/httpd-autoindex.conf`.
 
-On Debian the role enables the modules with `a2enmod`. Modules the `apache2`
-package enables by default but nothing needs are disabled with `a2dismod`.
-Modules enabled by other packages, such as `php` or `security2`, are left
-alone unless they appear in `apache_modules_disabled`.
+On Debian the role enables the modules with `a2enmod`, which also enables the
+configuration the package ships next to a module
+(`mods-available/autoindex.conf` with `IndexOptions` and icons). Modules the
+`apache2` package enables by default but nothing needs are disabled with
+`a2dismod`. Modules enabled by other packages, such as `php` or `security2`,
+are left alone unless they appear in `apache_modules_disabled`.
+
+On EL and Arch Linux the role's `httpd.conf` hides dotfiles, backup files
+and version control files from directory listings with the `IndexIgnore` of
+the packages (`.??* *~ *# HEADER* README* RCS CVS *,v *,t`), so `.git`,
+`.env` or `config.php~` never show up in a listing; on Debian the package's
+`autoindex.conf` sets it. Otherwise listings run on the built-in defaults of
+`mod_autoindex` on EL and Arch Linux. Further settings, such as
+`IndexOptions`, `ReadmeName` or `HeaderName`, go into
+`apache_extra_config`. The icons also need `alias`
+and an `Alias /icons/` to the icon directory of the package; on Debian the
+`mods-available/alias.conf` that `a2enmod alias` enables provides it, on EL
+and Arch Linux it goes into `apache_extra_config` as well:
+
+```yaml
+apache_modules_enabled:
+  - 'autoindex'
+  - 'alias'
+# EL and Arch Linux; on Debian the package configuration of both modules covers it
+apache_extra_config: |
+  IndexOptions FancyIndexing HTMLTable VersionSort
+  ReadmeName README.html
+  HeaderName HEADER.html
+  Alias /icons/ "/usr/share/httpd/icons/"
+  <Directory "/usr/share/httpd/icons">
+      Options None
+      AllowOverride None
+      Require all granted
+  </Directory>
+```
 
 ### PHP-FPM
 
