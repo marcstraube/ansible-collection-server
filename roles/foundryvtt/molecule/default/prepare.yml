@@ -1,7 +1,78 @@
 ---
+# Stub releases on the controller in place of the licensed archives: one
+# play on localhost, built once for all platforms
+- name: Prepare stub releases
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+
+  vars_files:
+    - vars/converge.yml
+
+  vars:
+    # Stub releases: the versions of the instances plus one archive whose
+    # name does not match its content (side_effect.yml)
+    __prepare_releases:
+      - file: 'FoundryVTT-Node-14.360.zip'
+        generation: 14
+        build: 360
+      - file: 'FoundryVTT-Node-14.371.zip'
+        generation: 14
+        build: 371
+      - file: 'FoundryVTT-Node-14.380.zip'
+        generation: 14
+        build: 360
+    __prepare_stage_dir: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/foundryvtt-stage"
+
+  tasks:
+    # One zip per version with main.js (files/main.js) and a package.json
+    # with the release version at the archive root, like the Node.js build.
+    - name: Prepare | Create the stub directories on the controller
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        mode: '0755'
+      loop: >-
+        {{ [foundryvtt_source_dir]
+           + (__prepare_releases | map(attribute='file') | map('regex_replace', '^', __prepare_stage_dir ~ '/')
+              | list) }}
+
+    - name: Prepare | Copy the stub main.js on the controller
+      ansible.builtin.copy:
+        src: main.js
+        dest: '{{ __prepare_stage_dir }}/{{ item.file }}/main.js'
+        mode: '0644'
+      loop: '{{ __prepare_releases }}'
+      loop_control:
+        label: '{{ item.file }}'
+
+    - name: Prepare | Write the stub package.json on the controller
+      ansible.builtin.copy:
+        content: >-
+          {{ {'name': 'foundryvtt', 'main': 'main.js',
+              'release': {'generation': item.generation, 'build': item.build, 'node_version': 24}}
+             | to_nice_json(indent=2) }}
+        dest: '{{ __prepare_stage_dir }}/{{ item.file }}/package.json'
+        mode: '0644'
+      loop: '{{ __prepare_releases }}'
+      loop_control:
+        label: '{{ item.file }}'
+
+    - name: Prepare | Build the stub releases on the controller
+      community.general.archive:
+        path:
+          - '{{ __prepare_stage_dir }}/{{ item.file }}/main.js'
+          - '{{ __prepare_stage_dir }}/{{ item.file }}/package.json'
+        dest: '{{ foundryvtt_source_dir }}/{{ item.file }}'
+        format: zip
+        mode: '0644'
+      loop: '{{ __prepare_releases }}'
+      loop_control:
+        label: '{{ item.file }}'
+
 # Test environment: Node.js through marcstraube.common.nodejs as on a real
-# host, stub releases on the controller in place of the licensed archives,
-# and an options.json of the first instance with keys of its own.
+# host and an options.json of the first instance with keys of its own.
 - name: Prepare
   hosts: all
   gather_facts: true
@@ -25,19 +96,6 @@
         - systemd
         - dbus
         - procps-ng
-    # Stub releases: the versions of the instances plus one archive whose
-    # name does not match its content (side_effect.yml)
-    __prepare_releases:
-      - file: 'FoundryVTT-Node-14.360.zip'
-        generation: 14
-        build: 360
-      - file: 'FoundryVTT-Node-14.371.zip'
-        generation: 14
-        build: 371
-      - file: 'FoundryVTT-Node-14.380.zip'
-        generation: 14
-        build: 360
-    __prepare_stage_dir: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/foundryvtt-stage"
     # Instances with data of an earlier installation
     __prepare_existing:
       - name: 'alpha'
@@ -95,68 +153,6 @@
         nodejs_enabled: true
         nodejs_install_method: 'nodesource'
         nodejs_version: '24'
-
-    #
-    # Stub Releases
-    #
-    # One zip per version with main.js (files/main.js) and a package.json
-    # with the release version at the archive root, like the Node.js build.
-    #
-
-    - name: Prepare | Create the stub directories on the controller
-      ansible.builtin.file:
-        path: '{{ item }}'
-        state: directory
-        mode: '0755'
-      loop: >-
-        {{ [foundryvtt_source_dir]
-           + (__prepare_releases | map(attribute='file') | map('regex_replace', '^', __prepare_stage_dir ~ '/')
-              | list) }}
-      delegate_to: localhost
-      become: false
-      run_once: true
-
-    - name: Prepare | Copy the stub main.js on the controller
-      ansible.builtin.copy:
-        src: main.js
-        dest: '{{ __prepare_stage_dir }}/{{ item.file }}/main.js'
-        mode: '0644'
-      loop: '{{ __prepare_releases }}'
-      loop_control:
-        label: '{{ item.file }}'
-      delegate_to: localhost
-      become: false
-      run_once: true
-
-    - name: Prepare | Write the stub package.json on the controller
-      ansible.builtin.copy:
-        content: >-
-          {{ {'name': 'foundryvtt', 'main': 'main.js',
-              'release': {'generation': item.generation, 'build': item.build, 'node_version': 24}}
-             | to_nice_json(indent=2) }}
-        dest: '{{ __prepare_stage_dir }}/{{ item.file }}/package.json'
-        mode: '0644'
-      loop: '{{ __prepare_releases }}'
-      loop_control:
-        label: '{{ item.file }}'
-      delegate_to: localhost
-      become: false
-      run_once: true
-
-    - name: Prepare | Build the stub releases on the controller
-      community.general.archive:
-        path:
-          - '{{ __prepare_stage_dir }}/{{ item.file }}/main.js'
-          - '{{ __prepare_stage_dir }}/{{ item.file }}/package.json'
-        dest: '{{ foundryvtt_source_dir }}/{{ item.file }}'
-        format: zip
-        mode: '0644'
-      loop: '{{ __prepare_releases }}'
-      loop_control:
-        label: '{{ item.file }}'
-      delegate_to: localhost
-      become: false
-      run_once: true
 
     #
     # Existing options.json
