@@ -445,139 +445,28 @@
         - not __molecule_binary | bool
         - forgejo_ssh_mode | default('openssh') == 'openssh'
 
-    - name: Verify | Push and clone over SSH, with diagnostics on failure
-      block:
-        - name: Verify | Push and clone over SSH
-          ansible.builtin.shell:
-            cmd: |
-              set -euo pipefail
-              rm -rf /tmp/molecule-ssh /tmp/molecule-ssh-clone
-              mkdir /tmp/molecule-ssh
-              cd /tmp/molecule-ssh
-              {{ __molecule_git }} init -q
-              echo ssh > README
-              {{ __molecule_git }} add README
-              {{ __molecule_git }} commit -q -m ssh
-              {{ __molecule_git }} push -q "$URL" main
-              git clone -q "$URL" /tmp/molecule-ssh-clone
-              cat /tmp/molecule-ssh-clone/README
-            executable: /bin/bash
-          environment:
-            URL: >-
-              ssh://{{ __molecule_user }}@127.0.0.1:{{ __molecule_ssh_port }}/{{ __molecule_admin }}/molecule-ssh.git
-            GIT_SSH_COMMAND: >-
-              ssh -i /root/.ssh/molecule_forgejo -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
-              -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
-          register: __molecule_ssh_git
-          changed_when: true
-      rescue:
-        # The push hides the reason of a refused login; collect it before the
-        # test fails
-        - name: Verify | Collect the SSH diagnostics
-          ansible.builtin.shell:
-            cmd: |
-              set -u -o pipefail
-              home=$(getent passwd "$USER_NAME" | cut -d: -f6)
-              echo "== passwd / shadow state"
-              getent passwd "$USER_NAME"
-              passwd -S "$USER_NAME" 2>&1 || true
-              echo "== home and .ssh"
-              ls -ld "$home" "$home/.ssh" "$home/.ssh/authorized_keys" 2>&1
-              cut -c1-160 "$home/.ssh/authorized_keys" 2>&1
-              echo "== ssh -vvv"
-              ssh -vvv -i /root/.ssh/molecule_forgejo -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
-                -o UserKnownHostsFile=/dev/null -o BatchMode=yes -p "$PORT" "$USER_NAME@127.0.0.1" 2>&1 | tail -60
-              echo "== sshd and forgejo journal"
-              journalctl --no-pager -n 80 -u sshd -u ssh -u forgejo 2>&1
-              echo "== sshd -T"
-              sshd -T 2>&1 | grep -i -E \
-                '^(usepam|strictmodes|authorizedkeysfile|pubkeyauthentication|allow|deny|maxstartups)'
-              echo "== nologin files"
-              ls -l --time-style=full-iso /run/nologin /etc/nologin 2>&1
-              echo "== shadow ageing fields (no hash)"
-              getent shadow "$USER_NAME" | cut -d: -f1,3-
-              date -u +'today: %s (%F)'
-              echo "== PAM sshd / password-auth"
-              grep -v '^#' /etc/pam.d/sshd 2>&1
-              grep -v '^#' /etc/pam.d/password-auth 2>&1
-              echo "== sshd at DEBUG3"
-              since=$(date '+%F %T')
-              printf 'LogLevel DEBUG3\n' > /etc/ssh/sshd_config.d/99-molecule-debug.conf
-              systemctl reload "$SSHD_UNIT" 2>&1
-              sleep 1
-              ssh -i /root/.ssh/molecule_forgejo -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
-                -o UserKnownHostsFile=/dev/null -o BatchMode=yes -p "$PORT" "$USER_NAME@127.0.0.1" true 2>&1 | tail -3
-              journalctl --no-pager --since "$since" 2>&1 \
-                | grep -i -E 'pam|account|nologin|denied|shadow|expire' | tail -40
-              rm -f /etc/ssh/sshd_config.d/99-molecule-debug.conf
-              echo "== capabilities, seccomp, no_new_privs (pid 1, sshd)"
-              for pid in 1 $(pgrep -x sshd); do
-                echo "pid $pid $(tr '\0' ' ' < /proc/"$pid"/cmdline)"
-                grep -E '^(CapPrm|CapEff|CapBnd|NoNewPrivs|Seccomp):' /proc/"$pid"/status
-              done
-              echo "== SELinux detection"
-              grep selinux /proc/filesystems 2>&1
-              grep selinuxfs /proc/mounts 2>&1
-              ls -ld /sys/fs/selinux 2>&1
-              grep -v '^#' /etc/selinux/config 2>&1
-              echo "== shadow file and mounts"
-              stat -c '%A %U:%G %s %n' /etc/shadow /usr/sbin/unix_chkpwd 2>&1
-              findmnt -no TARGET,FSTYPE,OPTIONS / 2>&1
-              findmnt -no TARGET,FSTYPE,OPTIONS /etc/shadow 2>&1
-              echo "== shadow lines (field count, no hash)"
-              awk -F: '{ print NF, $1, $3 }' /etc/shadow 2>&1
-              grep -n "^$USER_NAME:" /etc/shadow | cut -d: -f1,2,4- 2>&1
-              echo "== getspnam as root"
-              python3 -c 'import sys, spwd; e = spwd.getspnam(sys.argv[1]); print(e[0], e[2:])' \
-                "$USER_NAME" 2>&1
-              echo "== PAM account stack without sshd (su as root)"
-              su -s /bin/true "$USER_NAME" 2>&1; echo "su: rc=$?"
-              journalctl --no-pager -n 5 -t su 2>&1
-              key=(-i /root/.ssh/molecule_forgejo -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
-                   -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o LogLevel=ERROR)
-              try_login() { ssh "${key[@]}" -p "$1" "$USER_NAME@127.0.0.1" true 2>&1 | tail -1; }
-              echo "== sepermit.conf"
-              grep -v '^#' /etc/security/sepermit.conf 2>&1 | grep .
-              echo "== sshd -d under strace (port 2299)"
-              { dnf -q -y install strace || apt-get -qq -y install strace || pacman -S --noconfirm strace; } \
-                > /dev/null 2>&1
-              timeout 30 strace -f -s 120 -o /tmp/sshd.strace \
-                /usr/sbin/sshd -d -p 2299 -o LogLevel=DEBUG3 > /tmp/sshd-d.log 2>&1 &
-              sleep 2
-              try_login 2299
-              wait
-              chk=$(grep -m1 'execve("/usr/sbin/unix_chkpwd"' /tmp/sshd.strace | cut -d' ' -f1)
-              grep -E '"/etc/(shadow|security/[^"]*|nologin)"|/run/nologin|unix_chkpwd|E(ACCES|PERM)' /tmp/sshd.strace \
-                | grep -v -E 'SO_[RS][CN]DBUFFORCE|/etc/profile.d|/proc/[0-9]+/exe' | cut -c1-200 | head -40
-              if [ -n "$chk" ]; then
-                echo "-- unix_chkpwd (pid $chk)"
-                grep "^$chk " /tmp/sshd.strace \
-                  | grep -v -E 'read\(|mmap|mprotect|\.so|locale|glibc-hwcaps|/tls|x86_64' | cut -c1-200 | tail -30
-              fi
-              echo "== sshd -d log"
-              grep -i -E 'pam|account|denied|fatal|error' /tmp/sshd-d.log | tail -20
-              if grep -q pam_sepermit /etc/pam.d/sshd 2>/dev/null; then
-                echo "== system sshd without pam_sepermit in the account stack"
-                cp -p /etc/pam.d/sshd /tmp/pam-sshd.orig
-                sed -i 's/^account\s\+required\s\+pam_sepermit.so/#&/' /etc/pam.d/sshd
-                try_login "$PORT"
-                journalctl --no-pager -n 3 -u "$SSHD_UNIT" 2>&1
-                cp -p /tmp/pam-sshd.orig /etc/pam.d/sshd
-              fi
-            executable: /bin/bash
-          environment:
-            USER_NAME: '{{ __molecule_user }}'
-            PORT: '{{ __molecule_ssh_port }}'
-            SSHD_UNIT: "{{ 'ssh' if ansible_facts['os_family'] == 'Debian' else 'sshd' }}"
-          register: __molecule_ssh_diag
-          changed_when: false
-          failed_when: false
-
-        - name: Verify | Fail with the SSH diagnostics
-          ansible.builtin.fail:
-            msg: >-
-              {{ [ansible_failed_result.stderr | default(ansible_failed_result.msg | default(''))]
-                 + __molecule_ssh_diag.stdout_lines }}
+    - name: Verify | Push and clone over SSH
+      ansible.builtin.shell:
+        cmd: |
+          set -euo pipefail
+          rm -rf /tmp/molecule-ssh /tmp/molecule-ssh-clone
+          mkdir /tmp/molecule-ssh
+          cd /tmp/molecule-ssh
+          {{ __molecule_git }} init -q
+          echo ssh > README
+          {{ __molecule_git }} add README
+          {{ __molecule_git }} commit -q -m ssh
+          {{ __molecule_git }} push -q "$URL" main
+          git clone -q "$URL" /tmp/molecule-ssh-clone
+          cat /tmp/molecule-ssh-clone/README
+        executable: /bin/bash
+      environment:
+        URL: 'ssh://{{ __molecule_user }}@127.0.0.1:{{ __molecule_ssh_port }}/{{ __molecule_admin }}/molecule-ssh.git'
+        GIT_SSH_COMMAND: >-
+          ssh -i /root/.ssh/molecule_forgejo -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
+          -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
+      register: __molecule_ssh_git
+      changed_when: true
 
     - name: Verify | Assert the SSH clone holds the pushed commit
       ansible.builtin.assert:

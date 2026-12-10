@@ -192,6 +192,16 @@
         line: 'Include /etc/ssh/sshd_config.d/*.conf'
         insertbefore: BOF
 
+    # EL ships /etc/shadow with mode 0000, so the setuid helper unix_chkpwd
+    # of pam_unix reads it only with CAP_DAC_OVERRIDE; the rootless EL 9
+    # containers of the CI runners lack it, and the account check of the
+    # SSH login fails (test container only)
+    - name: Prepare | Let root read /etc/shadow without CAP_DAC_OVERRIDE (RedHat container)
+      ansible.builtin.file:
+        path: /etc/shadow
+        mode: '0400'
+      when: ansible_facts['os_family'] == 'RedHat'
+
     - name: Prepare | Start sshd
       ansible.builtin.systemd_service:
         name: '{{ __prepare_sshd_service[ansible_facts["os_family"]] }}'
