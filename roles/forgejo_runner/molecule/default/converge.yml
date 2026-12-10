@@ -48,36 +48,6 @@
         name: marcstraube.common.docker
       when: forgejo_runner_backend == 'docker'
 
-    # Shows why the user manager of the runner user does not come up
-    - name: Converge | Run the forgejo_runner role
-      block:
-        - name: Converge | Include forgejo_runner role  # noqa: role-name[path]
-          ansible.builtin.include_role:
-            name: '{{ playbook_dir }}/../..'
-      rescue:
-        - name: Converge | Collect the user manager diagnostics
-          ansible.builtin.shell:
-            executable: /bin/bash
-            cmd: |
-              set -o pipefail
-              uid=$(id -u forgejo-runner)
-              echo "== user@$uid.service"
-              systemctl status --no-pager "user@$uid.service" 2>&1 | tail -15
-              echo "== journal"
-              journalctl --no-pager -n 40 -u "user@$uid.service" -u "user-runtime-dir@$uid.service" \
-                -u systemd-logind 2>&1 | cut -c1-200
-              echo "== PAM and helper messages"
-              journalctl --no-pager -n 15 -t unix_chkpwd -t systemd-user 2>&1 | cut -c1-200
-              echo "== /etc/pam.d/systemd-user"
-              grep -v '^#' /etc/pam.d/systemd-user 2>&1 | grep .
-              echo "== /etc/shadow"
-              stat -c '%a %U:%G' /etc/shadow
-              echo "== runtime directory"
-              ls -la "/run/user/$uid" 2>&1 | head
-          changed_when: false
-          failed_when: false
-          register: __test_user_manager_diag
-
-        - name: Converge | Fail with the user manager diagnostics
-          ansible.builtin.fail:
-            msg: '{{ __test_user_manager_diag.stdout_lines }}'
+    - name: Converge | Include forgejo_runner role  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
