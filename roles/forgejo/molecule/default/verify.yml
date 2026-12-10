@@ -492,10 +492,29 @@
               echo "== sshd -T"
               sshd -T 2>&1 | grep -i -E \
                 '^(usepam|strictmodes|authorizedkeysfile|pubkeyauthentication|allow|deny|maxstartups)'
+              echo "== nologin files"
+              ls -l --time-style=full-iso /run/nologin /etc/nologin 2>&1
+              echo "== shadow ageing fields (no hash)"
+              getent shadow "$USER_NAME" | cut -d: -f1,3-
+              date -u +'today: %s (%F)'
+              echo "== PAM sshd / password-auth"
+              grep -v '^#' /etc/pam.d/sshd 2>&1
+              grep -v '^#' /etc/pam.d/password-auth 2>&1
+              echo "== sshd at DEBUG3"
+              since=$(date '+%F %T')
+              printf 'LogLevel DEBUG3\n' > /etc/ssh/sshd_config.d/99-molecule-debug.conf
+              systemctl reload "$SSHD_UNIT" 2>&1
+              sleep 1
+              ssh -i /root/.ssh/molecule_forgejo -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+                -o UserKnownHostsFile=/dev/null -o BatchMode=yes -p "$PORT" "$USER_NAME@127.0.0.1" true 2>&1 | tail -3
+              journalctl --no-pager --since "$since" 2>&1 \
+                | grep -i -E 'pam|account|nologin|denied|shadow|expire' | tail -40
+              rm -f /etc/ssh/sshd_config.d/99-molecule-debug.conf
             executable: /bin/bash
           environment:
             USER_NAME: '{{ __molecule_user }}'
             PORT: '{{ __molecule_ssh_port }}'
+            SSHD_UNIT: "{{ 'ssh' if ansible_facts['os_family'] == 'Debian' else 'sshd' }}"
           register: __molecule_ssh_diag
           changed_when: false
           failed_when: false
