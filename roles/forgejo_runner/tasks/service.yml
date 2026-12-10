@@ -1,0 +1,147 @@
+---
+- name: Service | Deploy the runner unit
+  ansible.builtin.template:
+    src: forgejo-runner.service.j2
+    dest: '/etc/systemd/system/{{ __forgejo_runner_service_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload Forgejo Runner systemd units
+    - Restart Forgejo Runner
+
+# The restart handler registers its result; a result of an earlier run of
+# the role in the same play must not count as a restart of this one
+- name: Service | Forget restarts of earlier runs of the role
+  ansible.builtin.set_fact:
+    __forgejo_runner_restarted: {}
+
+- name: Service | Flush handlers to apply pending restarts
+  ansible.builtin.meta: flush_handlers
+
+- name: Service | Manage the runner service
+  ansible.builtin.systemd_service:
+    name: '{{ __forgejo_runner_service_name }}'
+    enabled: "{{ forgejo_runner_service_enabled | bool }}"
+    state: "{{ forgejo_runner_service_enabled | bool | ternary('started', 'stopped') }}"
+    daemon_reload: true
+  register: __forgejo_runner_service
+  ignore_errors: '{{ ansible_check_mode }}'
+
+# systemd reports the unit active as soon as the engine runs, and restarts
+# a runner that exits (a Forgejo instance it cannot declare itself to, a
+# wrong token). After a start the runner has to declare itself on every
+# connection within the current invocation of the unit; the first start
+# after an image change copies the image layers first, so the wait follows
+# the start timeout. The runner logs the declaration at level info (an
+# instance without Declare a warning instead), so the wait needs log.level
+# info or lower. In every run the unit then has to stay in the same
+# invocation without a restart for a while. When it does not, the end of
+# the unit journal is shown before the run fails. The checks verify the
+# deployment, which a check run does not perform.
+- name: Service | Check that the runner keeps running
+  when:
+    - forgejo_runner_service_enabled | bool
+    - not ansible_check_mode
+  block:
+    - name: Service | Wait for the runner unit to be active
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=ActiveState,NRestarts,InvocationID
+          - '{{ __forgejo_runner_service_name }}'
+      register: __forgejo_runner_unit_active
+      changed_when: false
+      until: "'ActiveState=active' in __forgejo_runner_unit_active.stdout_lines"
+      retries: 12
+      delay: 5
+
+    # Every try reads the journal of the current invocation: a runner that
+    # systemd restarted meanwhile (an instance still starting) declares
+    # itself in the next one
+    - name: Service | Wait for the runner to declare itself on every connection
+      ansible.builtin.command:
+        argv:
+          - sh
+          - -c
+          - >-
+            journalctl _SYSTEMD_INVOCATION_ID="$(systemctl show --property=InvocationID --value "$1")"
+            --output=cat --no-pager
+          - sh
+          - '{{ __forgejo_runner_service_name }}'
+      register: __forgejo_runner_declared
+      changed_when: false
+      until: >-
+        __forgejo_runner_declared.stdout
+        | regex_findall('declared successfully|skipping declaring the labels') | length
+        >= forgejo_runner_connections | length
+      retries: '{{ ((forgejo_runner_service_start_timeout | int) / 5) | round(0, "ceil") | int }}'
+      delay: 5
+      when:
+        - __forgejo_runner_log_level in ['trace', 'debug', 'info']
+        - >-
+          (__forgejo_runner_service is changed
+           and __forgejo_runner_service.status.ActiveState | default('') != 'active')
+          or __forgejo_runner_restarted is changed
+      vars:
+        __forgejo_runner_log_level: >-
+          {{ (forgejo_runner_config_extra.log.level | default('info')) | string | lower }}
+
+    - name: Service | Read the state of the runner unit before the watch
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=ActiveState,NRestarts,InvocationID
+          - '{{ __forgejo_runner_service_name }}'
+      register: __forgejo_runner_unit_before
+      changed_when: false
+
+    # Longer than RestartSec of the unit, so a runner that exits again
+    # shows up as a restart or a new invocation
+    - name: Service | Watch the runner unit
+      ansible.builtin.wait_for:
+        timeout: 15
+
+    - name: Service | Read the state of the runner unit
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=ActiveState,NRestarts,InvocationID
+          - '{{ __forgejo_runner_service_name }}'
+      register: __forgejo_runner_unit_after
+      changed_when: false
+
+    - name: Service | Assert the runner unit did not restart
+      ansible.builtin.assert:
+        that:
+          - "'ActiveState=active' in __forgejo_runner_unit_after.stdout_lines"
+          - __forgejo_runner_unit_after.stdout_lines | sort == __forgejo_runner_unit_before.stdout_lines | sort
+        fail_msg: >-
+          before: {{ __forgejo_runner_unit_before.stdout_lines | join(' ') }},
+          after: {{ __forgejo_runner_unit_after.stdout_lines | join(' ') }}
+        quiet: true
+  rescue:
+    - name: Service | Read the end of the runner journal
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - --unit={{ __forgejo_runner_service_name }}
+          - --lines=50
+          - --no-pager
+      register: __forgejo_runner_journal
+      changed_when: false
+      failed_when: false
+
+    - name: Service | Fail on a runner that does not keep running
+      ansible.builtin.fail:
+        msg: |
+          {{ __forgejo_runner_service_name }} does not keep running: it exits and
+          restarts, or has not declared itself on all
+          {{ forgejo_runner_connections | length }} connections
+          ({{ ansible_failed_result.msg | default('') }}). Check the URLs, secrets
+          and tokens of forgejo_runner_connections and the runner log with
+          journalctl -u {{ __forgejo_runner_service_name }}. End of the journal:
+          {{ __forgejo_runner_journal.stdout | default('') }}

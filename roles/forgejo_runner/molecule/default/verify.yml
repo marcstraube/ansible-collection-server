@@ -1,0 +1,462 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+
+  vars:
+    __verify_api: 'http://127.0.0.1:3000/api/v1'
+    # Forgejo's UUID of a runner registered with __test_secret: the ASCII
+    # codes of its first 16 characters '0123456789abcdef'
+    __verify_shared_uuid: '30313233-3435-3637-3839-616263646566'
+    __verify_engine: "{{ 'podman' if __test_backend == 'podman' else 'docker' }}"
+    # A valid connection, so the failure cases fail on the setting under test
+    __verify_valid_connections:
+      - name: 'valid'
+        url: '{{ __test_forgejo_url }}'
+        secret: '{{ __test_secret }}'
+
+  tasks:
+    - name: Verify | Read the UUID and token of the API runner
+      ansible.builtin.slurp:
+        src: '{{ __test_token_file }}'
+      register: __verify_token_slurp
+      no_log: true
+
+    - name: Verify | Set the UUID and token of the API runner
+      ansible.builtin.set_fact:
+        __verify_token_runner: '{{ __verify_token_slurp.content | b64decode | from_json }}'
+      no_log: true
+
+    #
+    # Workflow
+    #
+
+    # The first job pulls the job, service and action images, which takes
+    # a while on a slow link
+    - name: Verify | Wait for the workflow jobs to finish
+      ansible.builtin.uri:
+        url: '{{ __verify_api }}/repos/{{ __test_admin_user }}/ci/actions/tasks'
+        url_username: '{{ __test_admin_user }}'
+        url_password: '{{ __test_admin_password }}'
+        force_basic_auth: true
+        return_content: true
+      register: __verify_tasks
+      until: >-
+        __verify_tasks.json.workflow_runs | default([]) | length == 2
+        and __verify_tasks.json.workflow_runs
+            | rejectattr('status', 'in', ['success', 'failure', 'cancelled', 'skipped']) | list | length == 0
+      retries: 120
+      delay: 10
+
+    - name: Verify | Read the runner log
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - --unit=forgejo-runner.service
+          - --no-pager
+          - --lines=300
+      register: __verify_runner_log
+      changed_when: false
+
+    - name: Verify | Assert both jobs succeeded
+      ansible.builtin.assert:
+        that:
+          - __verify_jobs['shared'] | default('') == 'success'
+          - __verify_jobs['token'] | default('') == 'success'
+        fail_msg: |
+          jobs: {{ __verify_jobs }}
+          {{ __verify_runner_log.stdout }}
+      vars:
+        __verify_jobs: >-
+          {{ dict(__verify_tasks.json.workflow_runs | map(attribute='name')
+                  | zip(__verify_tasks.json.workflow_runs | map(attribute='status'))) }}
+
+    #
+    # Configuration and secrets
+    #
+
+    - name: Verify | Read the runner configuration
+      ansible.builtin.slurp:
+        src: /etc/forgejo-runner/config.yml
+      register: __verify_config_slurp
+
+    # The secret and the token stay out of the configuration; the runner
+    # reads them through token_url. The shared connection carries the UUID
+    # Forgejo derives from the secret.
+    - name: Verify | Assert the connections of the configuration
+      ansible.builtin.assert:
+        that:
+          - __test_secret not in __verify_config_text
+          - __verify_token_runner.token not in __verify_config_text
+          - __verify_connections.shared.uuid == __verify_shared_uuid
+          - __verify_connections.shared.token_url == 'file:/etc/forgejo-runner/secrets/shared'
+          - __verify_connections.shared.labels is not defined
+          - __verify_connections.token.uuid == __verify_token_runner.uuid
+          - __verify_connections.token.token_url == 'file:/etc/forgejo-runner/secrets/token'
+          - __verify_connections.token.labels == ['token:docker://node:24-trixie']
+          - __verify_connections.token.fetch_interval == '5s'
+          - __verify_connections | dict2items | selectattr('value.token', 'defined') | list | length == 0
+          - __verify_config.runner.labels == ['docker:docker://node:24-trixie']
+          - __verify_config.cache.host == __verify_cache_host
+        fail_msg: '{{ __verify_config | to_nice_yaml }}'
+      vars:
+        __verify_config_text: '{{ __verify_config_slurp.content | b64decode }}'
+        __verify_config: '{{ __verify_config_text | from_yaml }}'
+        __verify_connections: '{{ __verify_config.server.connections }}'
+        __verify_cache_host: "{{ 'host.containers.internal' if __test_backend == 'podman' else '' }}"
+      no_log: true
+
+    - name: Verify | Stat the secret files and the configuration
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      register: __verify_secret_stats
+      loop:
+        - /etc/forgejo-runner/config.yml
+        - /etc/forgejo-runner/secrets/shared
+        - /etc/forgejo-runner/secrets/token
+
+    - name: Verify | Assert the files are readable by the runner group only
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == 'root'
+          - item.stat.gr_name == 'forgejo-runner'
+          - item.stat.mode == '0640'
+        fail_msg: '{{ item.item }}: {{ item.stat }}'
+        quiet: true
+      loop: '{{ __verify_secret_stats.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Verify | Read the shared secret file
+      ansible.builtin.slurp:
+        src: /etc/forgejo-runner/secrets/shared
+      register: __verify_shared_secret
+      no_log: true
+
+    - name: Verify | Assert the shared secret file holds the secret
+      ansible.builtin.assert:
+        that:
+          - __verify_shared_secret.content | b64decode == __test_secret
+        quiet: true
+      no_log: true
+
+    #
+    # Runner container
+    #
+
+    - name: Verify | Look up the runner user
+      ansible.builtin.getent:
+        database: passwd
+        key: forgejo-runner
+
+    - name: Verify | Inspect the runner container as its engine sees it
+      ansible.builtin.command:
+        argv:
+          - '{{ __verify_engine }}'
+          - container
+          - inspect
+          - forgejo-runner
+      become: "{{ __test_backend == 'podman' }}"
+      become_user: "{{ 'forgejo-runner' if __test_backend == 'podman' else omit }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts['getent_passwd']['forgejo-runner'][1] }}"
+      register: __verify_inspect
+      changed_when: false
+
+    # Unprivileged, read-only and without capabilities; with podman the
+    # runner user maps to the image user, with docker the container runs
+    # as the runner user
+    - name: Verify | Assert the runner container is unprivileged and read-only
+      ansible.builtin.assert:
+        that:
+          - __verify_container.State.Running
+          - __verify_container.HostConfig.ReadonlyRootfs
+          - not __verify_container.HostConfig.Privileged
+          - "'no-new-privileges' in __verify_container.HostConfig.SecurityOpt | join(' ')"
+          - __verify_container.Config.User == __verify_expected_user
+        fail_msg: >-
+          {{ __verify_container.HostConfig | to_nice_json }} user {{ __verify_container.Config.User }}
+      vars:
+        __verify_container: '{{ (__verify_inspect.stdout | from_json)[0] }}'
+        __verify_expected_user: >-
+          {{ '1000:1000' if __test_backend == 'podman'
+             else ansible_facts['getent_passwd']['forgejo-runner'][1] ~ ':'
+                  ~ ansible_facts['getent_passwd']['forgejo-runner'][2] }}
+
+    # Docker keeps --cap-drop=all as ALL
+    - name: Verify | Assert the runner container has no capabilities (docker)
+      ansible.builtin.assert:
+        that:
+          - "'ALL' in __verify_container.HostConfig.CapDrop | default([], true) | map('upper') | list"
+          - __verify_container.HostConfig.CapAdd | default([], true) | length == 0
+        fail_msg: >-
+          CapDrop {{ __verify_container.HostConfig.CapDrop }},
+          CapAdd {{ __verify_container.HostConfig.CapAdd }}
+      vars:
+        __verify_container: '{{ (__verify_inspect.stdout | from_json)[0] }}'
+      when: __test_backend == 'docker'
+
+    #
+    # Rootless Podman of the runner user
+    #
+
+    - name: Verify | Podman of the runner user
+      when: __test_backend == 'podman'
+      block:
+        - name: Verify | Read the container configuration of the runner user
+          ansible.builtin.slurp:
+            src: /var/lib/forgejo-runner/.config/containers/containers.conf
+          register: __verify_containers_conf
+
+        - name: Verify | Assert the containers.conf of the runner user
+          ansible.builtin.assert:
+            that:
+              - "'userns = \"auto\"' in (__verify_containers_conf.content | b64decode)"
+              - "'firewall_driver = \"nftables\"' in (__verify_containers_conf.content | b64decode)"
+
+        - name: Verify | Read the subordinate ID files
+          ansible.builtin.slurp:
+            src: '{{ item }}'
+          register: __verify_subids
+          loop:
+            - /etc/subuid
+            - /etc/subgid
+
+        - name: Verify | Assert the subordinate range of the runner user
+          ansible.builtin.assert:
+            that:
+              - "'forgejo-runner:2000:62000' in (item.content | b64decode).splitlines()"
+            quiet: true
+          loop: '{{ __verify_subids.results }}'
+          loop_control:
+            label: '{{ item.item }}'
+
+        - name: Verify | Stat the linger file
+          ansible.builtin.stat:
+            path: /var/lib/systemd/linger/forgejo-runner
+          register: __verify_linger
+
+        - name: Verify | Check the Podman socket of the runner user
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - --user
+              - is-enabled
+              - podman.socket
+          become: true
+          become_user: forgejo-runner
+          environment:
+            XDG_RUNTIME_DIR: "/run/user/{{ ansible_facts['getent_passwd']['forgejo-runner'][1] }}"
+          register: __verify_socket
+          changed_when: false
+          failed_when: false
+
+        - name: Verify | Assert lingering and the Podman socket
+          ansible.builtin.assert:
+            that:
+              - __verify_linger.stat.exists
+              - __verify_socket.stdout == 'enabled'
+            fail_msg: >-
+              linger: {{ __verify_linger.stat.exists }},
+              podman.socket: {{ __verify_socket.stdout }} {{ __verify_socket.stderr }}
+
+        # Podman lists the dropped default capabilities one by one and
+        # reports the effective set of the container process
+        - name: Verify | Assert the runner container has no capabilities
+          ansible.builtin.assert:
+            that:
+              - __verify_container.EffectiveCaps | default([], true) | length == 0
+              - __verify_container.HostConfig.CapAdd | default([], true) | length == 0
+              - __verify_podman_default_caps | difference(__verify_container.HostConfig.CapDrop | default([], true))
+                | length == 0
+            fail_msg: >-
+              EffectiveCaps {{ __verify_container.EffectiveCaps }},
+              CapAdd {{ __verify_container.HostConfig.CapAdd }},
+              CapDrop {{ __verify_container.HostConfig.CapDrop }}
+          vars:
+            __verify_container: '{{ (__verify_inspect.stdout | from_json)[0] }}'
+            # default_capabilities of containers.conf(5)
+            __verify_podman_default_caps:
+              - CAP_CHOWN
+              - CAP_DAC_OVERRIDE
+              - CAP_FOWNER
+              - CAP_FSETID
+              - CAP_KILL
+              - CAP_NET_BIND_SERVICE
+              - CAP_SETFCAP
+              - CAP_SETGID
+              - CAP_SETPCAP
+              - CAP_SETUID
+              - CAP_SYS_CHROOT
+
+        # The keep-id namespace of the runner container is limited to
+        # forgejo_runner_userns_size, so the job containers find IDs; the
+        # user 1000 of the image is the runner user (host ID 0 of the
+        # namespace of the user)
+        - name: Verify | Assert the user namespace of the runner container
+          ansible.builtin.assert:
+            that:
+              - __verify_uidmap | map('split', ':') | map(attribute=2) | map('int') | sum == 4096
+              - __verify_gidmap | map('split', ':') | map(attribute=2) | map('int') | sum == 4096
+              - "'1000:0:1' in __verify_uidmap"
+              - "'1000:0:1' in __verify_gidmap"
+            fail_msg: '{{ __verify_uidmap | join(" ") }} / {{ __verify_gidmap | join(" ") }}'
+          vars:
+            __verify_container: '{{ (__verify_inspect.stdout | from_json)[0] }}'
+            __verify_uidmap: '{{ __verify_container.HostConfig.IDMappings.UidMap }}'
+            __verify_gidmap: '{{ __verify_container.HostConfig.IDMappings.GidMap }}'
+
+    #
+    # Validation before any change
+    #
+
+    - name: Verify | Checksum the configuration before the failure cases
+      ansible.builtin.stat:
+        path: /etc/forgejo-runner/config.yml
+      register: __verify_config_before
+
+    - name: Verify | Run the role with a duplicate connection name
+      block:
+        - name: Verify | Include forgejo_runner role for the failure case  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            forgejo_runner_enabled: true
+            forgejo_runner_connections:
+              - name: 'twice'
+                url: '{{ __test_forgejo_url }}'
+                secret: '{{ __test_secret }}'
+              - name: 'twice'
+                url: '{{ __test_forgejo_url }}'
+                secret: 'fedcba9876543210fedcba9876543210fedcba98'  # pragma: allowlist secret
+
+        - name: Verify | Fail when the role passed
+          ansible.builtin.fail:
+            msg: 'The role passed: Run the role with a duplicate connection name'
+      rescue:
+        - name: Verify | Assert the role failed for the expected reason
+          ansible.builtin.assert:
+            that:
+              - "'name appears more than once' in __verify_failure"
+            fail_msg: '{{ __verify_failure }}'
+          vars:
+            # A failed loop reports its reasons per item
+            __verify_failure: >-
+              {{ ansible_failed_result.msg | default('') }}
+              {{ ansible_failed_result.results | default([]) | map(attribute='msg', default='') | join(' ') }}
+
+    - name: Verify | Run the role with a secret and a token on one connection
+      block:
+        - name: Verify | Include forgejo_runner role for the failure case  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            forgejo_runner_enabled: true
+            forgejo_runner_connections:
+              - name: 'both'
+                url: '{{ __test_forgejo_url }}'
+                secret: '{{ __test_secret }}'
+                uuid: '{{ __verify_shared_uuid }}'
+                token: 'abc123'  # pragma: allowlist secret
+
+        - name: Verify | Fail when the role passed
+          ansible.builtin.fail:
+            msg: 'The role passed: Run the role with a secret and a token on one connection'
+      rescue:
+        - name: Verify | Assert the role failed for the expected reason
+          ansible.builtin.assert:
+            that:
+              - "'needs either secret or uuid and token, not both' in __verify_failure"
+            fail_msg: '{{ __verify_failure }}'
+          vars:
+            __verify_failure: >-
+              {{ ansible_failed_result.msg | default('') }}
+              {{ ansible_failed_result.results | default([]) | map(attribute='msg', default='') | join(' ') }}
+
+    - name: Verify | Run the role with a secret that is not hexadecimal
+      block:
+        - name: Verify | Include forgejo_runner role for the failure case  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            forgejo_runner_enabled: true
+            forgejo_runner_connections:
+              - name: 'short'
+                url: '{{ __test_forgejo_url }}'
+                secret: 'not-hexadecimal'  # pragma: allowlist secret
+
+        - name: Verify | Fail when the role passed
+          ansible.builtin.fail:
+            msg: 'The role passed: Run the role with a secret that is not hexadecimal'
+      rescue:
+        - name: Verify | Assert the role failed for the expected reason
+          ansible.builtin.assert:
+            that:
+              - "'secret must be 40 hexadecimal characters' in __verify_failure"
+            fail_msg: '{{ __verify_failure }}'
+          vars:
+            __verify_failure: >-
+              {{ ansible_failed_result.msg | default('') }}
+              {{ ansible_failed_result.results | default([]) | map(attribute='msg', default='') | join(' ') }}
+
+    - name: Verify | Run the role with a label of an unknown scheme
+      block:
+        - name: Verify | Include forgejo_runner role for the failure case  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            forgejo_runner_enabled: true
+            forgejo_runner_connections: '{{ __verify_valid_connections }}'
+            forgejo_runner_labels:
+              - 'debian:dokcer://node:24-trixie'
+
+        - name: Verify | Fail when the role passed
+          ansible.builtin.fail:
+            msg: 'The role passed: Run the role with a label of an unknown scheme'
+      rescue:
+        - name: Verify | Assert the role failed for the expected reason
+          ansible.builtin.assert:
+            that:
+              - "'has the unknown scheme' in __verify_failure"
+            fail_msg: '{{ __verify_failure }}'
+          vars:
+            __verify_failure: >-
+              {{ ansible_failed_result.msg | default('') }}
+              {{ ansible_failed_result.results | default([]) | map(attribute='msg', default='') | join(' ') }}
+
+    - name: Verify | Run the role with connections in the extra configuration
+      block:
+        - name: Verify | Include forgejo_runner role for the failure case  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            forgejo_runner_enabled: true
+            forgejo_runner_connections: '{{ __verify_valid_connections }}'
+            forgejo_runner_config_extra:
+              server:
+                connections: {}
+
+        - name: Verify | Fail when the role passed
+          ansible.builtin.fail:
+            msg: 'The role passed: Run the role with connections in the extra configuration'
+      rescue:
+        - name: Verify | Assert the role failed for the expected reason
+          ansible.builtin.assert:
+            that:
+              - "'must not set server' in __verify_failure"
+            fail_msg: '{{ __verify_failure }}'
+          vars:
+            __verify_failure: >-
+              {{ ansible_failed_result.msg | default('') }}
+              {{ ansible_failed_result.results | default([]) | map(attribute='msg', default='') | join(' ') }}
+
+    - name: Verify | Checksum the configuration after the failure cases
+      ansible.builtin.stat:
+        path: /etc/forgejo-runner/config.yml
+      register: __verify_config_after
+
+    - name: Verify | Assert the failure cases changed nothing
+      ansible.builtin.assert:
+        that:
+          - __verify_config_after.stat.checksum == __verify_config_before.stat.checksum

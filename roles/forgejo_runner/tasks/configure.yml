@@ -1,0 +1,96 @@
+---
+# The configuration names every connection with its URL and UUID and points
+# token_url at the secret file of the connection; secret and token never
+# enter the configuration.
+
+- name: Configure | Start the connections afresh
+  ansible.builtin.set_fact:
+    __forgejo_runner_server_connections: {}
+  tags:
+    - always
+
+# With a shared secret Forgejo identifies the runner by the UUID made of
+# the bytes of the first 16 characters and checks the whole secret as its
+# token (models/actions/forgejo.go).
+- name: Configure | Build the connections
+  ansible.builtin.set_fact:
+    __forgejo_runner_server_connections: >-
+      {{ __forgejo_runner_server_connections
+         | combine({item.name: {'url': item.url, 'uuid': __forgejo_runner_uuid,
+                                'token_url': 'file:' ~ __forgejo_runner_secrets_dir ~ '/' ~ item.name}
+                               | combine({'labels': item.labels} if item.labels | default([]) | length > 0 else {})
+                               | combine({'fetch_interval': item.fetch_interval | string}
+                                         if item.fetch_interval is defined else {})}) }}
+  vars:
+    __forgejo_runner_hex: >-
+      {{ item.secret[:16] | list | map('extract', __forgejo_runner_ascii_hex) | join
+         if item.secret is defined else '' }}
+    __forgejo_runner_uuid: >-
+      {{ (__forgejo_runner_hex[0:8] ~ '-' ~ __forgejo_runner_hex[8:12] ~ '-' ~ __forgejo_runner_hex[12:16]
+          ~ '-' ~ __forgejo_runner_hex[16:20] ~ '-' ~ __forgejo_runner_hex[20:32])
+         if item.secret is defined else item.uuid | lower }}
+  loop: '{{ forgejo_runner_connections }}'
+  loop_control:
+    label: '{{ item.name }}'
+  no_log: true
+  tags:
+    - always
+
+# One file per connection, read by the runner through token_url: the
+# shared secret or the token
+- name: Configure | Deploy the connection secrets
+  ansible.builtin.copy:
+    content: '{{ item.secret | default(item.token) }}'
+    dest: '{{ __forgejo_runner_secrets_dir }}/{{ item.name }}'
+    owner: root
+    group: '{{ forgejo_runner_group }}'
+    mode: '0640'
+  loop: '{{ forgejo_runner_connections }}'
+  loop_control:
+    label: '{{ item.name }}'
+  no_log: true
+  notify: Restart Forgejo Runner
+
+- name: Configure | Deploy the cache secret
+  ansible.builtin.copy:
+    content: '{{ forgejo_runner_cache_secret }}'
+    dest: '{{ __forgejo_runner_secrets_dir }}/{{ __forgejo_runner_cache_secret_name }}'
+    owner: root
+    group: '{{ forgejo_runner_group }}'
+    mode: '0640'
+  when: forgejo_runner_cache_secret | length > 0
+  no_log: true
+  notify: Restart Forgejo Runner
+
+# The secrets directory belongs to the role: a file of a connection that
+# left forgejo_runner_connections (or of a cache secret that was emptied)
+# goes with it.
+- name: Configure | Find the secret files
+  ansible.builtin.find:
+    paths: '{{ __forgejo_runner_secrets_dir }}'
+    file_type: any
+    hidden: true
+  register: __forgejo_runner_secret_files
+
+- name: Configure | Remove the secrets of removed connections
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: absent
+  loop: >-
+    {{ __forgejo_runner_secret_files.files | map(attribute='path')
+       | reject('in', __forgejo_runner_secret_paths) | list }}
+  vars:
+    __forgejo_runner_secret_paths: >-
+      {{ (forgejo_runner_connections | map(attribute='name') | list
+          + ([__forgejo_runner_cache_secret_name] if forgejo_runner_cache_secret | length > 0 else []))
+         | map('regex_replace', '^', __forgejo_runner_secrets_dir ~ '/') | list }}
+  notify: Restart Forgejo Runner
+
+- name: Configure | Deploy the runner configuration
+  ansible.builtin.template:
+    src: config.yml.j2
+    dest: '{{ __forgejo_runner_config_file }}'
+    owner: root
+    group: '{{ forgejo_runner_group }}'
+    mode: '0640'
+  notify: Restart Forgejo Runner
