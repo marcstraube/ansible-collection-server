@@ -1,0 +1,88 @@
+{{ ansible_managed | comment }}
+
+[Unit]
+Description=Forgejo Runner
+Documentation=https://forgejo.org/docs/latest/admin/actions/
+Wants=network-online.target
+After=network-online.target
+{% if forgejo_runner_backend == 'podman' %}
+# The user manager of the runner user runs the Podman socket and owns the
+# runtime directory the runner shares with it
+Requires=user@{{ __forgejo_runner_uid }}.service
+After=user@{{ __forgejo_runner_uid }}.service
+{% else %}
+Requires=docker.service
+After=docker.service
+{% endif %}
+
+[Service]
+Type=simple
+{% if forgejo_runner_backend == 'podman' %}
+User={{ forgejo_runner_user }}
+Group={{ forgejo_runner_group }}
+
+# The container belongs to the rootless Podman instance of the runner user,
+# which the Podman socket of its user manager serves as well: both use the
+# runtime directory of the user. Delegate lets the service manage its
+# cgroup, and --cgroups=split places the container below it.
+Delegate=yes
+Environment="XDG_RUNTIME_DIR={{ __forgejo_runner_runtime_dir }}"
+{% endif %}
+
+# The first start after an image change copies the image layers into the
+# user namespace, which can take minutes
+TimeoutStartSec={{ forgejo_runner_service_start_timeout }}
+
+ExecStartPre=-/usr/bin/{{ forgejo_runner_backend }} rm -f {{ __forgejo_runner_container_name }}
+
+# The runner runs unprivileged on a read-only root file system; only its
+# data directory and /tmp are writable. It joins the host network, so the
+# jobs reach its cache proxy, and talks to the engine through the socket,
+# which the job containers do not get. SELinux separation is off for the
+# runner container only: it has to use the engine socket.
+ExecStart=/usr/bin/{{ forgejo_runner_backend }} run \
+  --name={{ __forgejo_runner_container_name }} \
+  --rm \
+{% if forgejo_runner_backend == 'podman' %}
+  --replace \
+  --cgroups=split \
+  --log-driver=passthrough \
+  --userns=keep-id:uid=1000,gid=1000,size={{ forgejo_runner_userns_size }} \
+{% else %}
+  --user={{ __forgejo_runner_uid }}:{{ __forgejo_runner_gid }} \
+  --group-add={{ __forgejo_runner_docker_gid }} \
+{% endif %}
+  --read-only \
+  --tmpfs=/tmp:rw,nosuid,nodev,mode=1777 \
+  --network=host \
+  --cap-drop=all \
+  --security-opt=no-new-privileges \
+  --security-opt=label=disable \
+  --env=HOME=/data \
+  --env=DOCKER_HOST=unix://{{ __forgejo_runner_container_socket }} \
+  --volume={{ __forgejo_runner_host_socket }}:{{ __forgejo_runner_container_socket }} \
+  --volume={{ __forgejo_runner_config_file }}:{{ __forgejo_runner_config_file }}:ro \
+  --volume={{ __forgejo_runner_secrets_dir }}:{{ __forgejo_runner_secrets_dir }}:ro \
+  --volume={{ __forgejo_runner_data_dir }}:/data \
+{% for arg in forgejo_runner_extra_args %}
+  {{ arg }} \
+{% endfor %}
+  {{ __forgejo_runner_image_ref }} \
+  forgejo-runner --config {{ __forgejo_runner_config_file }} daemon
+
+# The runner waits up to forgejo_runner_shutdown_timeout for running jobs;
+# the engine and systemd wait a little longer before they kill it.
+ExecStop=/usr/bin/{{ forgejo_runner_backend }} stop -t {{ forgejo_runner_shutdown_timeout | int + 10 }} {{ __forgejo_runner_container_name }}
+TimeoutStopSec={{ forgejo_runner_shutdown_timeout | int + 40 }}
+
+# The runner exits with an error when a Forgejo instance cannot be reached
+# at the start
+Restart=on-failure
+RestartSec=10
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=forgejo-runner
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,53 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: true
+
+  vars:
+    forgejo_runner_enabled: true
+    # One connection per registration mode, both to the test instance. The
+    # token connection runs only the jobs that ask for its own label.
+    forgejo_runner_connections:
+      - name: 'shared'
+        url: '{{ __test_forgejo_url }}'
+        secret: '{{ __test_secret }}'
+      - name: 'token'
+        url: '{{ __test_forgejo_url }}'
+        uuid: '{{ __test_token_runner.uuid }}'
+        token: '{{ __test_token_runner.token }}'
+        labels:
+          - 'token:docker://node:24-trixie'
+        fetch_interval: '5s'
+    podman_compose_enabled: false
+    podman_docker_enabled: false
+    podman_docker_alias_enabled: false
+    podman_docker_socket_symlink_enabled: false
+    podman_tools: []
+    docker_compose_enabled: false
+
+  pre_tasks:
+    - name: Converge | Read the UUID and token of the API runner
+      ansible.builtin.slurp:
+        src: '{{ __test_token_file }}'
+      register: __test_token_slurp
+      no_log: true
+
+    - name: Converge | Set the UUID and token of the API runner
+      ansible.builtin.set_fact:
+        __test_token_runner: '{{ __test_token_slurp.content | b64decode | from_json }}'
+      no_log: true
+
+  tasks:
+    - name: Converge | Include podman role
+      ansible.builtin.include_role:
+        name: marcstraube.common.podman
+      when: forgejo_runner_backend == 'podman'
+
+    - name: Converge | Include docker role
+      ansible.builtin.include_role:
+        name: marcstraube.common.docker
+      when: forgejo_runner_backend == 'docker'
+
+    - name: Converge | Include forgejo_runner role  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'

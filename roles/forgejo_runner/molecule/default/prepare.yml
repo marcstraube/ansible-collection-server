@@ -1,0 +1,385 @@
+---
+# Test environment of both scenarios: a Forgejo instance on the test
+# container (the release binary with SQLite, as a systemd unit) with an
+# admin account and two runners, one registered with the shared secret
+# the way marcstraube.server.forgejo does it and one through the API for
+# the UUID and token mode. The runner role connects to it as a client.
+- name: Prepare
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __prepare_packages:
+      Archlinux:
+        - systemd
+        - dbus
+        - procps-ng
+        - iproute2
+        - git
+      Debian:
+        - systemd
+        - dbus
+        - procps
+        - gnupg
+        - ca-certificates
+        - iproute2
+        - git
+      RedHat:
+        - systemd
+        - dbus
+        - procps-ng
+        - iproute
+        - git
+
+    # Release binary of the test instance; the checksum is the one of the
+    # marcstraube.server.forgejo role for this release
+    __prepare_forgejo_version: '15.0.12'
+    __prepare_forgejo_checksum: 'sha256:d10b861514736e29f43e9d8e70bcf8e57a0b26e9e212412952ee4fa987662ca5'
+    __prepare_forgejo_url: >-
+      https://code.forgejo.org/forgejo/forgejo/releases/download/v{{ __prepare_forgejo_version }}/forgejo-{{
+      __prepare_forgejo_version }}-linux-amd64
+
+  tasks:
+    #
+    # Container environment
+    #
+
+    # Sudo PAM bypass — required for tasks using `become_user` on
+    # geerlingguy Rocky containers under GitHub-hosted runners
+    # (test container only).
+
+    - name: Prepare | Bypass sudo PAM stack (RedHat container)
+      ansible.builtin.copy:
+        content: |
+          #%PAM-1.0
+          auth       sufficient   pam_permit.so
+          account    sufficient   pam_permit.so
+          password   sufficient   pam_permit.so
+          session    sufficient   pam_permit.so
+        dest: /etc/pam.d/sudo
+        owner: root
+        group: root
+        mode: '0644'
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Prepare | Disable sudoers authentication (RedHat container)
+      ansible.builtin.copy:
+        content: 'Defaults !authenticate'
+        dest: /etc/sudoers.d/molecule-no-auth
+        owner: root
+        group: root
+        mode: '0440'
+        validate: 'visudo -cf %s'
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    # EL ships /etc/shadow with mode 0000, so pam_unix reads it only with
+    # CAP_DAC_OVERRIDE; the rootless EL containers of the CI runners lack
+    # it, and the PAM account check of the user manager fails (test
+    # container only)
+    - name: Prepare | Let root read /etc/shadow without CAP_DAC_OVERRIDE (RedHat container)
+      ansible.builtin.file:
+        path: /etc/shadow
+        mode: '0400'
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Prepare | Update package cache (Arch)
+      community.general.pacman:
+        update_cache: true
+        upgrade: true
+      when: ansible_facts['os_family'] == 'Archlinux'
+
+    - name: Prepare | Update package cache (Debian)
+      ansible.builtin.apt:
+        update_cache: true
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Prepare | Update package cache (RedHat)
+      ansible.builtin.dnf:
+        update_cache: true
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Prepare | Install container dependencies
+      ansible.builtin.package:
+        name: '{{ __prepare_packages[ansible_facts["os_family"]] }}'
+        state: present
+      retries: 3
+      delay: 5
+
+    # Address of the Forgejo instance (see __test_forgejo_address)
+    - name: Prepare | Add the address of the Forgejo instance
+      ansible.builtin.command:
+        cmd: 'ip address replace {{ __test_forgejo_address }}/32 dev lo'
+      changed_when: true
+
+    # The Arch Linux and Rocky Linux test images ship newuidmap/newgidmap
+    # without the file capabilities the shadow package sets on a real host;
+    # rootless podman cannot create its user namespace without them (test
+    # container only).
+    - name: Prepare | Restore the ID map helper capabilities (Arch and Rocky containers)
+      community.general.capabilities:
+        path: '/usr/bin/{{ item.helper }}'
+        capability: '{{ item.capability }}'
+        state: present
+      loop:
+        - { helper: newuidmap, capability: cap_setuid+ep }
+        - { helper: newgidmap, capability: cap_setgid+ep }
+      when:
+        - __test_backend == 'podman'
+        - ansible_facts['os_family'] in ['Archlinux', 'RedHat']
+
+    # The container storage lives on a tmpfs (test container only): the root
+    # file system of the test container is an overlay, and extracting an
+    # image layer there fails because the whiteouts of the layer are
+    # character devices an overlay refuses to create. With podman it is the
+    # storage of the runner user, created here as the role creates it.
+
+    - name: Prepare | Create the runner group
+      ansible.builtin.group:
+        name: forgejo-runner
+        system: true
+      when: __test_backend == 'podman'
+
+    - name: Prepare | Create the runner user
+      ansible.builtin.user:
+        name: forgejo-runner
+        group: forgejo-runner
+        home: /var/lib/forgejo-runner
+        shell: /usr/sbin/nologin
+        system: true
+        create_home: true
+      register: __prepare_runner_user
+      when: __test_backend == 'podman'
+
+    - name: Prepare | Create the podman storage directory of the runner user
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: forgejo-runner
+        group: forgejo-runner
+        mode: '0700'
+      loop:
+        - /var/lib/forgejo-runner/.local
+        - /var/lib/forgejo-runner/.local/share
+        - /var/lib/forgejo-runner/.local/share/containers
+      when: __test_backend == 'podman'
+
+    - name: Prepare | Mount a tmpfs on the container storage
+      ansible.posix.mount:
+        path: >-
+          {{ '/var/lib/forgejo-runner/.local/share/containers' if __test_backend == 'podman'
+             else '/var/lib/docker' }}
+        src: tmpfs
+        fstype: tmpfs
+        opts: >-
+          {{ 'size=8g,mode=0700'
+             ~ ((',uid=' ~ __prepare_runner_user.uid ~ ',gid=' ~ __prepare_runner_user.group)
+                if __test_backend == 'podman' else '') }}
+        state: ephemeral
+
+    # Podman builds the Dockerfile action with an overlay over the build
+    # context in /var/tmp, which the overlay root file system of the test
+    # container refuses as well (test container only)
+    - name: Prepare | Mount a tmpfs on /var/tmp
+      ansible.posix.mount:
+        path: /var/tmp
+        src: tmpfs
+        fstype: tmpfs
+        opts: 'size=2g,mode=1777'
+        state: ephemeral
+      when: __test_backend == 'podman'
+
+    #
+    # Forgejo instance
+    #
+
+    - name: Prepare | Download the Forgejo binary
+      ansible.builtin.get_url:
+        url: '{{ __prepare_forgejo_url }}'
+        dest: /usr/local/bin/forgejo
+        checksum: '{{ __prepare_forgejo_checksum }}'
+        owner: root
+        group: root
+        mode: '0755'
+      retries: 5
+      delay: 10
+
+    - name: Prepare | Create the Forgejo group
+      ansible.builtin.group:
+        name: git
+        system: true
+
+    - name: Prepare | Create the Forgejo user
+      ansible.builtin.user:
+        name: git
+        group: git
+        home: /var/lib/forgejo
+        shell: /bin/sh
+        system: true
+        create_home: true
+
+    - name: Prepare | Create the Forgejo directories
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: git
+        group: git
+        mode: '0750'
+      loop:
+        - /var/lib/forgejo/custom
+        - /var/lib/forgejo/custom/conf
+        - /var/lib/forgejo/data
+        - /var/lib/forgejo/log
+
+    # Forgejo adds its generated secrets to the file at the first start
+    - name: Prepare | Deploy the Forgejo configuration
+      ansible.builtin.copy:
+        content: |
+          APP_NAME = Forgejo
+          RUN_USER = git
+          RUN_MODE = prod
+          WORK_PATH = /var/lib/forgejo
+
+          [database]
+          DB_TYPE = sqlite3
+          PATH = /var/lib/forgejo/data/forgejo.db
+
+          [server]
+          HTTP_ADDR = 0.0.0.0
+          HTTP_PORT = 3000
+          ROOT_URL = {{ __test_forgejo_url }}
+          DISABLE_SSH = true
+          OFFLINE_MODE = true
+
+          [security]
+          INSTALL_LOCK = true
+
+          [service]
+          DISABLE_REGISTRATION = true
+
+          [repository]
+          DEFAULT_REPO_UNITS = repo.code,repo.actions
+
+          [actions]
+          ENABLED = true
+          DEFAULT_ACTIONS_URL = https://data.forgejo.org
+
+          [log]
+          LEVEL = Info
+        dest: /var/lib/forgejo/custom/conf/app.ini
+        owner: git
+        group: git
+        mode: '0640'
+        force: false
+
+    - name: Prepare | Deploy the Forgejo unit
+      ansible.builtin.copy:
+        content: |
+          [Unit]
+          Description=Forgejo (test instance)
+          After=network-online.target
+
+          [Service]
+          User=git
+          Group=git
+          WorkingDirectory=/var/lib/forgejo
+          Environment=USER=git HOME=/var/lib/forgejo FORGEJO_WORK_DIR=/var/lib/forgejo
+          ExecStart=/usr/local/bin/forgejo web --config /var/lib/forgejo/custom/conf/app.ini
+          Restart=on-failure
+
+          [Install]
+          WantedBy=multi-user.target
+        dest: /etc/systemd/system/forgejo.service
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Prepare | Start Forgejo
+      ansible.builtin.systemd_service:
+        name: forgejo.service
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    - name: Prepare | Wait for Forgejo
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1:3000/api/healthz'
+        status_code: 200
+      register: __prepare_health
+      until: __prepare_health.status | default(0) == 200
+      retries: 30
+      delay: 2
+
+    - name: Prepare | Create the admin account
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/forgejo
+          - --config
+          - /var/lib/forgejo/custom/conf/app.ini
+          - admin
+          - user
+          - create
+          - --admin
+          - --username
+          - '{{ __test_admin_user }}'
+          - --password
+          - '{{ __test_admin_password }}'
+          - --email
+          - 'tester@example.com'
+          - --must-change-password=false
+      become: true
+      become_user: git
+      environment:
+        FORGEJO_WORK_DIR: /var/lib/forgejo
+      register: __prepare_admin
+      changed_when: __prepare_admin.rc == 0
+      failed_when:
+        - __prepare_admin.rc != 0
+        - "'already exists' not in __prepare_admin.stderr"
+
+    # The marcstraube.server.forgejo way: forgejo-cli registers the runner
+    # with the secret the runner role shares
+    - name: Prepare | Register the shared-secret runner
+      ansible.builtin.command:
+        argv:
+          - /usr/local/bin/forgejo
+          - --config
+          - /var/lib/forgejo/custom/conf/app.ini
+          - forgejo-cli
+          - actions
+          - register
+          - --secret
+          - '{{ __test_secret }}'
+          - --name
+          - shared
+          - --keep-labels
+      become: true
+      become_user: git
+      environment:
+        FORGEJO_WORK_DIR: /var/lib/forgejo
+      changed_when: true
+
+    # The way of an instance the collection does not manage: the API
+    # registers a runner and returns its UUID and token
+    - name: Prepare | Register the token runner through the API
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1:3000/api/v1/admin/actions/runners'
+        method: POST
+        url_username: '{{ __test_admin_user }}'
+        url_password: '{{ __test_admin_password }}'
+        force_basic_auth: true
+        body_format: json
+        body:
+          name: token
+        status_code: 201
+      register: __prepare_token_runner
+
+    - name: Prepare | Store the UUID and token for converge and verify
+      ansible.builtin.copy:
+        content: >-
+          {{ {'uuid': __prepare_token_runner.json.uuid, 'token': __prepare_token_runner.json.token}
+             | to_json }}
+        dest: '{{ __test_token_file }}'
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true

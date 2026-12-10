@@ -1,0 +1,30 @@
+---
+# =============================================================================
+# Forgejo Runner Playbook
+# =============================================================================
+# Forgejo Actions runner stack: the container engine (podman or docker) and
+# the runner. The stack and its order live in tasks/forgejo_runner.yml; this
+# play adds the Arch Linux system update in front of it.
+#
+# Usage:
+#   ansible-playbook marcstraube.server.forgejo_runner -i inventory/
+#   ansible-playbook marcstraube.server.forgejo_runner -i inventory/ --tags forgejo-runner
+#
+# Configure roles via inventory variables (group_vars/host_vars).
+# See each role's defaults/main.yml for available variables.
+# =============================================================================
+
+- name: Forgejo Runner
+  hosts: forgejo_runner_servers
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: Forgejo Runner | Import system update tasks
+      ansible.builtin.import_tasks:
+        file: tasks/system_update.yml
+
+  tasks:
+    - name: Forgejo Runner | Import forgejo_runner tasks
+      ansible.builtin.import_tasks:
+        file: tasks/forgejo_runner.yml

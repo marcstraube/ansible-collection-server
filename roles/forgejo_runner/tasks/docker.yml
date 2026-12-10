@@ -1,0 +1,71 @@
+---
+# The Docker daemon of marcstraube.common.docker runs the runner and the
+# jobs. The runner container joins the docker group for the socket; the
+# runner user itself stays out of it. A check run on a new host has not
+# installed Docker yet: the checks of this file tolerate its absence there.
+
+- name: Docker | Verify Docker is available
+  ansible.builtin.command:
+    argv:
+      - docker
+      - --version
+  register: __forgejo_runner_docker_version
+  changed_when: false
+  failed_when:
+    - __forgejo_runner_docker_version.rc != 0
+    - not ansible_check_mode
+  check_mode: false
+
+- name: Docker | Look up the docker group
+  ansible.builtin.getent:
+    database: group
+    key: docker
+    fail_key: '{{ not ansible_check_mode }}'
+  tags:
+    - always
+
+- name: Docker | Set the docker group fact
+  ansible.builtin.set_fact:
+    __forgejo_runner_docker_gid: "{{ (ansible_facts['getent_group']['docker'] | default([], true))[1] | default('') }}"
+  tags:
+    - always
+
+- name: Docker | Check for the runner image
+  ansible.builtin.command:
+    argv:
+      - docker
+      - image
+      - inspect
+      - --format
+      - '{% raw %}{{.Id}}{% endraw %}'
+      - '{{ __forgejo_runner_image_ref }}'
+  register: __forgejo_runner_docker_image
+  changed_when: false
+  failed_when:
+    - __forgejo_runner_docker_image.rc not in [0, 1]
+    - not ansible_check_mode
+  check_mode: false
+
+- name: Docker | Pull the runner image
+  ansible.builtin.command:
+    argv:
+      - docker
+      - pull
+      - '{{ __forgejo_runner_image_ref }}'
+  register: __forgejo_runner_docker_pull
+  changed_when: "'Image is up to date' not in __forgejo_runner_docker_pull.stdout"
+  retries: 5
+  delay: 10
+  when: >-
+    forgejo_runner_pull_policy == 'always'
+    or (forgejo_runner_pull_policy == 'missing' and __forgejo_runner_docker_image.rc != 0)
+  notify: Restart Forgejo Runner
+
+- name: Docker | Assert the runner image is present
+  ansible.builtin.assert:
+    that:
+      - __forgejo_runner_docker_image.rc == 0 or forgejo_runner_pull_policy != 'never' or ansible_check_mode
+    fail_msg: >-
+      The image {{ __forgejo_runner_image_ref }} is missing and
+      forgejo_runner_pull_policy is 'never'; load it into Docker first.
+    quiet: true

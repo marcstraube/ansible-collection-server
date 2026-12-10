@@ -1,0 +1,146 @@
+---
+# Rootless Podman of the runner user. Podman itself comes from the
+# marcstraube.common.podman role. The runner container and the jobs share
+# one Podman instance: the runner talks to it through the Podman socket of
+# the user, a socket unit of the user manager, which lingering keeps
+# running without a login.
+
+# netavark's nftables driver runs nft for the job networks
+- name: Podman | Install nftables
+  ansible.builtin.package:
+    name: nftables
+    state: present
+
+# Rootless Podman uses the systemd cgroup manager through the session bus
+# of the user and falls back to cgroupfs without it. Arch Linux and EL ship
+# the user bus with dbus; Debian has it in dbus-user-session, which the
+# podman package only recommends. Installed before lingering starts the
+# user manager, which then starts the bus.
+- name: Podman | Install the user session bus (Debian)
+  ansible.builtin.apt:
+    name: dbus-user-session
+    state: present
+  when: ansible_facts['os_family'] == 'Debian'
+
+- name: Podman | Read the Podman version
+  ansible.builtin.command:
+    argv:
+      - podman
+      - --version
+  register: __forgejo_runner_podman_version
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# --userns=keep-id:size= limits the namespace of the runner container;
+# without it the runner takes the whole subordinate range and no job
+# container gets a namespace of its own. A check run on a new host has not
+# installed Podman yet.
+- name: Podman | Assert a Podman release with keep-id size
+  ansible.builtin.assert:
+    that:
+      - __forgejo_runner_podman_installed is version(__forgejo_runner_podman_min_version, '>=')
+    fail_msg: >-
+      forgejo_runner_backend 'podman' needs Podman {{ __forgejo_runner_podman_min_version }}
+      or later (--userns=keep-id:size), found
+      '{{ __forgejo_runner_podman_version.stdout | default('') or 'none' }}'. Install
+      Podman with marcstraube.common.podman before this role.
+    quiet: true
+  vars:
+    __forgejo_runner_podman_installed: >-
+      {{ __forgejo_runner_podman_version.stdout | default('')
+         | regex_search('[0-9]+\.[0-9]+(\.[0-9]+)?') | default('0', true) }}
+  when: not (ansible_check_mode and __forgejo_runner_podman_version.rc | default(1) != 0)
+
+# Rootless Podman maps the users of the containers onto a subordinate ID
+# range of the runner user. A changed range takes effect once Podman has
+# migrated the user's containers to it.
+- name: Podman | Configure subordinate UIDs and GIDs
+  ansible.builtin.lineinfile:
+    path: '{{ item }}'
+    regexp: '^{{ forgejo_runner_user | regex_escape }}:'
+    line: '{{ forgejo_runner_user }}:{{ forgejo_runner_subid_start }}:{{ forgejo_runner_subid_count }}'
+    create: true
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - /etc/subuid
+    - /etc/subgid
+  notify:
+    - Migrate Forgejo Runner containers
+    - Restart Forgejo Runner
+
+# The user manager runs the Podman socket and keeps the runtime directory
+# of the user, which the runner unit shares with it.
+- name: Podman | Enable lingering for the runner user
+  ansible.builtin.command:
+    argv:
+      - loginctl
+      - enable-linger
+      - '{{ forgejo_runner_user }}'
+    creates: '/var/lib/systemd/linger/{{ forgejo_runner_user }}'
+
+- name: Podman | Wait for the user manager of the runner user
+  ansible.builtin.wait_for:
+    path: '{{ __forgejo_runner_runtime_dir }}/systemd/private'
+    timeout: 60
+  when: not ansible_check_mode
+
+# Created as the runner user, who owns the home directory (see the data
+# directory in install.yml); a check run on a new host has no such user.
+- name: Podman | Create the container configuration directories
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    mode: '0755'
+  loop:
+    - '{{ forgejo_runner_user_home }}/.config'
+    - '{{ forgejo_runner_user_home }}/.config/containers'
+  become: true
+  become_user: '{{ forgejo_runner_user }}'
+  ignore_errors: '{{ ansible_check_mode }}'
+
+# Every container started without --userns (the job, step and service
+# containers) gets a user namespace of its own, whatever the system-wide
+# containers.conf says. Written as the runner user like the directories.
+- name: Podman | Deploy the container configuration of the runner user
+  ansible.builtin.template:
+    src: containers.conf.j2
+    dest: '{{ forgejo_runner_user_home }}/.config/containers/containers.conf'
+    mode: '0644'
+  become: true
+  become_user: '{{ forgejo_runner_user }}'
+  ignore_errors: '{{ ansible_check_mode }}'
+  notify:
+    - Restart Forgejo Runner Podman service
+    - Restart Forgejo Runner
+
+# A check run on a new host has no user manager to ask.
+- name: Podman | Enable the Podman socket of the runner user
+  ansible.builtin.systemd_service:
+    name: podman.socket
+    scope: user
+    enabled: true
+    state: started
+  become: true
+  become_user: '{{ forgejo_runner_user }}'
+  environment:
+    XDG_RUNTIME_DIR: '{{ __forgejo_runner_runtime_dir }}'
+  ignore_errors: '{{ ansible_check_mode }}'
+
+# A check run on a new host has no runner user and no Podman to ask.
+- name: Podman | Pull the runner image
+  containers.podman.podman_image:
+    name: '{{ forgejo_runner_image }}'
+    tag: '{{ forgejo_runner_version }}'
+    pull: "{{ forgejo_runner_pull_policy != 'never' }}"
+    force: "{{ forgejo_runner_pull_policy == 'always' }}"
+  become: true
+  become_user: '{{ forgejo_runner_user }}'
+  environment:
+    XDG_RUNTIME_DIR: '{{ __forgejo_runner_runtime_dir }}'
+  retries: 5
+  delay: 10
+  ignore_errors: '{{ ansible_check_mode }}'
+  notify: Restart Forgejo Runner

@@ -1,0 +1,96 @@
+---
+# Pushes a repository with a workflow to the test instance. The job on
+# the shared-secret connection uses a service container, a docker://
+# action, a Dockerfile action from the repository and the cache proxy;
+# the job on the token connection proves the second registration mode.
+# The workflow contains no ${{ }} expressions, which Ansible would template.
+- name: Side Effect
+  hosts: all
+  gather_facts: false
+
+  vars:
+    __side_effect_api: 'http://127.0.0.1:3000/api/v1'
+    __side_effect_files:
+      - path: '.forgejo/workflows/ci.yml'
+        content: |
+          name: ci
+          on: [push]
+          jobs:
+            shared:
+              runs-on: docker
+              services:
+                redis:
+                  image: docker.io/library/redis:alpine
+              steps:
+                - uses: actions/checkout@v4
+                - name: Service container
+                  run: |
+                    exec 3<>/dev/tcp/redis/6379
+                    printf 'PING\r\n' >&3
+                    read -r reply <&3
+                    echo "redis: $reply"
+                    case "$reply" in +PONG*) ;; *) exit 1 ;; esac
+                - name: Docker action
+                  uses: docker://docker.io/library/alpine:3
+                  with:
+                    args: echo docker-action-ok
+                - name: Dockerfile action
+                  uses: ./.forgejo/actions/hello
+                - name: Cache proxy
+                  run: |
+                    code=$(curl -s -o /dev/null -w '%{http_code}' "$ACTIONS_CACHE_URL/")
+                    echo "cache proxy at $ACTIONS_CACHE_URL: HTTP $code"
+                    [ "$code" != 000 ]
+            token:
+              runs-on: token
+              steps:
+                - run: echo token-ok
+      - path: '.forgejo/actions/hello/action.yml'
+        content: |
+          name: hello
+          description: Dockerfile action of the runner test
+          runs:
+            using: docker
+            image: Dockerfile
+      - path: '.forgejo/actions/hello/Dockerfile'
+        content: |
+          FROM docker.io/library/alpine:3
+          ENTRYPOINT ["echo", "dockerfile-action-ok"]
+
+  tasks:
+    - name: Side Effect | Create the test repository
+      ansible.builtin.uri:
+        url: '{{ __side_effect_api }}/user/repos'
+        method: POST
+        url_username: '{{ __test_admin_user }}'
+        url_password: '{{ __test_admin_password }}'
+        force_basic_auth: true
+        body_format: json
+        body:
+          name: 'ci'
+          auto_init: true
+          default_branch: 'main'
+        status_code: 201
+
+    - name: Side Effect | Build the file operations
+      ansible.builtin.set_fact:
+        __side_effect_operations: >-
+          {{ __side_effect_operations | default([])
+             + [{'operation': 'create', 'path': item.path, 'content': item.content | b64encode}] }}
+      loop: '{{ __side_effect_files }}'
+      loop_control:
+        label: '{{ item.path }}'
+
+    - name: Side Effect | Push the workflow
+      ansible.builtin.uri:
+        url: '{{ __side_effect_api }}/repos/{{ __test_admin_user }}/ci/contents'
+        method: POST
+        url_username: '{{ __test_admin_user }}'
+        url_password: '{{ __test_admin_password }}'
+        force_basic_auth: true
+        body_format: json
+        body:
+          branch: 'main'
+          message: 'Add the runner test workflow'
+          files: '{{ __side_effect_operations }}'
+        status_code: 201

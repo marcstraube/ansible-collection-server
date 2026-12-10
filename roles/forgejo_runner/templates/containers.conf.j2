@@ -1,0 +1,16 @@
+{{ ansible_managed | comment }}
+#
+# Containers of the Forgejo Runner user, see containers.conf(5). The job,
+# step and service containers the runner starts through the Podman socket
+# get a user namespace of their own from the subordinate ID range of the
+# user; the runner container sets its own (--userns=keep-id:size=).
+
+[containers]
+userns = "auto"
+
+# netavark sets up the job networks inside the rootless network namespace
+# of the user, where the firewalld driver cannot reach the system D-Bus;
+# the system-wide containers.conf may name firewalld for the containers of
+# root.
+[network]
+firewall_driver = "nftables"

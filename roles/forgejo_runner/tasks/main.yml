@@ -1,0 +1,255 @@
+---
+# Every check runs before the first change, so a wrong inventory leaves the
+# host as it is.
+
+- name: Main | Validate the backend and the runner settings
+  ansible.builtin.assert:
+    that:
+      - __forgejo_runner_errors | length == 0
+    fail_msg: '{{ __forgejo_runner_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __forgejo_runner_errors: >-
+      {{ [
+           ("forgejo_runner_backend must be 'podman' or 'docker' (got '" ~ forgejo_runner_backend ~ "').")
+             if forgejo_runner_backend not in ['podman', 'docker'] else '',
+           ("forgejo_runner_pull_policy must be 'missing', 'always' or 'never' (got '"
+            ~ forgejo_runner_pull_policy ~ "').")
+             if forgejo_runner_pull_policy not in ['missing', 'always', 'never'] else '',
+           'forgejo_runner_version must not be empty.'
+             if forgejo_runner_version | string | length == 0 else '',
+           'forgejo_runner_capacity must be a positive number of jobs.'
+             if forgejo_runner_capacity | string is not match('^[1-9][0-9]*$') else '',
+           'forgejo_runner_shutdown_timeout must be a number of seconds.'
+             if forgejo_runner_shutdown_timeout | string is not match('^[0-9]+$') else '',
+           'forgejo_runner_service_start_timeout must be a positive number of seconds.'
+             if forgejo_runner_service_start_timeout | string is not match('^[1-9][0-9]*$') else '',
+           'forgejo_runner_cache_proxy_port must be a port number or 0.'
+             if not (forgejo_runner_cache_proxy_port | string is match('^[0-9]+$')
+                     and forgejo_runner_cache_proxy_port | int <= 65535) else '',
+           'forgejo_runner_cache_external_server must be an http(s) URL.'
+             if forgejo_runner_cache_external_server | length > 0
+                and forgejo_runner_cache_external_server is not match('^https?://[^\s/?#]+(/\S*)?\Z') else '',
+           'forgejo_runner_cache_secret must be set with forgejo_runner_cache_external_server.'
+             if forgejo_runner_cache_enabled | bool
+                and forgejo_runner_cache_external_server | length > 0
+                and forgejo_runner_cache_secret | length == 0 else '',
+           'forgejo_runner_extra_args must be a list of strings.'
+             if forgejo_runner_extra_args is string or forgejo_runner_extra_args is not sequence
+                or forgejo_runner_extra_args | reject('string') | list | length > 0 else '',
+           ('forgejo_runner_extra_args go into ExecStart of the unit, where systemd splits words at '
+            ~ 'blanks and expands % and $; give each argument as one word without blanks, quotes, '
+            ~ 'backslashes, % and $, not starting with # or ; (got: ' ~ __forgejo_runner_bad_args | join(', ') ~ ').')
+             if __forgejo_runner_bad_args | length > 0 else '',
+           'forgejo_runner_labels must be a list of labels.'
+             if forgejo_runner_labels is string or forgejo_runner_labels is not sequence else '',
+           'forgejo_runner_connections must list at least one Forgejo instance.'
+             if forgejo_runner_connections is string or forgejo_runner_connections is not sequence
+                or forgejo_runner_connections | length == 0 else '',
+           ('forgejo_runner_subid_start and forgejo_runner_subid_count must be positive numbers, and '
+            ~ 'forgejo_runner_userns_size at least 1024 and smaller than forgejo_runner_subid_count.')
+             if forgejo_runner_backend == 'podman'
+                and not (forgejo_runner_subid_start | string is match('^[1-9][0-9]*$')
+                         and forgejo_runner_subid_count | string is match('^[1-9][0-9]*$')
+                         and forgejo_runner_userns_size | string is match('^[1-9][0-9]*$')
+                         and forgejo_runner_userns_size | int >= 1024
+                         and forgejo_runner_userns_size | int < forgejo_runner_subid_count | int) else ''
+         ] | select | list }}
+    # Arguments systemd would split or expand in ExecStart (one word per
+    # argument, no specifiers, no variables, no leading comment or command
+    # separator)
+    __forgejo_runner_bad_args: >-
+      {{ forgejo_runner_extra_args | select('string') | reject('match', '^[^\\s%$"\'\\\\#;][^\\s%$"\'\\\\]*\\Z') | list
+         if forgejo_runner_extra_args is sequence and forgejo_runner_extra_args is not string else [] }}
+  when: forgejo_runner_enabled | bool
+  tags:
+    - always
+
+- name: Main | Validate the connections
+  ansible.builtin.assert:
+    that:
+      - __forgejo_runner_errors | length == 0
+    fail_msg: 'forgejo_runner_connections entry {{ __forgejo_runner_index }}: {{ __forgejo_runner_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __forgejo_runner_entry: '{{ forgejo_runner_connections[__forgejo_runner_index] }}'
+    __forgejo_runner_errors: >-
+      {{ (['is not a mapping with name, url and either secret or uuid and token.']
+          if __forgejo_runner_entry is not mapping else [
+           ('has unknown keys: '
+            ~ (__forgejo_runner_entry | list | difference(__forgejo_runner_connection_keys) | join(', '))
+            ~ '. Known keys: ' ~ (__forgejo_runner_connection_keys | join(', ')) ~ '.')
+             if __forgejo_runner_entry | list | difference(__forgejo_runner_connection_keys) | length > 0
+             else '',
+           ("name must be letters, digits and . _ - other than '.', '..' and '"
+            ~ __forgejo_runner_cache_secret_name ~ "' (got '" ~ __forgejo_runner_entry.name | default('') ~ "').")
+             if not (__forgejo_runner_entry.name | default('') is string
+                     and __forgejo_runner_entry.name | default('') is match('^[A-Za-z0-9._-]{1,255}\Z')
+                     and __forgejo_runner_entry.name | default('')
+                         not in ['.', '..', __forgejo_runner_cache_secret_name]) else '',
+           'name appears more than once in forgejo_runner_connections.'
+             if forgejo_runner_connections | select('mapping') | map(attribute='name', default='')
+                | select('equalto', __forgejo_runner_entry.name | default('')) | list | length > 1 else '',
+           ("url must be the http(s) URL of the Forgejo instance (got '" ~ __forgejo_runner_entry.url | default('')
+            ~ "').")
+             if not (__forgejo_runner_entry.url | default('') is string
+                     and __forgejo_runner_entry.url | default('') is match('^https?://[^\s/?#]+(/\S*)?\Z'))
+             else '',
+           'needs either secret or uuid and token, not both.'
+             if (__forgejo_runner_entry.secret is defined)
+                == (__forgejo_runner_entry.uuid is defined or __forgejo_runner_entry.token is defined) else '',
+           'secret must be 40 hexadecimal characters (the secret of forgejo_actions_runners).'
+             if __forgejo_runner_entry.secret is defined
+                and not (__forgejo_runner_entry.secret is string
+                         and __forgejo_runner_entry.secret is match('^[0-9a-fA-F]{40}\Z')) else '',
+           'uuid must be a UUID (8-4-4-4-12 hexadecimal digits).'
+             if __forgejo_runner_entry.secret is not defined
+                and not (__forgejo_runner_entry.uuid | default('') is string
+                         and __forgejo_runner_entry.uuid | default('')
+                             is match('^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\Z')) else '',
+           'token must be letters and digits (the runner token from Forgejo).'
+             if __forgejo_runner_entry.secret is not defined
+                and not (__forgejo_runner_entry.token | default('') is string
+                         and __forgejo_runner_entry.token | default('') is match('^[A-Za-z0-9]+\Z')) else '',
+           'labels must be a list of labels.'
+             if __forgejo_runner_entry.labels is defined
+                and (__forgejo_runner_entry.labels is string or __forgejo_runner_entry.labels is not sequence)
+             else '',
+           'has no labels, and forgejo_runner_labels is empty.'
+             if __forgejo_runner_entry.labels | default([]) | length == 0
+                and forgejo_runner_labels | length == 0 else '',
+           ("fetch_interval must be a duration such as '30s' or '1m' (got '"
+            ~ __forgejo_runner_entry.fetch_interval | default('') ~ "').")
+             if __forgejo_runner_entry.fetch_interval is defined
+                and __forgejo_runner_entry.fetch_interval | string
+                    is not match('^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+\Z') else ''
+         ]) | select | list }}
+  loop: '{{ range(forgejo_runner_connections | length) | list }}'
+  loop_control:
+    loop_var: __forgejo_runner_index
+    label: >-
+      {{ forgejo_runner_connections[__forgejo_runner_index].name | default('(no name)')
+         if forgejo_runner_connections[__forgejo_runner_index] is mapping else '(not a mapping)' }}
+  when:
+    - forgejo_runner_enabled | bool
+    - forgejo_runner_connections is sequence
+    - forgejo_runner_connections is not string
+  tags:
+    - always
+
+# The runner parses a label as <name>[:<scheme>[:<argument>]][?<options>]
+# (internal/pkg/labels/labels.go): the scheme defaults to docker, host takes
+# no argument, a plugin scheme requires one, and platform is the only
+# option, for docker labels.
+- name: Main | Validate the labels
+  ansible.builtin.assert:
+    that:
+      - __forgejo_runner_errors | length == 0
+    fail_msg: "{{ item.source }}: label '{{ item.label }}' {{ __forgejo_runner_errors | join(' ') }}"
+    quiet: true
+  vars:
+    __forgejo_runner_parts: >-
+      {{ (item.label.split('?', 1)[0].split(':', 2) if item.label is string else ['']) }}
+    __forgejo_runner_scheme: '{{ __forgejo_runner_parts[1] if __forgejo_runner_parts | length > 1 else "docker" }}'
+    __forgejo_runner_options: >-
+      {{ item.label.split('?', 1)[1].split('&') | map('regex_replace', '=.*$', '') | list
+         if item.label is string and '?' in item.label else [] }}
+    __forgejo_runner_errors: >-
+      {{ (['is not a string.'] if item.label is not string else [
+           'needs a name without blanks and colons.'
+             if __forgejo_runner_parts[0] is not match('^[^\s:?]+\Z') else '',
+           ("has the unknown scheme '" ~ __forgejo_runner_scheme ~ "' (known: "
+            ~ __forgejo_runner_label_schemes | join(', ') ~ ').')
+             if __forgejo_runner_scheme not in __forgejo_runner_label_schemes else '',
+           'must not have an argument with the host scheme.'
+             if __forgejo_runner_scheme == 'host' and __forgejo_runner_parts | length > 2 else '',
+           'needs an argument with a plugin scheme.'
+             if __forgejo_runner_scheme not in ['docker', 'host', 'lxc']
+                and __forgejo_runner_parts[2] | default('') | length == 0 else '',
+           'may only have the option platform, and only with the docker scheme.'
+             if __forgejo_runner_options | reject('equalto', 'platform') | list | length > 0
+                or (__forgejo_runner_options | length > 0 and __forgejo_runner_scheme != 'docker') else ''
+         ]) | select | list }}
+  loop: >-
+    {{ forgejo_runner_labels | map('community.general.dict_kv', 'label')
+       | map('combine', {'source': 'forgejo_runner_labels'}) | list
+       + (forgejo_runner_connections | select('mapping')
+          | selectattr('labels', 'defined') | selectattr('labels', 'sequence') | rejectattr('labels', 'string')
+          | map(attribute='labels') | flatten(levels=1) | map('community.general.dict_kv', 'label')
+          | map('combine', {'source': 'forgejo_runner_connections'}) | list) }}
+  loop_control:
+    label: '{{ item.label }}'
+  when:
+    - forgejo_runner_enabled | bool
+    - forgejo_runner_labels is sequence
+    - forgejo_runner_labels is not string
+    - forgejo_runner_connections is sequence
+    - forgejo_runner_connections is not string
+  tags:
+    - always
+
+- name: Main | Validate the extra configuration
+  ansible.builtin.assert:
+    that:
+      - __forgejo_runner_errors | trim | length == 0
+    fail_msg: '{{ __forgejo_runner_errors | trim }}'
+    quiet: true
+  vars:
+    __forgejo_runner_errors: >-
+      {% if forgejo_runner_config_extra is not mapping %}
+      forgejo_runner_config_extra must be a mapping of sections.
+      {% else %}
+      {% if 'server' in forgejo_runner_config_extra %}
+      forgejo_runner_config_extra must not set server: the connections come from forgejo_runner_connections.
+      {% endif %}
+      {% for section, keys in __forgejo_runner_reserved_config.items() %}
+      {% if forgejo_runner_config_extra[section] is defined and forgejo_runner_config_extra[section] is mapping
+            and keys | select('in', forgejo_runner_config_extra[section]) | list | length > 0 %}
+      forgejo_runner_config_extra must not set
+      {{ section }}.{{ keys | select('in', forgejo_runner_config_extra[section]) | join(', ') }}
+      (the role sets it from its variables).
+      {% endif %}
+      {% endfor %}
+      {% endif %}
+  when: forgejo_runner_enabled | bool
+  tags:
+    - always
+
+- name: Main | Import install tasks
+  ansible.builtin.import_tasks: install.yml
+  when: forgejo_runner_enabled | bool
+  tags:
+    - forgejo-runner
+    - forgejo-runner:install
+
+- name: Main | Import podman tasks
+  ansible.builtin.import_tasks: podman.yml
+  when:
+    - forgejo_runner_enabled | bool
+    - forgejo_runner_backend == 'podman'
+  tags:
+    - forgejo-runner
+    - forgejo-runner:install
+
+- name: Main | Import docker tasks
+  ansible.builtin.import_tasks: docker.yml
+  when:
+    - forgejo_runner_enabled | bool
+    - forgejo_runner_backend == 'docker'
+  tags:
+    - forgejo-runner
+    - forgejo-runner:install
+
+- name: Main | Import configure tasks
+  ansible.builtin.import_tasks: configure.yml
+  when: forgejo_runner_enabled | bool
+  tags:
+    - forgejo-runner
+    - forgejo-runner:configure
+
+- name: Main | Import service tasks
+  ansible.builtin.import_tasks: service.yml
+  when: forgejo_runner_enabled | bool
+  tags:
+    - forgejo-runner
+    - forgejo-runner:service
