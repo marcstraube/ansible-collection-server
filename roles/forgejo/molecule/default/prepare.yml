@@ -198,6 +198,16 @@
         state: started
         enabled: true
 
+    # systemd creates /run/nologin at boot and systemd-user-sessions removes
+    # it once the boot is done; while it exists, pam_nologin refuses every
+    # login but root's. A container whose boot has not finished keeps it, so
+    # the SSH test as the service user fails.
+    - name: Prepare | Allow logins of unprivileged users
+      ansible.builtin.systemd_service:
+        name: systemd-user-sessions
+        state: started
+      timeout: 120
+
     - name: Prepare | Create the SSH directory of root
       ansible.builtin.file:
         path: /root/.ssh
