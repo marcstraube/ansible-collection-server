@@ -524,9 +524,15 @@
               stat -c '%A %U:%G %s %n' /etc/shadow /usr/sbin/unix_chkpwd 2>&1
               findmnt -no TARGET,FSTYPE,OPTIONS / 2>&1
               findmnt -no TARGET,FSTYPE,OPTIONS /etc/shadow 2>&1
-              echo "== unix_chkpwd"
-              /usr/sbin/unix_chkpwd "$USER_NAME" chkexpiry 2>&1; echo "root: rc=$?"
-              runuser -u "$USER_NAME" -- /usr/sbin/unix_chkpwd "$USER_NAME" chkexpiry 2>&1; echo "user: rc=$?"
+              echo "== shadow lines (field count, no hash)"
+              awk -F: '{ print NF, $1, $3 }' /etc/shadow 2>&1
+              grep -n "^$USER_NAME:" /etc/shadow | cut -d: -f1,2,4- 2>&1
+              echo "== getspnam as root"
+              python3 -c 'import sys, spwd; e = spwd.getspnam(sys.argv[1]); print(e[0], e[2:])' \
+                "$USER_NAME" 2>&1
+              echo "== PAM account stack without sshd (su as root)"
+              su -s /bin/true "$USER_NAME" 2>&1; echo "su: rc=$?"
+              journalctl --no-pager -n 5 -t su 2>&1
             executable: /bin/bash
           environment:
             USER_NAME: '{{ __molecule_user }}'
