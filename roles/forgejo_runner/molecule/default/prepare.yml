@@ -72,6 +72,16 @@
         validate: 'visudo -cf %s'
       when: ansible_facts['os_family'] == 'RedHat'
 
+    # EL ships /etc/shadow with mode 0000, so pam_unix reads it only with
+    # CAP_DAC_OVERRIDE; the rootless EL containers of the CI runners lack
+    # it, and the PAM account check of the user manager fails (test
+    # container only)
+    - name: Prepare | Let root read /etc/shadow without CAP_DAC_OVERRIDE (RedHat container)
+      ansible.builtin.file:
+        path: /etc/shadow
+        mode: '0400'
+      when: ansible_facts['os_family'] == 'RedHat'
+
     - name: Prepare | Update package cache (Arch)
       community.general.pacman:
         update_cache: true
