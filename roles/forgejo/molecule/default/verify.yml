@@ -510,6 +510,23 @@
               journalctl --no-pager --since "$since" 2>&1 \
                 | grep -i -E 'pam|account|nologin|denied|shadow|expire' | tail -40
               rm -f /etc/ssh/sshd_config.d/99-molecule-debug.conf
+              echo "== capabilities, seccomp, no_new_privs (pid 1, sshd)"
+              for pid in 1 $(pgrep -x sshd); do
+                echo "pid $pid $(tr '\0' ' ' < /proc/"$pid"/cmdline)"
+                grep -E '^(CapPrm|CapEff|CapBnd|NoNewPrivs|Seccomp):' /proc/"$pid"/status
+              done
+              echo "== SELinux detection"
+              grep selinux /proc/filesystems 2>&1
+              grep selinuxfs /proc/mounts 2>&1
+              ls -ld /sys/fs/selinux 2>&1
+              grep -v '^#' /etc/selinux/config 2>&1
+              echo "== shadow file and mounts"
+              stat -c '%A %U:%G %s %n' /etc/shadow /usr/sbin/unix_chkpwd 2>&1
+              findmnt -no TARGET,FSTYPE,OPTIONS / 2>&1
+              findmnt -no TARGET,FSTYPE,OPTIONS /etc/shadow 2>&1
+              echo "== unix_chkpwd"
+              /usr/sbin/unix_chkpwd "$USER_NAME" chkexpiry 2>&1; echo "root: rc=$?"
+              runuser -u "$USER_NAME" -- /usr/sbin/unix_chkpwd "$USER_NAME" chkexpiry 2>&1; echo "user: rc=$?"
             executable: /bin/bash
           environment:
             USER_NAME: '{{ __molecule_user }}'
