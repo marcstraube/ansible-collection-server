@@ -1,0 +1,193 @@
+#!/bin/bash
+{{ ansible_managed | comment }}
+#
+# Writes one backup set of Forgejo: data.tar.gz with data/ and custom/ of
+# the work directory (entries relative to {{ __forgejo_work_dir }}, with the
+# SQLite database and the host keys of the built-in SSH server), app.ini
+{% if __forgejo_db_local | bool and forgejo_db_type == 'postgresql' %}
+# and db.dump (pg_dump -Fc of the PostgreSQL database on this host).
+{% elif __forgejo_db_local | bool and forgejo_db_type == 'mariadb' %}
+# and db.sql (mariadb-dump of the MariaDB database on this host).
+{% elif forgejo_db_type != 'sqlite' %}
+# The database runs on another host and is backed up there.
+{% else %}
+# The SQLite database is part of data/.
+{% endif %}
+# The version in the set name is the one of the installed binary.
+#
+# Usage: forgejo-backup [scheduled|update [<set to keep>]]
+#
+#   scheduled  (default) Set forgejo-scheduled-<version>-<timestamp>, run
+#              by {{ __forgejo_backup_service_name }}.
+{% if forgejo_backup_stop_service | bool %}
+#              Stops Forgejo while the set is written and starts it again
+#              afterwards, also when the backup fails.
+{% else %}
+#              Takes the set from the running instance.
+{% endif %}
+#   update     Set forgejo-<version>-<timestamp>, run by the role before a
+#              version change or a restore with Forgejo already stopped.
+#              The set named as the second argument (the set a restore
+#              reads) is never removed.
+#
+# A set is written into .partial-<name> and renamed to its name once it is
+# complete, the VERSION file last; a failed run removes the partial
+# directory. Only complete sets (with VERSION) count for the rotation and
+# for a restore.
+#
+# The runs hold {{ __forgejo_backup_lock }}, so the timer, a manual run and
+# the pre-update set of the role wait for each other. A scheduled set
+# refuses to start while {{ __forgejo_update_marker }} exists: the role
+# sets it before an update or a restore stops Forgejo and removes it when
+# that run reaches its service tasks; a reboot clears it as well.
+#
+# The retention is count-based and separate per kind: the set just written
+# counts, older sets of the same kind beyond the count are removed.
+# Scheduled sets kept: {{ forgejo_backup_keep | int }}
+# Pre-update sets kept: {{ forgejo_backup_update_keep | int }}
+
+set -euo pipefail
+umask 077
+
+KIND="${1:-scheduled}"
+PROTECT="${2:-}"
+BACKUP_DIR="{{ forgejo_backup_dir }}"
+BACKUP_DIR="${BACKUP_DIR%/}"
+WORK_DIR="{{ __forgejo_work_dir }}"
+BINARY="{{ __forgejo_binary }}"
+SERVICE="{{ __forgejo_service_name }}"
+LOCK="{{ __forgejo_backup_lock }}"
+MARKER="{{ __forgejo_update_marker }}"
+
+case "${KIND}" in
+    scheduled)
+        PREFIX="forgejo-scheduled-"
+        KEEP={{ forgejo_backup_keep | int }}
+        ;;
+    update)
+        PREFIX="forgejo-"
+        KEEP={{ forgejo_backup_update_keep | int }}
+        ;;
+    *)
+        echo "Usage: $0 [scheduled|update [<set to keep>]]" >&2
+        exit 64
+        ;;
+esac
+
+exec 9> "${LOCK}"
+if ! flock -n 9; then
+    echo "Waiting for the backup run that holds ${LOCK}"
+    flock 9
+fi
+
+if [ "${KIND}" = scheduled ] && [ -e "${MARKER}" ]; then
+    echo "An update or a restore of Forgejo by the role is in progress (${MARKER}): no scheduled set." >&2
+    echo "The role removes it when its run reaches the service tasks, a reboot clears /run;" >&2
+    echo "after an aborted run remove it by hand once Forgejo is fine again." >&2
+    exit 75
+fi
+
+# 'forgejo version 15.0.12+gitea-1.22.0 built with ...'
+VERSION=$("${BINARY}" --version 2>/dev/null | sed -n 's/.*[Vv]ersion \([0-9]\+\.[0-9]\+\.[0-9]\+\).*/\1/p' | head -n 1)
+if [ -z "${VERSION}" ]; then
+    echo "Forgejo is not installed: no version from ${BINARY} --version" >&2
+    exit 1
+fi
+
+NAME="${PREFIX}${VERSION}-$(date +%Y%m%dT%H%M%S)"
+SET="${BACKUP_DIR}/${NAME}"
+PARTIAL="${BACKUP_DIR}/.partial-${NAME}"
+RESTART=0
+
+# Every exit removes an unfinished set and starts Forgejo again when this
+# run stopped it, so a failing dump leaves neither a partial set nor
+# Forgejo down. TERM and INT exit through the same path.
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    if [ -d "${PARTIAL}" ]; then
+        echo "Removing the unfinished set ${PARTIAL}" >&2
+        rm -rf -- "${PARTIAL}"
+    fi
+    if [ "${RESTART}" = 1 ]; then
+        echo "Starting ${SERVICE} again"
+        systemctl start "${SERVICE}" || rc=1
+    fi
+    exit "${rc}"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+if [ -e "${SET}" ]; then
+    echo "Backup set ${SET} exists already" >&2
+    exit 1
+fi
+echo "Writing backup set ${SET}"
+mkdir -p "${BACKUP_DIR}"
+mkdir -m 0700 "${PARTIAL}"
+
+{% if forgejo_backup_stop_service | bool %}
+# A scheduled set is taken with Forgejo stopped. The update kind runs with
+# Forgejo already stopped by the role.
+if [ "${KIND}" = scheduled ] && systemctl is-active --quiet "${SERVICE}"; then
+    echo "Stopping ${SERVICE} for the backup"
+    RESTART=1
+    systemctl stop "${SERVICE}"
+fi
+
+{% endif %}
+# Entries are relative to the work directory, ownership is kept. tar exits
+# 1 when a file changed while it was read, which a copy of a running
+# instance accepts.
+ENTRIES=()
+for ENTRY in data custom; do
+    if [ -e "${WORK_DIR}/${ENTRY}" ]; then
+        ENTRIES+=("${ENTRY}")
+    fi
+done
+TAR_RC=0
+tar --warning=no-file-changed -czf "${PARTIAL}/data.tar.gz" -C "${WORK_DIR}" "${ENTRIES[@]}" || TAR_RC=$?
+if [ "${TAR_RC}" -gt 1 ]; then
+    echo "Archiving ${WORK_DIR} failed (tar exit status ${TAR_RC})" >&2
+    exit "${TAR_RC}"
+fi
+
+cp -p "{{ __forgejo_config_file }}" "${PARTIAL}/app.ini"
+
+{% if __forgejo_db_local | bool and forgejo_db_type == 'postgresql' %}
+# pg_dump runs as the postgres user over the local socket (peer
+# authentication); the redirect keeps the dump root-owned.
+runuser -u postgres -- pg_dump -Fc -p {{ __forgejo_db_port }}{{ ' -h ' ~ __forgejo_pg_socket_dir if __forgejo_pg_socket_dir | length > 0 else '' }} {{ forgejo_db_name | quote }} > "${PARTIAL}/db.dump"
+
+{% elif __forgejo_db_local | bool and forgejo_db_type == 'mariadb' %}
+# mariadb-dump connects as root through the socket (unix_socket
+# authentication); one transaction gives a consistent copy.
+mariadb-dump --single-transaction --routines --triggers \
+    --socket={{ (__forgejo_mariadb_db_socket or __forgejo_mariadb_socket) | quote }} \
+    {{ forgejo_db_name | quote }} > "${PARTIAL}/db.sql"
+
+{% endif %}
+echo "${VERSION}" > "${PARTIAL}/VERSION"
+mv -T -- "${PARTIAL}" "${SET}"
+
+# Rotation: complete sets of this kind, newest first, without the set just
+# written and the protected set; everything beyond the retention is
+# removed. A pre-update rotation leaves the scheduled sets alone.
+FIND_ARGS=("${BACKUP_DIR}" -mindepth 1 -maxdepth 1 -type d -name "${PREFIX}*" ! -path "${SET}")
+if [ "${KIND}" = update ]; then
+    FIND_ARGS+=(! -name 'forgejo-scheduled-*')
+fi
+if [ -n "${PROTECT}" ]; then
+    FIND_ARGS+=(! -path "${BACKUP_DIR}/${PROTECT}")
+fi
+find "${FIND_ARGS[@]}" -exec test -e '{}/VERSION' ';' -printf '%T@ %p\n' \
+    | sort -rn \
+    | tail -n +$((KEEP > 1 ? KEEP : 1)) \
+    | cut -d' ' -f2- \
+    | while IFS= read -r OLD_SET; do
+        echo "Removing backup set ${OLD_SET} beyond the retention of ${KEEP}"
+        rm -rf -- "${OLD_SET}"
+    done
+
+echo "Backup set ${SET} completed: $(date)"

@@ -1,0 +1,354 @@
+---
+#
+# Role Control
+#
+
+# Enable the forgejo role
+forgejo_enabled: false
+
+# Enable and start the forgejo service
+forgejo_service_enabled: true
+
+#
+# Installation
+#
+
+# Install method:
+#   'binary'  - Release binary of Forgejo from code.forgejo.org, pinned in
+#               forgejo_version and checked against forgejo_checksum, run by
+#               a hardened unit of the role (all platforms).
+#   'package' - Package of the distribution, Arch Linux only (extra/forgejo,
+#               which follows the stable series, not LTS). Updates with the
+#               system upgrade; forgejo_version and forgejo_checksum are
+#               ignored.
+forgejo_install_method: 'binary'
+
+# Base URL of the release downloads of the binary method; the role fetches
+# <url>/v<version>/forgejo-<version>-linux-<arch>. Set it to a mirror that
+# keeps the upstream layout.
+forgejo_download_url: 'https://code.forgejo.org/forgejo/forgejo/releases/download'
+
+# Forgejo release of the binary method. The default follows the current LTS
+# series and is bumped by the update-forgejo-version workflow together with
+# forgejo_checksum after it verified the release signature. A new LTS series
+# (a new major version) is a manual change. For a security release before
+# the bump, set both variables in the inventory.
+forgejo_version: '15.0.12'
+
+# SHA-256 checksums of the release binary forgejo-<version>-linux-<arch>,
+# per architecture ('sha256:<hash>')
+forgejo_checksum:
+  amd64: 'sha256:d10b861514736e29f43e9d8e70bcf8e57a0b26e9e212412952ee4fa987662ca5'
+  arm64: 'sha256:c722b80c2943d81d0b0aac14b352671c9ba3e8b78cafcf76fd7c609395d5a65a'
+
+#
+# Updates
+#
+# A change of forgejo_version on a host with an installed Forgejo binary is
+# an update: the role flushes the queues of the running instance, stops the
+# service, writes a pre-update backup set, replaces the binary, starts the
+# service and runs `forgejo doctor check --all`. Forgejo migrates its
+# database on start and refuses to run on a database of a newer release, so
+# a lower version is refused unless the backup set taken before the upgrade
+# is restored with it (forgejo_update_restore). The default of
+# forgejo_version moves with the collection: pin forgejo_version and
+# forgejo_checksum in the inventory to update Forgejo only on purpose.
+
+# Name of a backup set to restore, e.g. 'forgejo-15.0.11-20261014T120000'
+# or 'forgejo-scheduled-15.0.11-20261015T030000'. Takes a fresh pre-update
+# set, then replaces the data directory and the database with the set and
+# requires the installed (or requested) Forgejo version to match the
+# version in the set name. Pass it with -e for one run; never set it in
+# the inventory.
+forgejo_update_restore: ''
+
+# Time `forgejo manager flush-queues` may take before an update
+forgejo_update_flush_timeout: '5m'
+
+# Seconds to wait for /api/healthz after a service (re)start; database
+# migrations run before the endpoint answers
+forgejo_ready_timeout: 300
+
+#
+# Backup
+#
+# A backup set is a subdirectory of forgejo_backup_dir with data.tar.gz
+# (data/ and custom/ of the work directory, which includes the SQLite
+# database and the host keys of the built-in SSH server), app.ini and, with
+# a PostgreSQL or MariaDB server on this host, db.dump (pg_dump -Fc) or
+# db.sql (mariadb-dump). The script /usr/local/bin/forgejo-backup writes a
+# set; forgejo-backup.timer runs it on a schedule and the update runs it
+# before a version change or a restore. Scheduled sets are named
+# forgejo-scheduled-<version>-<timestamp>, pre-update sets
+# forgejo-<version>-<timestamp>; the retention is count-based and separate
+# per kind. The secret files are not part of a set: they come from the
+# vault.
+
+# Write backup sets (scheduled and before a version change or a restore).
+# With false a version change runs without a pre-update set (the role
+# warns) and forgejo_update_restore is refused.
+forgejo_backup_enabled: true
+
+# Directory for the backup sets; not inside the work directory
+# /var/lib/forgejo
+forgejo_backup_dir: '/var/backups/forgejo'
+
+# Scheduled sets to keep (forgejo-scheduled-<version>-<timestamp>)
+forgejo_backup_keep: 7
+
+# Pre-update sets to keep (forgejo-<version>-<timestamp>)
+forgejo_backup_update_keep: 3
+
+# Stop Forgejo while a scheduled set is written, for a consistent copy of
+# the database and the repositories; the service starts again afterwards,
+# also when the backup fails. With false the set is taken from the running
+# instance.
+forgejo_backup_stop_service: true
+
+# Enable and start the forgejo-backup timer
+forgejo_backup_timer_enabled: true
+
+# Schedule of the timer (systemd OnCalendar)
+forgejo_backup_on_calendar: 'daily'
+
+#
+# Service User
+#
+# Home and work directory of the user is /var/lib/forgejo. An existing
+# user of that name with another home directory fails the run: the role
+# never takes over an account it did not create.
+
+# User and group Forgejo runs as and that Git over SSH logs in as (the
+# user in the clone URLs, e.g. git@host:owner/repo.git). Empty takes
+# 'forgejo' on Arch Linux, where the git package owns a git user, and with
+# the package method (fixed by the package), 'git' otherwise.
+forgejo_user: ''
+forgejo_group: ''
+
+#
+# Server
+#
+
+# Name of the instance (APP_NAME)
+forgejo_app_name: 'Forgejo'
+
+# Public host name (DOMAIN); required
+forgejo_domain: ''
+
+# Public URL behind the reverse proxy (ROOT_URL). Empty:
+# https://<forgejo_domain>/
+forgejo_root_url: ''
+
+# HTTP listener for the reverse proxy (HTTP_ADDR, HTTP_PORT); Forgejo
+# serves plain HTTP, the reverse proxy terminates TLS
+forgejo_http_addr: '127.0.0.1'
+forgejo_http_port: 3000
+
+# Listen on the Unix socket /run/forgejo/forgejo.sock instead of
+# forgejo_http_addr and forgejo_http_port (PROTOCOL http+unix)
+forgejo_http_socket_enabled: false
+
+# Permissions of the Unix socket (UNIX_SOCKET_PERMISSION); the web server
+# user needs write access
+forgejo_http_socket_permission: '666'
+
+# Serve Git LFS (LFS_START_SERVER)
+forgejo_lfs_enabled: false
+
+# Visitors have to sign in to see anything (REQUIRE_SIGNIN_VIEW)
+forgejo_require_signin_view: false
+
+# Allow open registration on the sign-up page. Off by default, differing
+# from upstream: accounts come from forgejo_admin_users, the site
+# administration or an external authentication source.
+forgejo_registration_enabled: false
+
+# Check for new Forgejo releases on release.forgejo.org. Off by default,
+# differing from upstream: the version is pinned in forgejo_version.
+forgejo_update_checker_enabled: false
+
+#
+# Database
+#
+
+# Database: 'postgresql', 'mariadb' or 'sqlite'. SQLite needs no server
+# but serializes writes and is hard to migrate away from later.
+forgejo_db_type: 'postgresql'
+
+# Server address: a host name or IP address, or the path of a Unix socket.
+# 'localhost' connects to a PostgreSQL server on this host over TCP and to
+# a MariaDB server on this host through its socket.
+forgejo_db_host: 'localhost'
+
+# Server port; empty takes 5432 (PostgreSQL) or 3306 (MariaDB)
+forgejo_db_port: ''
+
+# Database, user and password (the password from the vault, without
+# leading or trailing whitespace: Forgejo trims secret files)
+forgejo_db_name: 'forgejo'
+forgejo_db_user: 'forgejo'
+forgejo_db_password: ''
+
+# TLS to the database server with certificate and host name check
+# (PostgreSQL SSL_MODE verify-full, MariaDB tls=true); the CA has to be in
+# the system trust store
+forgejo_db_tls: false
+
+# Create the database and its user on a server of this host (a loopback
+# address or a socket). Ignored for a server on another host, where the
+# database administrator creates both.
+forgejo_db_create: true
+
+# Database unit the Forgejo unit requires when the server runs on this
+# host. Empty detects postgresql.service or postgresql-<version>.service
+# (PostgreSQL) and mariadb.service (MariaDB) from the installed unit files;
+# set it when several are installed.
+forgejo_db_service: ''
+
+#
+# Application Secrets
+#
+# Required, from the vault. Each one is written to a file in
+# /etc/forgejo/secrets and referenced through its *_URI option, so app.ini
+# holds no secret and stays read-only for Forgejo. Forgejo replaces a
+# missing or malformed secret by writing app.ini, which the role prevents
+# by checking all four. Generate them with the Forgejo binary:
+#   forgejo generate secret SECRET_KEY
+#   forgejo generate secret INTERNAL_TOKEN
+#   forgejo generate secret JWT_SECRET       (twice: OAuth2 and LFS)
+# or with OpenSSL:
+#   openssl rand -hex 32                     (SECRET_KEY, INTERNAL_TOKEN)
+#   openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n'   (JWT secrets)
+# SECRET_KEY encrypts stored secrets (2FA, mirror credentials); never
+# change it on an installed instance.
+
+# SECRET_KEY: at least 32 characters
+forgejo_secret_key: ''
+
+# INTERNAL_TOKEN: at least 32 characters without whitespace
+forgejo_internal_token: ''
+
+# JWT_SECRET of [oauth2] and LFS_JWT_SECRET of [server]: 32 random bytes in
+# base64url without padding (43 characters)
+forgejo_jwt_secret: ''
+forgejo_lfs_jwt_secret: ''
+
+#
+# Mailer
+#
+
+# Send mail (notifications, password reset)
+forgejo_mailer_enabled: false
+
+# PROTOCOL: 'smtp', 'smtps', 'smtp+starttls', 'smtp+unix', 'sendmail'
+forgejo_mailer_protocol: 'smtp+starttls'
+
+# SMTP server and port (SMTP_ADDR, SMTP_PORT)
+forgejo_mailer_smtp_addr: ''
+forgejo_mailer_smtp_port: 587
+
+# Sender address (FROM), e.g. 'Forgejo <forgejo@example.com>'
+forgejo_mailer_from: ''
+
+# SMTP login; the password from the vault (written to a secret file,
+# without leading or trailing whitespace)
+forgejo_mailer_user: ''
+forgejo_mailer_password: ''
+
+#
+# SSH
+#
+
+# How Git over SSH reaches Forgejo:
+#   'openssh' - The SSH daemon of the system (the built-in server stays
+#               off); Git logs in as forgejo_user.
+#   'builtin' - The SSH server built into Forgejo on its own port, for hosts
+#               whose system SSH daemon is only reachable internally.
+# The role never writes the SSH daemon configuration (see README).
+forgejo_ssh_mode: 'openssh'
+
+# Lookup of the user keys with 'openssh':
+#   'file'    - Forgejo maintains ~/.ssh/authorized_keys of forgejo_user
+#               (upstream default).
+#   'command' - The SSH daemon asks Forgejo (AuthorizedKeysCommand); no
+#               authorized_keys file.
+forgejo_ssh_keys_method: 'file'
+
+# Host name in the clone URLs (SSH_DOMAIN); empty takes forgejo_domain
+forgejo_ssh_domain: ''
+
+# Port in the clone URLs (SSH_PORT); with 'builtin' also the port the
+# built-in server listens on. It must differ from the port of the system
+# SSH daemon.
+forgejo_ssh_port: "{{ 2222 if forgejo_ssh_mode == 'builtin' else 22 }}"
+
+# Address the built-in server listens on (SSH_LISTEN_HOST, 'builtin' only).
+# Empty listens on all interfaces (upstream default).
+forgejo_ssh_listen_addr: ''
+
+# Package method with 'openssh' only. The package creates its user locked
+# and expired; the role always removes the expiry. With false the lock
+# stays, which sshd accepts for key logins only with UsePAM yes (checked
+# with `sshd -T` before any change). true replaces the locked password
+# field with '*' (no valid password, not locked) for hosts with UsePAM no;
+# audit tools then report the account as not locked.
+forgejo_ssh_unlock_account: false
+
+#
+# Accounts
+#
+
+# Users created once with `forgejo admin user create`; the password only
+# applies on creation, later changes happen in Forgejo. An existing user is
+# left alone.
+# Example:
+#   forgejo_admin_users:
+#     - name: 'forgejo-admin'
+#       email: 'admin@example.com'
+#       password: '{{ vault_forgejo_admin_password }}'
+#       admin: true                   # optional, default true
+#       must_change_password: false   # optional, Forgejo default otherwise
+forgejo_admin_users: []
+
+#
+# Actions
+#
+
+# Enable Forgejo Actions ([actions] ENABLED). Off by default, differing from
+# upstream.
+forgejo_actions_enabled: false
+
+# Where `uses:` of a workflow fetches actions without a full URL
+# (DEFAULT_ACTIONS_URL): 'https://data.forgejo.org' (upstream default),
+# 'github' or 'self' (this instance)
+forgejo_actions_default_url: 'https://data.forgejo.org'
+
+# Runners registered with `forgejo forgejo-cli actions register`. The
+# secret is 40 hexadecimal characters (`openssl rand -hex 20`, from the
+# vault); its first 16 characters identify the runner, so they must be
+# unique. A runner set up with the same secret connects without a
+# registration token.
+# Example:
+#   forgejo_actions_runners:
+#     - name: 'runner-1'
+#       secret: '{{ vault_forgejo_runner_1_secret }}'
+#       scope: ''                     # optional: '' (instance), 'org' or 'org/repo'
+#       labels: ['docker']            # optional: empty keeps the runner's own
+forgejo_actions_runners: []
+
+#
+# Extra Configuration
+#
+
+# Further app.ini settings, merged last over the role's settings: a mapping
+# of section to a mapping of key and value. 'DEFAULT' holds the keys before
+# the first section. Secrets, their *_URI keys, RUN_USER, WORK_PATH,
+# INSTALL_LOCK and the data paths the backup covers ([server] APP_DATA_PATH
+# and LFS_CONTENT_PATH, [repository] ROOT, [lfs] PATH) are rejected.
+# Example:
+#   forgejo_config_extra:
+#     repository:
+#       DEFAULT_BRANCH: 'main'
+#     service:
+#       DEFAULT_KEEP_EMAIL_PRIVATE: true
+forgejo_config_extra: {}

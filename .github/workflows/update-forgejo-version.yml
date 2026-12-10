@@ -1,0 +1,166 @@
+---
+name: Update Forgejo Version
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'  # Weekly Monday 6:00 UTC
+  workflow_dispatch:       # Manual trigger
+
+# The job only reads the repository; the pull request is pushed and opened
+# with the release bot app token.
+permissions:
+  contents: read
+
+jobs:
+  update-forgejo:
+    name: Check for new Forgejo release
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      # The role default follows the LTS series of the pinned version: the
+      # newest release of the same major version. A new LTS series (a new
+      # major version) is a manual change, since it needs the upgrade notes
+      # read first. Tags carry a 'v'.
+      - name: Get latest Forgejo release of the pinned series
+        id: forgejo
+        run: |
+          set -euo pipefail
+          CURRENT=$(grep '^forgejo_version:' roles/forgejo/defaults/main.yml \
+            | sed "s/.*'\(.*\)'/\1/")
+          if ! [[ "$CURRENT" =~ ^([0-9]+)\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected forgejo_version in the role defaults: '$CURRENT'"
+            exit 1
+          fi
+          MAJOR="${BASH_REMATCH[1]}"
+          RELEASES=$(curl -fsSL \
+            'https://code.forgejo.org/api/v1/repos/forgejo/forgejo/releases?draft=false&pre-release=false&limit=50')
+          LATEST=$(jq -r '.[].tag_name' <<< "$RELEASES" \
+            | sed -n "s/^v\(${MAJOR}\.[0-9]\+\.[0-9]\+\)$/\1/p" \
+            | sort -V | tail -n 1)
+          if [[ -z "$LATEST" ]]; then
+            echo "::error::No release of the ${MAJOR}.x series found"
+            exit 1
+          fi
+          NEWER=$(printf '%s\n%s\n' "$CURRENT" "$LATEST" | sort -V | tail -n 1)
+          if [[ "$LATEST" != "$CURRENT" && "$NEWER" == "$LATEST" ]]; then
+            UPDATE=true
+          else
+            UPDATE=false
+          fi
+          {
+            echo "latest=$LATEST"
+            echo "current=$CURRENT"
+            echo "update=$UPDATE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Current: $CURRENT, Latest of ${MAJOR}.x: $LATEST, update: $UPDATE"
+
+      # Forgejo signs every release binary with the Forgejo release key
+      # (published through the web key directory of forgejo.org). The
+      # fingerprint is pinned here: the signature of each binary has to be
+      # valid and made by that key (or its signing subkey), and the binary
+      # has to match the .sha256 file published next to it.
+      - name: Verify the release binaries and compute their checksums
+        id: checksum
+        if: steps.forgejo.outputs.update == 'true'
+        env:
+          LATEST: ${{ steps.forgejo.outputs.latest }}
+          KEY_URL: 'https://openpgpkey.forgejo.org/.well-known/openpgpkey/forgejo.org/hu/dj3498u4hyyarh35rkjfnghbjxug6b19'
+          KEY_FINGERPRINT: 'EB114F5E6C0DC2BCDD183550A4B61A2DC5923710'  # pragma: allowlist secret (public release key fingerprint)
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/forgejo"
+          export GNUPGHOME="$WORK/gnupg"
+          mkdir -p "$GNUPGHOME"
+          chmod 0700 "$GNUPGHOME"
+          curl -fsSL -o "$WORK/release-key" "$KEY_URL"
+          gpg --batch --import "$WORK/release-key"
+          if ! gpg --batch --with-colons --fingerprint "$KEY_FINGERPRINT" > /dev/null 2>&1; then
+            echo "::error::The key from ${KEY_URL} is not ${KEY_FINGERPRINT}"
+            exit 1
+          fi
+          BASE="https://code.forgejo.org/forgejo/forgejo/releases/download/v${LATEST}"
+          for ARCH in amd64 arm64; do
+            ASSET="forgejo-${LATEST}-linux-${ARCH}"
+            curl -fsSL -o "$WORK/$ASSET" "$BASE/$ASSET"
+            curl -fsSL -o "$WORK/$ASSET.asc" "$BASE/$ASSET.asc"
+            curl -fsSL -o "$WORK/$ASSET.sha256" "$BASE/$ASSET.sha256"
+            # gpg exits non-zero on a bad signature; the status lines decide:
+            # a good signature (GOODSIG), made by the pinned key (VALIDSIG
+            # names the primary key fingerprint last), and no bad, expired
+            # or revoked one
+            STATUS=$(gpg --batch --status-fd 1 --verify "$WORK/$ASSET.asc" "$WORK/$ASSET" 2> /dev/null || true)
+            if ! grep -q '^\[GNUPG:\] GOODSIG ' <<< "$STATUS" \
+                || ! grep -Eq "^\[GNUPG:\] VALIDSIG .* ${KEY_FINGERPRINT}$" <<< "$STATUS" \
+                || grep -Eq '^\[GNUPG:\] (BADSIG|EXPSIG|EXPKEYSIG|REVKEYSIG|ERRSIG) ' <<< "$STATUS"; then
+              echo "::error::${ASSET} has no valid signature of ${KEY_FINGERPRINT}"
+              echo "$STATUS"
+              exit 1
+            fi
+            SHA256=$(sha256sum "$WORK/$ASSET" | cut -d' ' -f1)
+            PUBLISHED=$(cut -d' ' -f1 "$WORK/$ASSET.sha256")
+            if [[ "$SHA256" != "$PUBLISHED" ]]; then
+              echo "::error::${ASSET} checksum ${SHA256} differs from the published ${PUBLISHED}"
+              exit 1
+            fi
+            echo "${ARCH}=${SHA256}" >> "$GITHUB_OUTPUT"
+          done
+
+      # Only the role default moves. The default scenario keeps converging
+      # the release pinned in molecule/default/molecule.yml
+      # (__molecule_previous_version), which stays older than every new
+      # default, so the bump PR tests the update from that release to the
+      # new one.
+      - name: Update defaults/main.yml
+        if: steps.forgejo.outputs.update == 'true'
+        run: |
+          sed -i \
+            -e "s/^forgejo_version: '.*'/forgejo_version: '${{ steps.forgejo.outputs.latest }}'/" \
+            -e "s/^  amd64: 'sha256:.*'/  amd64: 'sha256:${{ steps.checksum.outputs.amd64 }}'/" \
+            -e "s/^  arm64: 'sha256:.*'/  arm64: 'sha256:${{ steps.checksum.outputs.arm64 }}'/" \
+            roles/forgejo/defaults/main.yml
+
+      # Pull requests opened with github.token do not trigger the CI
+      # workflow; the release bot app token lets the bump PR run the
+      # forgejo molecule matrix.
+      - name: Generate release bot token
+        if: steps.forgejo.outputs.update == 'true'
+        uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+
+      - name: Create Pull Request
+        if: steps.forgejo.outputs.update == 'true'
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          commit-message: >-
+            chore(forgejo): update Forgejo version
+            ${{ steps.forgejo.outputs.current }} →
+            ${{ steps.forgejo.outputs.latest }}
+          branch: chore/update-forgejo-${{ steps.forgejo.outputs.latest }}
+          title: >-
+            chore(forgejo): update Forgejo version to
+            ${{ steps.forgejo.outputs.latest }}
+          body: |
+            Automated update of `forgejo_version` and `forgejo_checksum` in `roles/forgejo/defaults/main.yml`.
+
+            - **Previous:** `${{ steps.forgejo.outputs.current }}`
+            - **New:** `${{ steps.forgejo.outputs.latest }}`
+            - **SHA-256 amd64:** `${{ steps.checksum.outputs.amd64 }}`
+            - **SHA-256 arm64:** `${{ steps.checksum.outputs.arm64 }}`
+
+            Both binaries carry a valid signature of the Forgejo release key `EB11 4F5E 6C0D C2BC DD18 3550 A4B6 1A2D C592 3710` and match the published `.sha256` files.
+
+            Release notes: https://codeberg.org/forgejo/forgejo/releases/tag/v${{ steps.forgejo.outputs.latest }}
+
+            The role flushes the queues, writes a pre-update backup set, replaces the binary and runs `forgejo doctor check --all` on the next run; the `default` molecule scenario covers the update from the release pinned in `roles/forgejo/molecule/default/molecule.yml`.
+
+            ---
+            This PR was created automatically by the `update-forgejo-version` workflow.
+          labels: dependencies
+          delete-branch: true

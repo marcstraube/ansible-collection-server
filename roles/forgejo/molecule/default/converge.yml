@@ -1,0 +1,21 @@
+---
+# The binary instances converge the release before the role default;
+# side_effect updates them. The check step runs this playbook in check mode
+# with the role default instead: a check run of a version change on an
+# installed host must pass without a change (side_effect asserts that).
+- name: Converge
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __molecule_defaults: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../defaults/main.yml') | from_yaml }}"
+
+  tasks:
+    - name: Converge | Include forgejo role  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        forgejo_version: >-
+          {{ __molecule_defaults.forgejo_version if ansible_check_mode else __molecule_previous_version }}
+        forgejo_checksum: >-
+          {{ __molecule_defaults.forgejo_checksum if ansible_check_mode else __molecule_previous_checksum }}

@@ -1,0 +1,18 @@
+{{ ansible_managed | comment }}
+# Drop-in for the forgejo.service of the package
+
+[Unit]
+{% if __forgejo_db_service | default('') | length > 0 %}
+Requires={{ __forgejo_db_service }}
+After={{ __forgejo_db_service }}
+{% endif %}
+
+[Service]
+# app.ini stays read-only: the package unit makes it writable for Forgejo
+ReadWritePaths=
+{% if __forgejo_privileged_port | bool %}
+# The HTTP or the built-in SSH listener is a port below 1024
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+PrivateUsers=false
+{% endif %}

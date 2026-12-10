@@ -1,0 +1,507 @@
+---
+- name: Main | Load OS-specific variables
+  ansible.builtin.include_vars: '{{ item }}'
+  with_first_found:
+    - files:
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}.yml'
+      paths:
+        - 'vars'
+  tags:
+    - always
+
+# Every validation collects one message per failed check, so a run names
+# exactly what is wrong. The checks run before any change.
+- name: Main | Validate the installation and server settings
+  ansible.builtin.assert:
+    that:
+      - __forgejo_errors | length == 0
+    fail_msg: '{{ __forgejo_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __forgejo_errors: >-
+      {{ [
+           ("forgejo_install_method must be 'binary' or 'package' (got '" ~ forgejo_install_method ~ "').")
+             if forgejo_install_method not in ['binary', 'package'] else '',
+           ("forgejo_install_method 'package' needs a distribution package, which only Arch Linux has "
+            ~ "(extra/forgejo); use 'binary' on " ~ ansible_facts['distribution'] ~ '.')
+             if forgejo_install_method == 'package' and __forgejo_package | length == 0 else '',
+           ("The binary method supports x86_64 and aarch64, not " ~ ansible_facts['architecture'] ~ '.')
+             if forgejo_install_method == 'binary' and __forgejo_arch | length == 0 else '',
+           ("forgejo_download_url must be an http(s) URL without a trailing '/' (got '" ~ forgejo_download_url ~ "').")
+             if forgejo_install_method == 'binary'
+                and not (forgejo_download_url is string
+                         and forgejo_download_url is match('^https?://[^\s/]+(/\S*)?[^/\s]\Z')) else '',
+           ("forgejo_version must be a release version such as '15.0.12' (got '" ~ forgejo_version ~ "').")
+             if forgejo_install_method == 'binary'
+                and not (forgejo_version is string and forgejo_version is match('^[0-9]+\.[0-9]+\.[0-9]+\Z')) else '',
+           ("forgejo_checksum must map " ~ __forgejo_arch ~ " to 'sha256:<64 hex digits>' (got "
+            ~ (forgejo_checksum[__forgejo_arch] | default('nothing') if forgejo_checksum is mapping
+               else forgejo_checksum | type_debug) ~ ').')
+             if forgejo_install_method == 'binary' and __forgejo_arch | length > 0
+                and not (forgejo_checksum is mapping
+                         and forgejo_checksum[__forgejo_arch] | default('') is match('^sha256:[0-9a-f]{64}\Z'))
+             else '',
+           ("forgejo_user and forgejo_group must stay empty or 'forgejo' with the package method: the package "
+            ~ "creates the forgejo user and its unit and tmpfiles entry name it (got '" ~ forgejo_user
+            ~ "' and '" ~ forgejo_group ~ "').")
+             if forgejo_install_method == 'package'
+                and (forgejo_user not in ['', 'forgejo'] or forgejo_group not in ['', 'forgejo']) else '',
+           ("forgejo_user 'git' collides with the git user the git package of Arch Linux creates (home /); "
+            ~ "leave forgejo_user empty (forgejo) or choose another name.")
+             if ansible_facts['os_family'] == 'Archlinux' and __forgejo_user == 'git' else '',
+           ("forgejo_user and forgejo_group must be user names of lower case letters, digits, '_' and '-' (got '"
+            ~ __forgejo_user ~ "' and '" ~ __forgejo_group ~ "').")
+             if not (__forgejo_user is match('^[a-z_][a-z0-9_-]{0,31}\Z')
+                     and __forgejo_group is match('^[a-z_][a-z0-9_-]{0,31}\Z')) else '',
+           'forgejo_app_name must be a single line of text.'
+             if not (forgejo_app_name is string and forgejo_app_name is not search('[\r\n]')) else '',
+           ("forgejo_domain must be the public host name (got '" ~ forgejo_domain ~ "').")
+             if not (forgejo_domain is string and forgejo_domain is match('^[A-Za-z0-9.-]+\Z')) else '',
+           ("forgejo_root_url must be an http(s) URL ending in '/' (got '" ~ forgejo_root_url ~ "').")
+             if forgejo_root_url | length > 0 and forgejo_root_url is not match('^https?://[^\s/]+(/[^\s]*)?/\Z')
+             else '',
+           ("forgejo_http_port must be 1-65535 (got '" ~ forgejo_http_port ~ "').")
+             if not (forgejo_http_port | string is match('^[0-9]+\Z')
+                     and forgejo_http_port | int >= 1 and forgejo_http_port | int <= 65535) else '',
+           ("forgejo_http_addr must be an IP address or host name (got '" ~ forgejo_http_addr ~ "').")
+             if not forgejo_http_socket_enabled | bool
+                and not (forgejo_http_addr is string and forgejo_http_addr is match('^[A-Za-z0-9.:-]+\Z')) else '',
+           ("forgejo_http_socket_permission must be an octal mode such as '666' (got '"
+            ~ forgejo_http_socket_permission ~ "').")
+             if forgejo_http_socket_permission | string is not match('^[0-7]{3,4}\Z') else '',
+           ("forgejo_ready_timeout must be a number of seconds of at least 1 (got '" ~ forgejo_ready_timeout ~ "').")
+             if not (forgejo_ready_timeout | string is match('^[0-9]+\Z') and forgejo_ready_timeout | int >= 1)
+             else '',
+           ("forgejo_update_flush_timeout must be a duration such as '5m' or '300s' (got '"
+            ~ forgejo_update_flush_timeout ~ "').")
+             if forgejo_update_flush_timeout | string is not match('^([0-9]+(h|m|s))+\Z') else '',
+           ("forgejo_actions_default_url must be 'github', 'self' or an http(s) URL (got '"
+            ~ forgejo_actions_default_url ~ "').")
+             if not (forgejo_actions_default_url in ['github', 'self']
+                     or forgejo_actions_default_url is match('^https?://[^\s]+\Z')) else ''
+         ] | select | list }}
+  when: forgejo_enabled | bool
+  tags:
+    - always
+
+- name: Main | Validate the database, secrets and mailer settings
+  ansible.builtin.assert:
+    that:
+      - __forgejo_errors | length == 0
+    fail_msg: '{{ __forgejo_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __forgejo_errors: >-  # pragma: allowlist secret
+      {{ [
+           ("forgejo_db_type must be 'postgresql', 'mariadb' or 'sqlite' (got '" ~ forgejo_db_type ~ "').")
+             if forgejo_db_type not in ['postgresql', 'mariadb', 'sqlite'] else '',
+           ("forgejo_db_host must be a host name, an IP address or a socket path (got '" ~ forgejo_db_host ~ "').")
+             if forgejo_db_type != 'sqlite'
+                and not (forgejo_db_host is string and forgejo_db_host is match('^[A-Za-z0-9./:_-]+\Z')) else '',
+           ("forgejo_db_port must be empty or 1-65535 (got '" ~ forgejo_db_port ~ "').")
+             if forgejo_db_port | string | length > 0
+                and not (forgejo_db_port | string is match('^[0-9]+\Z')
+                         and forgejo_db_port | int >= 1 and forgejo_db_port | int <= 65535) else '',
+           ("forgejo_db_name and forgejo_db_user must consist of letters, digits and '_' (got '"
+            ~ forgejo_db_name ~ "' and '" ~ forgejo_db_user ~ "').")
+             if forgejo_db_type != 'sqlite'
+                and not (forgejo_db_name is match('^[A-Za-z_][A-Za-z0-9_]{0,62}\Z')
+                         and forgejo_db_user is match('^[A-Za-z_][A-Za-z0-9_]{0,62}\Z')) else '',
+           'forgejo_db_password must be set (from the vault) for the ' ~ forgejo_db_type ~ ' database.'
+             if forgejo_db_type != 'sqlite' and forgejo_db_password | length == 0 else '',
+           ('forgejo_db_password must not have leading or trailing whitespace: Forgejo trims the secret file, '
+            ~ 'so it would log in with another password.')
+             if forgejo_db_type != 'sqlite' and forgejo_db_password | length > 0
+                and not (forgejo_db_password is string and forgejo_db_password == forgejo_db_password | trim) else '',
+           ('forgejo_secret_key must be set (from the vault) and have at least 32 characters without '
+            ~ 'leading or trailing whitespace.')
+             if not (forgejo_secret_key is string and forgejo_secret_key | length >= 32
+                     and forgejo_secret_key == forgejo_secret_key | trim
+                     and '\n' not in forgejo_secret_key) else '',
+           'forgejo_internal_token must be set (from the vault) and have at least 32 characters without whitespace.'
+             if not (forgejo_internal_token is string and forgejo_internal_token is match('^\S{32,}\Z')) else '',
+           ('forgejo_jwt_secret must be 32 bytes in base64url without padding (43 characters of A-Z a-z 0-9 - _); '
+            ~ 'generate it with `forgejo generate secret JWT_SECRET`.')
+             if not (forgejo_jwt_secret is string and forgejo_jwt_secret is match('^[A-Za-z0-9_-]{43}\Z')) else '',
+           ('forgejo_lfs_jwt_secret must be 32 bytes in base64url without padding (43 characters of A-Z a-z 0-9 - _); '
+            ~ 'generate it with `forgejo generate secret JWT_SECRET`.')
+             if not (forgejo_lfs_jwt_secret is string and forgejo_lfs_jwt_secret is match('^[A-Za-z0-9_-]{43}\Z'))
+             else '',
+           'forgejo_jwt_secret and forgejo_lfs_jwt_secret must differ.'
+             if forgejo_jwt_secret | length > 0 and forgejo_jwt_secret == forgejo_lfs_jwt_secret else '',
+           ("forgejo_mailer_protocol must be 'smtp', 'smtps', 'smtp+starttls', 'smtp+unix' or 'sendmail' (got '"
+            ~ forgejo_mailer_protocol ~ "').")
+             if forgejo_mailer_enabled | bool
+                and forgejo_mailer_protocol not in ['smtp', 'smtps', 'smtp+starttls', 'smtp+unix', 'sendmail'] else '',
+           'forgejo_mailer_smtp_addr and forgejo_mailer_from must be set when the mailer is enabled.'
+             if forgejo_mailer_enabled | bool
+                and ((forgejo_mailer_protocol != 'sendmail' and forgejo_mailer_smtp_addr | length == 0)
+                     or forgejo_mailer_from | length == 0) else '',
+           ("forgejo_mailer_smtp_port must be 1-65535 (got '" ~ forgejo_mailer_smtp_port ~ "').")
+             if forgejo_mailer_enabled | bool
+                and not (forgejo_mailer_smtp_port | string is match('^[0-9]+\Z')
+                         and forgejo_mailer_smtp_port | int >= 1 and forgejo_mailer_smtp_port | int <= 65535) else '',
+           'forgejo_mailer_from and forgejo_mailer_user must be single lines of text.'
+             if forgejo_mailer_enabled | bool
+                and not (forgejo_mailer_from is string and forgejo_mailer_from is not search('[\r\n]')
+                         and forgejo_mailer_user is string and forgejo_mailer_user is not search('[\r\n]')) else '',
+           ('forgejo_mailer_password must not have leading or trailing whitespace: Forgejo trims the secret '
+            ~ 'file, so it would log in with another password.')
+             if forgejo_mailer_enabled | bool and forgejo_mailer_password | length > 0
+                and not (forgejo_mailer_password is string
+                         and forgejo_mailer_password == forgejo_mailer_password | trim) else ''
+         ] | select | list }}
+  when: forgejo_enabled | bool
+  tags:
+    - always
+
+# A unix socket and the loopback interface never leave the host
+- name: Main | Warn about a database connection without TLS over the network
+  ansible.builtin.debug:
+    msg: >-
+      forgejo_db_tls is false: the connection to the database server
+      '{{ forgejo_db_host }}' is not encrypted, the password and every query
+      of Forgejo cross the network in cleartext. Reach it only over a private
+      network or WireGuard, or enable forgejo_db_tls.
+  when:
+    - forgejo_enabled | bool
+    - forgejo_db_type != 'sqlite'
+    - not forgejo_db_tls | bool
+    - forgejo_db_host is not match('/')
+    - forgejo_db_host | lower not in ['localhost', '::1']
+    - forgejo_db_host is not match('^127\.[0-9]+\.[0-9]+\.[0-9]+$')
+  tags:
+    - always
+
+- name: Main | Validate the SSH, backup and restore settings
+  ansible.builtin.assert:
+    that:
+      - __forgejo_errors | length == 0
+    fail_msg: '{{ __forgejo_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __forgejo_errors: >-
+      {{ [
+           ("forgejo_ssh_mode must be 'openssh' or 'builtin' (got '" ~ forgejo_ssh_mode ~ "').")
+             if forgejo_ssh_mode not in ['openssh', 'builtin'] else '',
+           ("forgejo_ssh_keys_method must be 'file' or 'command' (got '" ~ forgejo_ssh_keys_method ~ "').")
+             if forgejo_ssh_keys_method not in ['file', 'command'] else '',
+           ("forgejo_ssh_port must be 1-65535 (got '" ~ forgejo_ssh_port ~ "').")
+             if not (forgejo_ssh_port | string is match('^[0-9]+\Z')
+                     and forgejo_ssh_port | int >= 1 and forgejo_ssh_port | int <= 65535) else '',
+           ("forgejo_ssh_port " ~ forgejo_ssh_port ~ " of the built-in SSH server is the HTTP port as well.")
+             if forgejo_ssh_mode == 'builtin' and not forgejo_http_socket_enabled | bool
+                and forgejo_ssh_port | string == forgejo_http_port | string else '',
+           ("forgejo_ssh_domain must be a host name (got '" ~ forgejo_ssh_domain ~ "').")
+             if forgejo_ssh_domain | length > 0 and forgejo_ssh_domain is not match('^[A-Za-z0-9.-]+\Z') else '',
+           ("forgejo_ssh_listen_addr must be empty, an IP address or a host name (got '"
+            ~ forgejo_ssh_listen_addr ~ "').")
+             if not (forgejo_ssh_listen_addr is string
+                     and forgejo_ssh_listen_addr is match('^[A-Za-z0-9.:-]*\Z')) else '',
+           ("forgejo_backup_dir must be an absolute path of letters, digits and . _ - / (got '"
+            ~ forgejo_backup_dir ~ "').")
+             if not (forgejo_backup_dir is string
+                     and forgejo_backup_dir is match('^/[A-Za-z0-9._/-]*[A-Za-z0-9._-]\Z')
+                     and forgejo_backup_dir is not search('(^|/)\.\.?(/|\Z)')) else '',
+           ("forgejo_backup_dir must not lie inside the work directory " ~ __forgejo_work_dir
+            ~ ": every set would archive the sets before it (got '" ~ forgejo_backup_dir ~ "').")
+             if forgejo_backup_dir is string
+                and (forgejo_backup_dir ~ '/') is match((__forgejo_work_dir ~ '/') | regex_escape) else '',
+           ("forgejo_backup_keep and forgejo_backup_update_keep must be numbers of at least 1 (got '"
+            ~ forgejo_backup_keep ~ "' and '" ~ forgejo_backup_update_keep ~ "').")
+             if not (forgejo_backup_keep | string is match('^[0-9]+\Z') and forgejo_backup_keep | int >= 1
+                     and forgejo_backup_update_keep | string is match('^[0-9]+\Z')
+                     and forgejo_backup_update_keep | int >= 1) else '',
+           ("forgejo_update_restore must be the name of a backup set, forgejo-<version>-<timestamp> or "
+            ~ "forgejo-scheduled-<version>-<timestamp> (got '" ~ forgejo_update_restore ~ "').")
+             if forgejo_update_restore | length > 0 and forgejo_update_restore is not match(__forgejo_set_pattern)
+             else '',
+           ('forgejo_update_restore needs forgejo_backup_enabled: the restore takes a fresh backup set first.')
+             if forgejo_update_restore | length > 0 and not forgejo_backup_enabled | bool else '',
+           ('forgejo_update_restore restores the database only on a server of this host; restore the dump of '
+            ~ forgejo_db_host ~ ' there and the data directory by hand.')
+             if forgejo_update_restore | length > 0 and forgejo_db_type != 'sqlite'
+                and not __forgejo_db_local | bool else ''
+         ] | select | list }}
+  when: forgejo_enabled | bool
+  tags:
+    - always
+
+# The loops run over the indexes, so neither the loop item nor the result
+# carries a password or a runner secret and the failure message stays
+# visible.
+- name: Main | Validate the admin users
+  ansible.builtin.assert:
+    that:
+      - __forgejo_errors | length == 0
+    fail_msg: 'forgejo_admin_users entry {{ __forgejo_index }}: {{ __forgejo_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __forgejo_entry: '{{ forgejo_admin_users[__forgejo_index] }}'
+    __forgejo_errors: >-
+      {{ (['is not a mapping with name, email and password.'] if __forgejo_entry is not mapping else [
+           ('has unknown keys: ' ~ (__forgejo_entry | list | difference(__forgejo_admin_user_keys) | join(', '))
+            ~ '. Known keys: ' ~ (__forgejo_admin_user_keys | join(', ')) ~ '.')
+             if __forgejo_entry | list | difference(__forgejo_admin_user_keys) | length > 0 else '',
+           ("name must be a Forgejo user name of letters, digits and . _ - (got '"
+            ~ __forgejo_entry.name | default('') ~ "').")
+             if not (__forgejo_entry.name | default('') is string
+                     and __forgejo_entry.name | default('') is match('^[A-Za-z0-9][A-Za-z0-9._-]{0,39}\Z')) else '',
+           ("email must be an e-mail address (got '" ~ __forgejo_entry.email | default('') ~ "').")
+             if not (__forgejo_entry.email | default('') is string
+                     and __forgejo_entry.email | default('') is match('^[^@\s]+@[^@\s]+\Z')) else '',
+           'needs password (from the vault), at least 8 characters (MIN_PASSWORD_LENGTH).'
+             if not (__forgejo_entry.password | default('') is string
+                     and __forgejo_entry.password | default('') | length >= 8) else '',
+           'admin and must_change_password must be true or false.'
+             if [__forgejo_entry.admin | default(true), __forgejo_entry.must_change_password | default(true)]
+                | reject('boolean') | list | length > 0 else '',
+           'name appears more than once in forgejo_admin_users (Forgejo compares user names without case).'
+             if __forgejo_entry.name | default('') is string
+                and forgejo_admin_users | select('mapping') | map(attribute='name', default='')
+                    | select('string') | map('lower')
+                    | select('equalto', __forgejo_entry.name | default('') | lower) | list | length > 1 else ''
+         ]) | select | list }}
+    __forgejo_admin_user_keys: ['name', 'email', 'password', 'admin', 'must_change_password']
+  loop: '{{ range(forgejo_admin_users | length) | list }}'
+  loop_control:
+    loop_var: __forgejo_index
+    label: >-
+      {{ forgejo_admin_users[__forgejo_index].name | default('(no name)')
+         if forgejo_admin_users[__forgejo_index] is mapping else '(not a mapping)' }}
+  when: forgejo_enabled | bool
+  tags:
+    - always
+
+- name: Main | Validate the Actions runners
+  ansible.builtin.assert:
+    that:
+      - __forgejo_errors | length == 0
+    fail_msg: 'forgejo_actions_runners entry {{ __forgejo_index }}: {{ __forgejo_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __forgejo_entry: '{{ forgejo_actions_runners[__forgejo_index] }}'
+    __forgejo_secrets: >-
+      {{ forgejo_actions_runners | select('mapping') | map(attribute='secret', default='')
+         | select('string') | map('lower') | list }}
+    __forgejo_errors: >-
+      {{ (['is not a mapping with name and secret.'] if __forgejo_entry is not mapping else [
+           'needs forgejo_actions_enabled: true.' if not forgejo_actions_enabled | bool else '',
+           ('has unknown keys: ' ~ (__forgejo_entry | list | difference(__forgejo_runner_keys) | join(', '))
+            ~ '. Known keys: ' ~ (__forgejo_runner_keys | join(', ')) ~ '.')
+             if __forgejo_entry | list | difference(__forgejo_runner_keys) | length > 0 else '',
+           ("name must be up to 255 characters of letters, digits and . _ - other than '.' and '..' (got '"
+            ~ __forgejo_entry.name | default('') ~ "').")
+             if not (__forgejo_entry.name | default('') is string
+                     and __forgejo_entry.name | default('') is match('^[A-Za-z0-9._-]{1,255}\Z')
+                     and __forgejo_entry.name | default('') not in ['.', '..']) else '',
+           'name appears more than once in forgejo_actions_runners.'
+             if forgejo_actions_runners | select('mapping') | map(attribute='name', default='')
+                | select('equalto', __forgejo_entry.name | default('')) | list | length > 1 else '',
+           'secret must be 40 hexadecimal characters (from the vault, e.g. `openssl rand -hex 20`).'
+             if not (__forgejo_entry.secret | default('') is string
+                     and __forgejo_entry.secret | default('') is match('^[0-9a-fA-F]{40}\Z')) else '',
+           ('the first 16 characters of secret identify the runner and must differ from those of every other '
+            ~ 'runner.')
+             if __forgejo_entry.secret | default('') is string
+                and __forgejo_entry.secret | default('') | length >= 16
+                and __forgejo_secrets | map('regex_replace', '^(.{16}).*$', '\\1')
+                    | select('equalto', (__forgejo_entry.secret | lower)[:16]) | list | length > 1 else '',
+           ("scope must be '', an owner or owner/repository (got '" ~ __forgejo_entry.scope | default('') ~ "').")
+             if not (__forgejo_entry.scope | default('') is string
+                     and __forgejo_entry.scope | default('') is match('^([A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?)?\Z'))
+             else '',
+           'labels must be a list of labels without commas or whitespace.'
+             if not (__forgejo_entry.labels | default([]) is sequence
+                     and __forgejo_entry.labels | default([]) is not string
+                     and __forgejo_entry.labels | default([]) | reject('string') | list | length == 0
+                     and __forgejo_entry.labels | default([]) | select('search', '[,\s]') | list | length == 0
+                     and __forgejo_entry.labels | default([]) | select('equalto', '') | list | length == 0)
+             else ''
+         ]) | select | list }}
+    __forgejo_runner_keys: ['name', 'secret', 'scope', 'labels']
+  loop: '{{ range(forgejo_actions_runners | length) | list }}'
+  loop_control:
+    loop_var: __forgejo_index
+    label: >-
+      {{ forgejo_actions_runners[__forgejo_index].name | default('(no name)')
+         if forgejo_actions_runners[__forgejo_index] is mapping else '(not a mapping)' }}
+  when: forgejo_enabled | bool
+  tags:
+    - always
+
+- name: Main | Validate the extra configuration
+  ansible.builtin.assert:
+    that:
+      - __forgejo_errors | trim | length == 0
+    fail_msg: '{{ __forgejo_errors | trim }}'
+    quiet: true
+  vars:
+    __forgejo_errors: >-
+      {% if forgejo_config_extra is not mapping
+            or forgejo_config_extra.values() | reject('mapping') | list | length > 0 %}
+      forgejo_config_extra must be a mapping of section to a mapping of keys.
+      {% else %}
+      {% for section, keys in forgejo_config_extra.items() %}
+      {% if section is not match('^[A-Za-z0-9._-]+\Z') %}
+      forgejo_config_extra section names must be letters, digits and . _ - (got {{ section }}).
+      {% endif %}
+      {% if keys | list | map('upper') | intersect(__forgejo_reserved_config[section] | default([])) | length > 0 %}
+      forgejo_config_extra must not set {{ section }}:
+      {{ keys | list | map('upper') | intersect(__forgejo_reserved_config[section]) | join(', ') }}
+      (the role sets them from its variables and secret files).
+      {% endif %}
+      {% if keys | list | reject('match', '^[A-Za-z0-9_-]+\Z') | list | length > 0
+            or keys.values() | reject('string') | reject('number') | reject('boolean') | list | length > 0
+            or keys.values() | map('string') | select('search', '[\r\n]') | list | length > 0 %}
+      forgejo_config_extra {{ section }} must have keys of letters, digits and _ - and single-line
+      values (strings, numbers or booleans).
+      {% endif %}
+      {% endfor %}
+      {% endif %}
+  when: forgejo_enabled | bool
+  tags:
+    - always
+
+# Before any change: the role never takes over an account it did not
+# create, so an existing user of that name has to live in the work
+# directory already (the package's forgejo user does)
+# The locked package account logs in with keys only through PAM: read the
+# effective sshd settings before any change
+- name: Main | Read the sshd settings (package account)
+  ansible.builtin.command:
+    argv: [sshd, -T]
+  register: __forgejo_sshd_settings
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - forgejo_enabled | bool
+    - forgejo_install_method == 'package'
+    - forgejo_ssh_mode == 'openssh'
+    - not forgejo_ssh_unlock_account | bool
+  tags:
+    - always
+
+- name: Main | Assert sshd accepts key logins of the locked package account
+  ansible.builtin.assert:
+    that:
+      - __forgejo_sshd_settings.rc | default(1) == 0
+      - "'usepam yes' in (__forgejo_sshd_settings.stdout_lines | default([]) | map('lower') | list)"
+    fail_msg: >-
+      {% if __forgejo_sshd_settings.rc | default(1) != 0 %}Reading the sshd settings with `sshd -T` failed
+      ({{ __forgejo_sshd_settings.msg | default(__forgejo_sshd_settings.stderr | default('')) | trim }}):
+      the package method with forgejo_ssh_mode 'openssh' needs the system SSH daemon installed and
+      configured before this role.{% else %}The system sshd runs with UsePAM no: it refuses key logins
+      to the locked forgejo account of the package.{% endif %}
+      Either run sshd with UsePAM yes (marcstraube.common.openssh: openssh_server_use_pam: true)
+      or set forgejo_ssh_unlock_account: true, which replaces the lock with '*'.
+    quiet: true
+  when:
+    - forgejo_enabled | bool
+    - forgejo_install_method == 'package'
+    - forgejo_ssh_mode == 'openssh'
+    - not forgejo_ssh_unlock_account | bool
+  tags:
+    - always
+
+- name: Main | Look up the service user
+  ansible.builtin.getent:
+    database: passwd
+    key: '{{ __forgejo_user }}'
+    fail_key: false
+  when: forgejo_enabled | bool
+  tags:
+    - always
+
+- name: Main | Assert an existing service user belongs to Forgejo
+  ansible.builtin.assert:
+    that:
+      - __forgejo_passwd is none or __forgejo_passwd[4] == __forgejo_work_dir
+    fail_msg: >-
+      The user {{ __forgejo_user }} exists with the home directory
+      {{ __forgejo_passwd[4] | default('') }}, not {{ __forgejo_work_dir }}: it belongs to
+      something else. Set forgejo_user (and forgejo_group) to a free name, or move the
+      existing account out of the way.
+    quiet: true
+  vars:
+    __forgejo_passwd: "{{ ansible_facts['getent_passwd'][__forgejo_user] | default(none) }}"
+  when: forgejo_enabled | bool
+  tags:
+    - always
+
+- name: Main | Import backup tasks
+  ansible.builtin.import_tasks: backup.yml
+  when: forgejo_enabled | bool
+  tags:
+    - forgejo
+    - forgejo:backup
+
+- name: Main | Import download tasks
+  ansible.builtin.import_tasks: download.yml
+  when:
+    - forgejo_enabled | bool
+    - forgejo_install_method == 'binary'
+  tags:
+    - forgejo
+    - forgejo:install
+
+- name: Main | Import update tasks
+  ansible.builtin.import_tasks: update.yml
+  when: forgejo_enabled | bool
+  tags:
+    - forgejo
+    - forgejo:install
+
+- name: Main | Import install tasks
+  ansible.builtin.import_tasks: install.yml
+  when: forgejo_enabled | bool
+  tags:
+    - forgejo
+    - forgejo:install
+
+- name: Main | Import database tasks
+  ansible.builtin.import_tasks: database.yml
+  when:
+    - forgejo_enabled | bool
+    - forgejo_db_create | bool
+    - __forgejo_db_local | bool
+  tags:
+    - forgejo
+    - forgejo:database
+
+- name: Main | Import configure tasks
+  ansible.builtin.import_tasks: configure.yml
+  when: forgejo_enabled | bool
+  tags:
+    - forgejo
+    - forgejo:configure
+
+- name: Main | Import service tasks
+  ansible.builtin.import_tasks: service.yml
+  when: forgejo_enabled | bool
+  tags:
+    - forgejo
+    - forgejo:service
+
+- name: Main | Import accounts tasks
+  ansible.builtin.import_tasks: accounts.yml
+  when:
+    - forgejo_enabled | bool
+    - forgejo_admin_users | length > 0
+  tags:
+    - forgejo
+    - forgejo:accounts
+
+- name: Main | Import actions tasks
+  ansible.builtin.import_tasks: actions.yml
+  when:
+    - forgejo_enabled | bool
+    - forgejo_actions_runners | length > 0
+  tags:
+    - forgejo
+    - forgejo:actions

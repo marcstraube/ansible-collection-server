@@ -1,0 +1,83 @@
+---
+# Registers the runners of forgejo_actions_runners with
+# `forgejo forgejo-cli actions register`, which creates a runner or
+# updates an existing one (the first 16 characters of the secret identify
+# it). A state file per runner holds a digest of its settings, so only new
+# or changed runners register again; the restore of a backup set removes
+# the state files.
+
+- name: Actions | Create the runner state directory
+  ansible.builtin.file:
+    path: '{{ __forgejo_runners_state_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Actions | Read the runner states
+  ansible.builtin.slurp:
+    src: '{{ __forgejo_runners_state_dir }}/{{ item.name }}'
+  loop: '{{ forgejo_actions_runners }}'
+  loop_control:
+    label: '{{ item.name }}'
+  register: __forgejo_runner_states
+  failed_when: false
+  no_log: true
+
+# Digest over name, secret, scope and labels; never the secret itself
+- name: Actions | Set the runners to register
+  ansible.builtin.set_fact:
+    __forgejo_runner_digests: >-
+      {{ dict(forgejo_actions_runners | map(attribute='name')
+              | zip(forgejo_actions_runners
+                    | map('ansible.builtin.to_json', sort_keys=true) | map('hash', 'sha256'))) }}
+  no_log: true
+
+# The secret goes over standard input, without a newline: Forgejo checks
+# it byte for byte
+- name: Actions | Register the new and changed runners
+  ansible.builtin.command:
+    argv: >-
+      {{ __forgejo_cli
+         + ['forgejo-cli', 'actions', 'register', '--secret-stdin=-', '--name', item.0.name,
+            '--scope', item.0.scope | default('')]
+         + (['--labels', item.0.labels | join(',')] if item.0.labels | default([]) | length > 0
+            else ['--keep-labels']) }}
+    stdin: '{{ item.0.secret }}'
+    stdin_add_newline: false
+  loop: '{{ forgejo_actions_runners | zip(__forgejo_runner_states.results) | list }}'
+  loop_control:
+    label: '{{ item.0.name }}'
+  when: >-
+    (item.1.content | default('') | b64decode | trim) != __forgejo_runner_digests[item.0.name]
+  register: __forgejo_runner_register
+  changed_when: true
+  failed_when: false
+  no_log: true
+
+- name: Actions | Assert the runners were registered
+  ansible.builtin.assert:
+    that:
+      - __forgejo_failed | length == 0
+    fail_msg: >-
+      Registering the Forgejo runners failed:
+      {% for result in __forgejo_failed %}{{ result.item.0.name }}: {{ result.stderr | default('') }}
+      {% endfor %}
+    quiet: true
+  vars:
+    __forgejo_failed: >-
+      {{ __forgejo_runner_register.results | default([]) | selectattr('rc', 'defined')
+         | rejectattr('rc', 'equalto', 0) | list }}
+
+- name: Actions | Write the runner states
+  ansible.builtin.copy:
+    content: "{{ __forgejo_runner_digests[item.0.name] }}\n"
+    dest: '{{ __forgejo_runners_state_dir }}/{{ item.0.name }}'
+    owner: root
+    group: root
+    mode: '0600'
+  loop: '{{ forgejo_actions_runners | zip(__forgejo_runner_register.results) | list }}'
+  loop_control:
+    label: '{{ item.0.name }}'
+  when: item.1 is not skipped
+  no_log: true

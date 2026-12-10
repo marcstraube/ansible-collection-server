@@ -1,0 +1,12 @@
+{{ ansible_managed | comment }}
+
+[Unit]
+Description=Forgejo backup set
+Documentation=https://forgejo.org/docs/latest/admin/upgrade/
+
+[Service]
+Type=oneshot
+ExecStart={{ __forgejo_backup_script }} scheduled
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=forgejo-backup

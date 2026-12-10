@@ -1,0 +1,153 @@
+---
+# One instance per combination: binary or package method, PostgreSQL,
+# MariaDB or SQLite, the system SSH daemon with both key methods or the
+# built-in SSH server (rocky-10); the package instance logs in over the
+# system sshd with the locked package account. The binary instances
+# converge the previous release;
+# a check run with the role default follows (a version change in check
+# mode); side_effect updates them to the role default and restores the
+# pre-update set with a downgrade. The package instance (Arch Linux) restores a
+# scheduled set.
+driver:
+  name: podman
+platforms:
+  - name: forgejo-archlinux
+    image: docker.io/marcstraube/archlinux-ansible:latest
+    pre_build_image: true
+    command: /usr/lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k
+      /tmp: rw,nosuid,nodev
+  - name: forgejo-archlinux-package
+    image: docker.io/marcstraube/archlinux-ansible:latest
+    pre_build_image: true
+    command: /usr/lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k
+      /tmp: rw,nosuid,nodev
+  - name: forgejo-debian-trixie
+    image: docker.io/geerlingguy/docker-debian13-ansible:latest
+    pre_build_image: true
+    command: /lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k
+      /tmp: rw,nosuid,nodev
+  - name: forgejo-rocky-9
+    image: docker.io/geerlingguy/docker-rockylinux9-ansible:latest
+    pre_build_image: true
+    command: /usr/lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k
+      /tmp: rw,nosuid,nodev
+  - name: forgejo-rocky-10
+    image: docker.io/geerlingguy/docker-rockylinux10-ansible:latest
+    pre_build_image: true
+    command: /usr/lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k
+      /tmp: rw,nosuid,nodev
+provisioner:
+  name: ansible
+  playbooks:
+    prepare: prepare.yml
+    converge: converge.yml
+    side_effect: side_effect.yml
+    verify: verify.yml
+  inventory:
+    group_vars:
+      all:
+        # Shared by prepare, converge, side_effect and verify
+        forgejo_enabled: true
+        forgejo_domain: 'forgejo.example.com'
+        # Test secrets only, never use them elsewhere
+        forgejo_secret_key: 'molecule-secret-key-not-for-production-0001'  # pragma: allowlist secret
+        forgejo_internal_token: 'molecule-internal-token-not-for-production-01'  # pragma: allowlist secret
+        forgejo_jwt_secret: 'molecule-jwt-secret-not-for-production-0001'  # pragma: allowlist secret
+        forgejo_lfs_jwt_secret: 'molecule-lfs-secret-not-for-production-0001'  # pragma: allowlist secret
+        forgejo_db_password: 'molecule-db-password-not-for-production'  # pragma: allowlist secret
+        forgejo_lfs_enabled: true
+        forgejo_admin_users:
+          - name: 'molecule-admin'
+            email: 'admin@forgejo.example.com'
+            password: 'molecule-admin-password'  # pragma: allowlist secret
+            must_change_password: false
+        forgejo_actions_enabled: true
+        forgejo_actions_runners:
+          - name: 'molecule-runner'
+            secret: '6d6f6c6563756c65000000000000000000000001'  # pragma: allowlist secret
+            labels: ['docker']
+        # side_effect writes two scheduled sets, verify expects one
+        forgejo_backup_keep: 1
+        # The release before the role default, converged first and updated
+        # by side_effect
+        __molecule_previous_version: '15.0.11'
+        __molecule_previous_checksum:
+          amd64: 'sha256:17b59b5f8a8f968126b7a6fcc1d45d9531228dbf293f172cf5565d2e72e999a3'
+          arm64: 'sha256:897629ce7723b46620004ae2e7b2ff21917efd24e9a2d2f02b77888e867e4af5'
+        # Database servers of the instances that use one
+        postgresql_ssl_enabled: false
+        postgresql_firewalld_enabled: false
+        postgresql_shared_buffers: '64MB'
+        postgresql_effective_cache_size: '128MB'
+        postgresql_lc_messages: 'en_US.UTF-8'
+        postgresql_lc_monetary: 'en_US.UTF-8'
+        postgresql_lc_numeric: 'en_US.UTF-8'
+        postgresql_lc_time: 'en_US.UTF-8'
+        mariadb_repo: 'distro'
+        mariadb_version: '11.8'
+        mariadb_arch_package: 'mariadb'
+    host_vars:
+      forgejo-archlinux:
+        ansible_python_interpreter: /usr/bin/python
+        forgejo_db_type: 'postgresql'
+      forgejo-archlinux-package:
+        ansible_python_interpreter: /usr/bin/python
+        forgejo_install_method: 'package'
+        forgejo_db_type: 'sqlite'
+        # Git over the system sshd with the locked package account
+      forgejo-debian-trixie:
+        ansible_python_interpreter: /usr/bin/python3
+        forgejo_db_type: 'mariadb'
+        forgejo_ssh_keys_method: 'command'
+      forgejo-rocky-9:
+        ansible_python_interpreter: /usr/bin/python3
+        forgejo_db_type: 'postgresql'
+        # Update and restore with LFS off (upstream default), where the
+        # doctor check 'Garbage collect LFS' reports ERROR
+        forgejo_lfs_enabled: false
+      forgejo-rocky-10:
+        ansible_python_interpreter: /usr/bin/python3
+        forgejo_db_type: 'sqlite'
+        forgejo_http_socket_enabled: true
+        forgejo_ssh_mode: 'builtin'
+  config_options:
+    defaults:
+      allow_broken_conditionals: true
+verifier:
+  name: ansible
+scenario:
+  test_sequence:
+    - dependency
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - check
+    - side_effect
+    - verify
+    - destroy
