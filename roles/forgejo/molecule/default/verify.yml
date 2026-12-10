@@ -445,28 +445,66 @@
         - not __molecule_binary | bool
         - forgejo_ssh_mode | default('openssh') == 'openssh'
 
-    - name: Verify | Push and clone over SSH
-      ansible.builtin.shell:
-        cmd: |
-          set -euo pipefail
-          rm -rf /tmp/molecule-ssh /tmp/molecule-ssh-clone
-          mkdir /tmp/molecule-ssh
-          cd /tmp/molecule-ssh
-          {{ __molecule_git }} init -q
-          echo ssh > README
-          {{ __molecule_git }} add README
-          {{ __molecule_git }} commit -q -m ssh
-          {{ __molecule_git }} push -q "$URL" main
-          git clone -q "$URL" /tmp/molecule-ssh-clone
-          cat /tmp/molecule-ssh-clone/README
-        executable: /bin/bash
-      environment:
-        URL: 'ssh://{{ __molecule_user }}@127.0.0.1:{{ __molecule_ssh_port }}/{{ __molecule_admin }}/molecule-ssh.git'
-        GIT_SSH_COMMAND: >-
-          ssh -i /root/.ssh/molecule_forgejo -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
-          -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
-      register: __molecule_ssh_git
-      changed_when: true
+    - name: Verify | Push and clone over SSH, with diagnostics on failure
+      block:
+        - name: Verify | Push and clone over SSH
+          ansible.builtin.shell:
+            cmd: |
+              set -euo pipefail
+              rm -rf /tmp/molecule-ssh /tmp/molecule-ssh-clone
+              mkdir /tmp/molecule-ssh
+              cd /tmp/molecule-ssh
+              {{ __molecule_git }} init -q
+              echo ssh > README
+              {{ __molecule_git }} add README
+              {{ __molecule_git }} commit -q -m ssh
+              {{ __molecule_git }} push -q "$URL" main
+              git clone -q "$URL" /tmp/molecule-ssh-clone
+              cat /tmp/molecule-ssh-clone/README
+            executable: /bin/bash
+          environment:
+            URL: >-
+              ssh://{{ __molecule_user }}@127.0.0.1:{{ __molecule_ssh_port }}/{{ __molecule_admin }}/molecule-ssh.git
+            GIT_SSH_COMMAND: >-
+              ssh -i /root/.ssh/molecule_forgejo -o IdentitiesOnly=yes -o StrictHostKeyChecking=no
+              -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
+          register: __molecule_ssh_git
+          changed_when: true
+      rescue:
+        # The push hides the reason of a refused login; collect it before the
+        # test fails
+        - name: Verify | Collect the SSH diagnostics
+          ansible.builtin.shell:
+            cmd: |
+              set -u -o pipefail
+              home=$(getent passwd "$USER_NAME" | cut -d: -f6)
+              echo "== passwd / shadow state"
+              getent passwd "$USER_NAME"
+              passwd -S "$USER_NAME" 2>&1 || true
+              echo "== home and .ssh"
+              ls -ld "$home" "$home/.ssh" "$home/.ssh/authorized_keys" 2>&1
+              cut -c1-160 "$home/.ssh/authorized_keys" 2>&1
+              echo "== ssh -vvv"
+              ssh -vvv -i /root/.ssh/molecule_forgejo -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+                -o UserKnownHostsFile=/dev/null -o BatchMode=yes -p "$PORT" "$USER_NAME@127.0.0.1" 2>&1 | tail -60
+              echo "== sshd and forgejo journal"
+              journalctl --no-pager -n 80 -u sshd -u ssh -u forgejo 2>&1
+              echo "== sshd -T"
+              sshd -T 2>&1 | grep -i -E \
+                '^(usepam|strictmodes|authorizedkeysfile|pubkeyauthentication|allow|deny|maxstartups)'
+            executable: /bin/bash
+          environment:
+            USER_NAME: '{{ __molecule_user }}'
+            PORT: '{{ __molecule_ssh_port }}'
+          register: __molecule_ssh_diag
+          changed_when: false
+          failed_when: false
+
+        - name: Verify | Fail with the SSH diagnostics
+          ansible.builtin.fail:
+            msg: >-
+              {{ [ansible_failed_result.stderr | default(ansible_failed_result.msg | default(''))]
+                 + __molecule_ssh_diag.stdout_lines }}
 
     - name: Verify | Assert the SSH clone holds the pushed commit
       ansible.builtin.assert:
