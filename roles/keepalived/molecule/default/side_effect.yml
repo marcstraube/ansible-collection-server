@@ -1,0 +1,357 @@
+---
+# Validation, reload and the targeted package update. The failover tests
+# follow in verify.yml.
+
+- name: Side Effect — Validation
+  hosts: all
+  gather_facts: true
+
+  vars_files:
+    - vars/converge.yml
+
+  vars:
+    __test_instance: '{{ __test_instances | first }}'
+    __test_short_keys:
+      - id: 1
+        secret: 'too-short'  # pragma: allowlist secret
+    __test_auth_keys:
+      - id: 1
+        secret: 'hex:000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'  # pragma: allowlist secret
+    # One case per check: key, settings, expected part of the message
+    __side_effect_cases:
+      - key: 'duplicate_name'
+        vars:
+          keepalived_instances: "{{ __test_instances + [__test_instance | combine({'virtual_router_id': 52})] }}"
+        message: 'name appears more than once in keepalived_instances'
+      - key: 'duplicate_router_id'
+        vars:
+          keepalived_instances: "{{ __test_instances + [__test_instance | combine({'name': 'VI_OTHER'})] }}"
+        message: 'virtual_router_id 51 is used more than once on eth0'
+      - key: 'priority_owner'
+        vars:
+          keepalived_instances: "{{ [__test_instance | combine({'priority': 255})] }}"
+        message: 'priority must be a number from 1 to 254'
+      - key: 'invalid_address'
+        vars:
+          keepalived_instances: "{{ [__test_instance | combine({'virtual_ipaddresses': ['192.0.2.300/24']})] }}"
+        message: 'virtual_ipaddresses must be IPv4 or IPv6 addresses'
+      - key: 'mixed_families'
+        vars:
+          keepalived_instances: >-
+            {{ [__test_instance | combine({'virtual_ipaddresses': ['192.0.2.100/32', '2001:db8::100/128']})] }}
+        message: 'virtual_ipaddresses must all be of one address family'
+      - key: 'vip_is_source'
+        vars:
+          keepalived_instances: >-
+            {{ [__test_instance | combine({'virtual_ipaddresses': [__test_instance.unicast_src_ip ~ '/32']})] }}
+        message: 'virtual_ipaddresses must not contain unicast_src_ip or a unicast peer'
+      - key: 'numeric_minimum'
+        vars:
+          keepalived_packages_minimum: "{{ {ansible_facts['os_family']: 2.4} }}"
+        message: 'keepalived_packages_minimum needs quoted version strings per platform'
+      - key: 'source_among_peers'
+        vars:
+          keepalived_instances: >-
+            {{ [__test_instance | combine({'unicast_peers': __test_instance.unicast_peers
+                                                            + [__test_instance.unicast_src_ip]})] }}
+        message: 'unicast_src_ip must not be one of the unicast_peers'
+      - key: 'peers_without_source'
+        vars:
+          keepalived_instances: >-
+            {{ [__test_instance | dict2items | rejectattr('key', 'equalto', 'unicast_src_ip') | items2dict] }}
+        message: 'unicast_src_ip is required with unicast_peers'
+      - key: 'own_interface_tracked'
+        vars:
+          keepalived_instances: "{{ [__test_instance | combine({'track_interfaces': ['eth0']})] }}"
+        message: 'track_interfaces must not list the interface of the instance'
+      - key: 'unknown_script'
+        vars:
+          keepalived_instances: "{{ [__test_instance | combine({'track_scripts': ['chk_missing']})] }}"
+        message: 'unknown: chk_missing'
+      - key: 'unknown_process'
+        vars:
+          keepalived_instances: "{{ [__test_instance | combine({'track_processes': ['missing']})] }}"
+        message: 'track_processes must be a list of names from keepalived_track_processes (unknown: missing)'
+      - key: 'short_key'
+        vars:
+          keepalived_instances: >-
+            {{ [__test_instance | combine({'auth_hmac': {'keys': __test_short_keys,
+                                                          'active_key': 1}})] }}
+        message: 'auth_hmac.keys secrets must be 32 to 64 bytes'
+      - key: 'unknown_active_key'
+        vars:
+          keepalived_instances: >-
+            {{ [__test_instance | combine({'auth_hmac': {'keys': __test_auth_keys,
+                                                          'active_key': 2}})] }}
+        message: 'auth_hmac.active_key must be the id of one of the keys'
+      - key: 'invalid_mode'
+        vars:
+          keepalived_instances: >-
+            {{ [__test_instance | combine({'auth_hmac': {'keys': __test_auth_keys,
+                                                          'active_key': 1, 'mode': 'strict'}})] }}
+        message: "auth_hmac.mode must be 'enforce', 'permissive' or 'receive-only'"
+      - key: 'relative_script'
+        vars:
+          keepalived_scripts: "{{ [__test_scripts[0] | combine({'script': 'check-molecule-app'})] }}"
+        message: 'script must be a command line starting with an absolute path'
+      - key: 'script_file_twice'
+        vars:
+          keepalived_script_files: "{{ [__test_script_files[0] | combine({'src': '/etc/hostname'})] }}"
+        message: 'needs either content or src, not both'
+    # auth_hmac on a platform whose package is older than 2.4.2 (all but
+    # Arch Linux today); the version check runs before the package task
+    __side_effect_version_case:
+      key: 'auth_hmac_version'
+      vars:
+        keepalived_instances: >-
+          {{ [__test_instance | combine({'auth_hmac': {'keys': __test_auth_keys,
+                                                        'active_key': 1}})] }}
+      message: 'needs keepalived 2.4.2 or newer'
+    __side_effect_all_cases: >-
+      {{ __side_effect_cases
+         + ([__side_effect_version_case] if ansible_facts['os_family'] != 'Archlinux' else []) }}
+
+  tasks:
+    - name: Side Effect | Stat the configuration before the invalid runs
+      ansible.builtin.stat:
+        path: /etc/keepalived/keepalived.conf
+      register: __side_effect_config_before
+
+    - name: Side Effect | Run every validation case
+      ansible.builtin.include_tasks: tasks/validation_case.yml
+      loop: '{{ __side_effect_all_cases }}'
+      loop_control:
+        loop_var: __case
+        label: '{{ __case.key }}'
+
+    - name: Side Effect | Assert every invalid run failed with its own message
+      ansible.builtin.assert:
+        that:
+          - __side_effect_failures[item.key] is defined
+          - item.message in __side_effect_failures[item.key]
+        fail_msg: >-
+          Case {{ item.key }} did not fail with '{{ item.message }}':
+          {{ __side_effect_failures[item.key] | default('no failure') }}
+        quiet: true
+      loop: '{{ __side_effect_all_cases }}'
+      loop_control:
+        label: '{{ item.key }}'
+
+    - name: Side Effect | Stat the configuration after the invalid runs
+      ansible.builtin.stat:
+        path: /etc/keepalived/keepalived.conf
+      register: __side_effect_config_after
+
+    - name: Side Effect | Assert the invalid runs left the configuration alone
+      ansible.builtin.assert:
+        that:
+          - __side_effect_config_after.stat.checksum == __side_effect_config_before.stat.checksum
+        fail_msg: 'An invalid run changed keepalived.conf'
+        quiet: true
+
+- name: Side Effect — Reload
+  hosts: all
+  gather_facts: true
+
+  vars_files:
+    - vars/converge.yml
+
+  tasks:
+    - name: Side Effect | Read the main PID before the change
+      ansible.builtin.command:
+        argv: [systemctl, show, --property=MainPID, --value, keepalived]
+      register: __side_effect_pid_before
+      changed_when: false
+
+    - name: Side Effect | Read the addresses before the change
+      ansible.builtin.command:
+        argv: [ip, -4, -o, addr, show, dev, eth0]
+      register: __side_effect_addr_before
+      changed_when: false
+
+    - name: Side Effect | Include keepalived role with another router ID  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        keepalived_router_id: '{{ inventory_hostname }}-reloaded'
+
+    - name: Side Effect | Run the handlers
+      ansible.builtin.meta: flush_handlers
+
+    - name: Side Effect | Read the main PID after the change
+      ansible.builtin.command:
+        argv: [systemctl, show, --property=MainPID, --value, keepalived]
+      register: __side_effect_pid_after
+      changed_when: false
+
+    - name: Side Effect | Read the reloads in the journal
+      ansible.builtin.command:
+        argv: [journalctl, --unit=keepalived, --output=cat, --no-pager]
+      register: __side_effect_journal
+      changed_when: false
+
+    - name: Side Effect | Read the addresses after the change
+      ansible.builtin.command:
+        argv: [ip, -4, -o, addr, show, dev, eth0]
+      register: __side_effect_addr_after
+      changed_when: false
+
+    - name: Side Effect | Assert the change reloaded keepalived without a restart
+      ansible.builtin.assert:
+        that:
+          - __side_effect_pid_after.stdout == __side_effect_pid_before.stdout
+          - "'Reloading' in __side_effect_journal.stdout"
+          - ((__test_vip ~ '/') in __side_effect_addr_after.stdout)
+            == ((__test_vip ~ '/') in __side_effect_addr_before.stdout)
+        fail_msg: >-
+          Expected a reload without a restart and without a move of the address: PID
+          {{ __side_effect_pid_before.stdout }} -> {{ __side_effect_pid_after.stdout }}, reload in the
+          journal: {{ 'Reloading' in __side_effect_journal.stdout }}, address held before:
+          {{ (__test_vip ~ '/') in __side_effect_addr_before.stdout }}, after:
+          {{ (__test_vip ~ '/') in __side_effect_addr_after.stdout }}
+        quiet: true
+
+- name: Side Effect — Restore the settings
+  ansible.builtin.import_playbook: converge.yml
+
+- name: Side Effect — Roll back
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __side_effect_version: >-
+      {{ ((__side_effect_pkg.epoch ~ ':')
+          if ((__side_effect_pkg.epoch | default('', true) | string) not in ['', 'None', '0']) else '')
+         ~ (__side_effect_pkg.version | default(''))
+         ~ (('-' ~ __side_effect_pkg.release) if (__side_effect_pkg.release | default('', true)) else '') }}
+    __side_effect_pkg: "{{ ansible_facts['packages']['keepalived'] | default([{}]) | first }}"
+
+  tasks:
+    - name: Side Effect | Gather package facts before the rollback
+      ansible.builtin.package_facts:
+
+    - name: Side Effect | Record the current package version
+      ansible.builtin.set_fact:
+        __side_effect_version_current: '{{ __side_effect_version }}'
+
+    # Debian: policy-rc.d keeps the maintainer scripts from restarting
+    # keepalived, so only the role can restart it.
+    - name: Side Effect | Block service restarts by packages (Debian)
+      ansible.builtin.copy:
+        content: "#!/bin/sh\nexit 101\n"
+        dest: /usr/sbin/policy-rc.d
+        owner: root
+        group: root
+        mode: '0755'
+      when: ansible_facts['os_family'] == 'Debian'
+
+    # The EL AppStream keeps the older builds of a release. When the
+    # repository holds only one build, dnf reports that the lowest version
+    # is installed and nothing is rolled back. Debian Trixie and Arch Linux
+    # carry one version.
+    - name: Side Effect | Roll the keepalived package back (RedHat)
+      ansible.builtin.command:
+        argv: [dnf, downgrade, -y, keepalived]
+      register: __side_effect_downgrade
+      changed_when: >-
+        'lowest version already installed'
+        not in (__side_effect_downgrade.stdout ~ __side_effect_downgrade.stderr)
+      retries: 5
+      delay: 10
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    # Where nothing was rolled back, a reinstall replaces the binary of the
+    # running keepalived all the same: pacman never restarts a service,
+    # policy-rc.d keeps dpkg from it, the rpm scriptlet restarts it itself.
+    # The update run then has to restart keepalived exactly once in total.
+    - name: Side Effect | Mark the start of the update
+      ansible.builtin.file:
+        path: /var/tmp/molecule-keepalived-update
+        state: touch
+        mode: '0644'
+
+    - name: Side Effect | Reinstall keepalived to replace the running binary
+      ansible.builtin.command:
+        argv: >-
+          {{ {'Archlinux': ['pacman', '--sync', '--noconfirm', 'keepalived'],
+              'Debian': ['apt-get', 'install', '--reinstall', '--yes', 'keepalived'],
+              'RedHat': ['dnf', 'reinstall', '-y', 'keepalived']}[ansible_facts['os_family']] }}
+      changed_when: true
+      retries: 5
+      delay: 10
+      register: __side_effect_reinstall
+      until: __side_effect_reinstall is succeeded
+      when: __side_effect_downgrade is not changed
+
+- name: Side Effect — Minimum
+  hosts: all
+  gather_facts: true
+
+  vars_files:
+    - vars/converge.yml
+
+  vars:
+    __side_effect_version: >-
+      {{ ((__side_effect_pkg.epoch ~ ':')
+          if ((__side_effect_pkg.epoch | default('', true) | string) not in ['', 'None', '0']) else '')
+         ~ (__side_effect_pkg.version | default(''))
+         ~ (('-' ~ __side_effect_pkg.release) if (__side_effect_pkg.release | default('', true)) else '') }}
+    __side_effect_pkg: "{{ ansible_facts['packages']['keepalived'] | default([{}]) | first }}"
+
+  tasks:
+    - name: Side Effect | Gather package facts before the unmet minimum
+      ansible.builtin.package_facts:
+
+    - name: Side Effect | Record the rolled back package version
+      ansible.builtin.set_fact:
+        __side_effect_version_rolled_back: '{{ __side_effect_version }}'
+
+    # The pre-check runs before the package task, so a minimum the
+    # repository does not offer leaves the package in place.
+    - name: Side Effect | Run with a minimum the repository does not offer
+      block:
+        - name: Side Effect | Include keepalived role with an unmet minimum  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            keepalived_packages_state: 'latest'
+            keepalived_packages_minimum: "{{ {ansible_facts['os_family']: '99.0'} }}"
+      rescue:
+        - name: Side Effect | Record the minimum check failure
+          ansible.builtin.set_fact:
+            __side_effect_minimum_error: '{{ ansible_failed_result.msg | default("") }}'
+
+    - name: Side Effect | Gather package facts after the unmet minimum
+      ansible.builtin.package_facts:
+
+    - name: Side Effect | Assert the unmet minimum failed without a change
+      ansible.builtin.assert:
+        that:
+          - __side_effect_minimum_error is defined
+          - "'requires 99.0' in __side_effect_minimum_error"
+          - "'nothing was changed' in __side_effect_minimum_error"
+          - __side_effect_version == __side_effect_version_rolled_back
+        fail_msg: >-
+          A minimum of 99.0 did not fail before the update (error:
+          {{ __side_effect_minimum_error | default('none') }},
+          keepalived {{ __side_effect_version_rolled_back }} -> {{ __side_effect_version }})
+        quiet: true
+
+# On Debian the maintainer scripts may not restart keepalived; where the
+# rollback replaced the binary, the role restarts the running keepalived.
+- name: Side Effect — Update
+  ansible.builtin.import_playbook: converge.yml
+  vars:
+    keepalived_packages_state: 'latest'
+    keepalived_packages_minimum: '{{ __side_effect_version_current }}'
+
+- name: Side Effect — Clean up
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    - name: Side Effect | Allow service restarts by packages again (Debian)
+      ansible.builtin.file:
+        path: /usr/sbin/policy-rc.d
+        state: absent
+      when: ansible_facts['os_family'] == 'Debian'

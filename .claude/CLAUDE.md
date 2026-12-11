@@ -34,6 +34,7 @@ Full reference with YAML quoting rules: see infra project `.claude/CLAUDE.md`.
 | `activepieces`   | Activepieces workflow automation as a rootless Podman container |
 | `forgejo`        | Forgejo Git forge: LTS binary, backup, update, Actions runners  |
 | `forgejo_runner` | Forgejo Actions runner on rootless Podman or Docker             |
+| `keepalived`     | Floating addresses with keepalived (VRRP) and health checks     |
 | `wazuh_server`   | Wazuh all-in-one server (indexer, manager, dashboard)           |
 
 Every role ships with `<role>_enabled: false` in its defaults; the inventory

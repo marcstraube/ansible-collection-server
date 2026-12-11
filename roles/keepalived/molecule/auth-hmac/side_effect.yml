@@ -1,0 +1,19 @@
+---
+# A key dropped from the inventory leaves the host: the second key of the
+# two nodes that share their keys is removed, the first one stays active.
+- name: Side Effect — Key removal
+  hosts: all
+  gather_facts: true
+
+  vars_files:
+    - ../default/vars/converge.yml
+
+  tasks:
+    - name: Side Effect | Include keepalived role with the first key only  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        keepalived_instances: >-
+          {{ __test_instances
+             | map('combine', {'auth_hmac': {'keys': __test_keys[:1], 'active_key': 1}})
+             | list }}
