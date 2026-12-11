@@ -24,17 +24,40 @@
       Archlinux: '/run/mysqld/mysqld.sock'
       Debian: '/run/mysqld/mysqld.sock'
       RedHat: '/var/lib/mysql/mysql.sock'
-    # Readers of the scenario inventory: postfix_ro with the default tables,
-    # sogo_ro with the view only and UPDATE on its c_password column
+    # Readers of the scenario inventory: postfix_ro with the default tables
+    # (SELECT on the columns of the Postfix lookups, on the whole alias
+    # table), sogo_ro with the view only and UPDATE on its c_password column
     __verify_reader_checks:
       - {user: 'postfix_ro', query: 'SELECT count(*) AS n FROM mailbox', allowed: true}
       - {user: 'postfix_ro', query: 'SELECT count(*) AS n FROM alias_domain', allowed: true}
+      - {user: 'postfix_ro', query: '{{ __verify_postfix_lookup }}', allowed: true}
+      - {user: 'postfix_ro', query: 'SELECT password FROM mailbox', allowed: false}
+      - {user: 'postfix_ro', query: 'SELECT * FROM mailbox', allowed: false}
+      - {user: 'postfix_ro', query: 'SELECT description FROM domain', allowed: false}
+      - {user: 'postfix_ro', query: 'SELECT * FROM alias', allowed: true}
       - {user: 'postfix_ro', query: 'UPDATE mailbox SET name = name', allowed: false}
       - {user: 'postfix_ro', query: 'SELECT count(*) AS n FROM admin', allowed: false}
       - {user: 'sogo_ro', query: 'SELECT count(*) AS n FROM mailbox', allowed: false}
       - {user: 'sogo_ro', query: "DELETE FROM sogo_users WHERE c_uid = 'x'", allowed: false}
       - {user: 'sogo_ro', query: "UPDATE sogo_users SET c_password = c_password WHERE c_uid = 'x'", allowed: true}
       - {user: 'sogo_ro', query: "UPDATE sogo_users SET c_cn = c_cn WHERE c_uid = 'x'", allowed: false}
+    # virtual_mailbox_maps of the postfix role
+    __verify_postfix_lookup: >-
+      SELECT mailbox.maildir FROM mailbox
+      JOIN domain ON domain.domain = mailbox.domain
+      WHERE mailbox.username = 'alice@example.com' AND mailbox.active = '1' AND domain.active = '1'
+    # Columns with SELECT of postfix_ro (select_columns of the scenario inventory)
+    __verify_postfix_columns:
+      - 'alias_domain.active'
+      - 'alias_domain.alias_domain'
+      - 'alias_domain.target_domain'
+      - 'domain.active'
+      - 'domain.backupmx'
+      - 'domain.domain'
+      - 'mailbox.active'
+      - 'mailbox.domain'
+      - 'mailbox.maildir'
+      - 'mailbox.username'
     __verify_reader_passwords:
       postfix_ro: 'postfix-Reader-42'
       sogo_ro: 'sogo-Reader-42'
@@ -587,6 +610,49 @@
           {{ (__verify_grants_mariadb.query_result | default([[]]) | first | map('dict2items') | map('first')
               | map(attribute='value') | list) if postfixadmin_db_type == 'mariadb' else [] }}
 
+    # postfix_ro: SELECT on the columns of select_columns, table-level
+    # SELECT on alias only
+    - name: Verify | Read the SELECT privileges of postfix_ro (PostgreSQL)
+      community.postgresql.postgresql_query:
+        login_db: 'postfixadmin'
+        query: >-
+          SELECT c.relname || '.' || a.attname AS col FROM pg_attribute a
+          JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+          CROSS JOIN LATERAL aclexplode(a.attacl) x
+          WHERE n.nspname = 'public' AND x.privilege_type = 'SELECT' AND x.grantee = 'postfix_ro'::regrole
+          UNION ALL
+          SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+          CROSS JOIN LATERAL aclexplode(c.relacl) x
+          WHERE n.nspname = 'public' AND x.privilege_type = 'SELECT' AND x.grantee = 'postfix_ro'::regrole
+      become: true
+      become_user: postgres
+      register: __verify_postfix_privs_pg
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Verify | Read the SELECT privileges of postfix_ro (MariaDB)
+      ansible.mariadb.mariadb_query:
+        login_unix_socket: '{{ __verify_mariadb_sockets[ansible_facts["os_family"]] }}'
+        query: >-
+          SELECT CONCAT(table_name, '.', column_name) AS col FROM information_schema.column_privileges
+          WHERE grantee = %(grantee)s AND table_schema = 'postfixadmin' AND privilege_type = 'SELECT'
+          UNION ALL
+          SELECT table_name FROM information_schema.table_privileges
+          WHERE grantee = %(grantee)s AND table_schema = 'postfixadmin' AND privilege_type = 'SELECT'
+        named_args:
+          grantee: "'postfix_ro'@'localhost'"
+      register: __verify_postfix_privs_mariadb
+      when: postfixadmin_db_type == 'mariadb'
+
+    - name: Verify | Assert SELECT on the columns of select_columns
+      ansible.builtin.assert:
+        that:
+          - __verify_privs | map(attribute='col') | sort == (['alias'] + __verify_postfix_columns) | sort
+        fail_msg: '{{ __verify_privs | to_json }}'
+      vars:
+        __verify_privs: >-
+          {{ __verify_postfix_privs_pg.query_result if postfixadmin_db_type == 'postgresql'
+             else __verify_postfix_privs_mariadb.query_result | first }}
+
     - name: Verify | Try reads and writes as the read-only users (PostgreSQL)
       community.postgresql.postgresql_query:
         login_host: '127.0.0.1'
@@ -744,6 +810,29 @@
           ansible.builtin.assert:
             that:
               - __verify_failure is search('needs a TCP connection')
+            fail_msg: '{{ __verify_failure }}'
+
+    # A column of a table the reader does not list
+    - name: Verify | Run the role with select_columns outside the tables of a reader
+      block:
+        - name: Verify | Include postfixadmin role  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            postfixadmin_db_readers:
+              - name: 'postfix_ro'
+                password: 'postfix-Reader-42'
+                tables: ['domain']
+                select_columns: ['domain.domain', 'mailbox.username']
+
+        - name: Verify | Fail when the reader was accepted
+          ansible.builtin.fail:
+            msg: 'The role accepted select_columns of a table outside tables'
+      rescue:
+        - name: Verify | Assert the column outside the tables was reported
+          ansible.builtin.assert:
+            that:
+              - __verify_failure is search("'select_columns' and\s+'update_columns' list")
             fail_msg: '{{ __verify_failure }}'
 
     # config.local.php is written after these checks: it stays as it is

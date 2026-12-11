@@ -749,14 +749,26 @@ postfixadmin_db_readers:
 ### Database Privileges
 
 The user needs `SELECT` on `domain`, `mailbox`, `alias` and `alias_domain`.
-With these privileges it can read the whole `mailbox` table, including the
-password hashes of all mailboxes. Postfix itself only reads `username`,
-`maildir`, `domain` and `active`; on PostgreSQL column privileges narrow it
-down:
+With `SELECT` on the whole tables it can read the password hashes of all
+mailboxes. The default queries only read these columns, which
+`select_columns` of `postfixadmin_db_readers` grants alone (see Column
+Privileges in the README of the postfixadmin role; a custom query of
+`postfix_sql_queries` needs its columns added):
+
+| Table          | Columns                                   |
+| -------------- | ----------------------------------------- |
+| `domain`       | `domain`, `active`, `backupmx`            |
+| `mailbox`      | `username`, `maildir`, `domain`, `active` |
+| `alias`        | `address`, `goto`, `domain`, `active`     |
+| `alias_domain` | `alias_domain`, `target_domain`, `active` |
+
+On a database server without the postfixadmin role, in SQL:
 
 ```sql
+GRANT SELECT (domain, active, backupmx) ON domain TO postfix;
 GRANT SELECT (username, maildir, domain, active) ON mailbox TO postfix;
-GRANT SELECT ON domain, alias, alias_domain TO postfix;
+GRANT SELECT (address, goto, domain, active) ON alias TO postfix;
+GRANT SELECT (alias_domain, target_domain, active) ON alias_domain TO postfix;
 ```
 
 ### Dovecot

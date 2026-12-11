@@ -180,6 +180,12 @@ __postfixadmin_db_readers_public: >-
   {{ postfixadmin_db_readers | map('dict2items') | map('rejectattr', 'key', 'eq', 'password')
      | map('list') | map('items2dict') | list }}
 
+# The entries of __postfixadmin_db_readers_public to keep (no state: absent)
+__postfixadmin_db_readers_present: >-
+  {{ __postfixadmin_db_readers_public | rejectattr('state', 'defined') | list
+     + __postfixadmin_db_readers_public | selectattr('state', 'defined')
+       | selectattr('state', 'eq', 'present') | list }}
+
 # Account types in the order they are created; removal runs in reverse.
 # 'key' is the identifying attribute of an entry, 'fields' the attributes
 # passed to PostfixAdmin, 'password' whether the entry carries one.
