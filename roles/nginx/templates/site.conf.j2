@@ -200,8 +200,24 @@ server {
         proxy_pass {{ item.proxy_pass }};
         proxy_http_version 1.1;
 
+{# proxy_set_header in this location ends the inheritance from the server
+   level, so the headers of the site are merged here. Names compare without
+   case; an empty value drops the header. The values of nginx_proxy_headers
+   are written as they are; the values of the site are written in double
+   quotes with \ and " escaped, where nginx still expands variables. #}
+{% set __nginx_site_headers = item.proxy_headers | default({}) %}
+{% set __nginx_site_headers_by_name = dict(__nginx_site_headers.keys() | map('lower') | zip(__nginx_site_headers.items())) %}
+{% set __nginx_global_header_names = nginx_proxy_headers.keys() | map('lower') | list %}
 {% for header, value in nginx_proxy_headers.items() %}
-        proxy_set_header {{ header }} {{ value }};
+{% if header | lower in __nginx_site_headers_by_name %}
+{% set __nginx_header = __nginx_site_headers_by_name[header | lower] %}
+        proxy_set_header {{ __nginx_header[0] }} "{{ __nginx_header[1] | string | replace('\\', '\\\\') | replace('"', '\\"') }}";
+{% else %}
+        proxy_set_header {{ header }} {{ value if value | string | length > 0 else '""' }};
+{% endif %}
+{% endfor %}
+{% for header, value in __nginx_site_headers.items() if header | lower not in __nginx_global_header_names %}
+        proxy_set_header {{ header }} "{{ value | string | replace('\\', '\\\\') | replace('"', '\\"') }}";
 {% endfor %}
 
 {% if item.websocket | default(false) %}

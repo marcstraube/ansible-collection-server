@@ -166,6 +166,62 @@
   tags:
     - always
 
+# The headers of a reverse proxy become RequestHeader lines. A name is a
+# single token of letters, digits, '-', '_' and '.', a value a string or
+# number on one line; two names that differ only in case would set the
+# header twice. Fails before any change.
+- name: Main | Validate the proxy headers of the reverse proxies
+  ansible.builtin.assert:
+    that:
+      - __apache_proxy_headers_error | length == 0
+    fail_msg: >-
+      apache_reverse_proxies: proxy_headers of '{{ item.server_name | default('') }}'
+      {{ __apache_proxy_headers_error }}
+    quiet: true
+  loop: "{{ apache_reverse_proxies | selectattr('proxy_headers', 'defined') | list }}"
+  loop_control:
+    label: '{{ item.server_name | default(item) }}'
+  vars:
+    __apache_proxy_headers_error: >-
+      {{
+        ('must be a mapping of header name to value, got a ' ~ (item.proxy_headers | type_debug))
+        if item.proxy_headers is not mapping
+        else ('has invalid header names ' ~ (__apache_proxy_header_names_invalid | to_json)
+              ~ "; only letters, digits, '-', '_' and '.' are allowed")
+        if __apache_proxy_header_names_invalid | length > 0
+        else ('names a header more than once (names compare without case): '
+              ~ (__apache_proxy_header_names_twice | to_json))
+        if __apache_proxy_header_names_twice | length > 0
+        else ('has values that are not a string or number on one line for '
+              ~ (__apache_proxy_header_values_invalid | to_json))
+        if __apache_proxy_header_values_invalid | length > 0
+        else ''
+      }}
+    __apache_proxy_header_names_invalid: >-
+      {{ (item.proxy_headers.keys() | reject('string') | list
+          + item.proxy_headers.keys() | select('string')
+          | reject('regex', '[A-Za-z0-9_.-]+', match_type='fullmatch') | list)
+         if item.proxy_headers is mapping else [] }}
+    __apache_proxy_header_names_twice: >-
+      {{ (item.proxy_headers.keys() | map('lower') | zip(item.proxy_headers.keys()) | groupby(0)
+          | selectattr('1.1', 'defined') | map(attribute='1') | sum(start=[])
+          | map(attribute='1') | list)
+         if item.proxy_headers is mapping and __apache_proxy_header_names_invalid | length == 0
+         else [] }}
+    __apache_proxy_header_values_invalid: >-
+      {{ (item.proxy_headers | dict2items
+          | rejectattr('value', 'string') | rejectattr('value', 'number')
+          | map(attribute='key') | list
+          + item.proxy_headers | dict2items | selectattr('value', 'boolean')
+          | map(attribute='key') | list
+          + item.proxy_headers | dict2items | selectattr('value', 'string')
+          | selectattr('value', 'search', '[\r\n]') | map(attribute='key') | list)
+         | unique | list
+         if item.proxy_headers is mapping else [] }}
+  when: apache_enabled | bool
+  tags:
+    - always
+
 - name: Main | Import install tasks
   ansible.builtin.import_tasks: install.yml
   when: apache_enabled | bool

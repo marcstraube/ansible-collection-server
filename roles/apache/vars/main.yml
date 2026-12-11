@@ -29,7 +29,9 @@ __apache_http2_used: >-
 __apache_modules_features: >-
   {{
     (['ssl', 'socache_shmcb'] if apache_ssl_enabled | bool else [])
-    + (['headers'] if apache_security_headers_enabled | bool else [])
+    + (['headers'] if apache_security_headers_enabled | bool
+                      or apache_reverse_proxies | default([]) | selectattr('proxy_headers', 'defined')
+                         | map(attribute='proxy_headers') | select | list | length > 0 else [])
     + (['deflate', 'filter', 'setenvif'] if apache_compression_enabled | bool else [])
     + (['expires'] if apache_caching_enabled | bool else [])
     + (['alias'] if apache_acme_challenge_enabled | bool else [])

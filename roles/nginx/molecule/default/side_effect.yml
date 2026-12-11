@@ -1593,6 +1593,81 @@
           {{ __side_effect_http2_default_error | default('none') }})
         success_msg: 'A per-site http2 that is not a boolean or a typo in the default fails the run'
 
+- name: Side Effect | Proxy header validation
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    - name: Side Effect | Run with invalid proxy headers
+      block:
+        - name: Side Effect | Include nginx role with invalid proxy headers  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_sites:
+              - name: 'test-headers-list'
+                server_names:
+                  - 'headers-list.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                proxy_headers:
+                  - 'X-Forwarded-For'
+              - name: 'test-headers-name'
+                server_names:
+                  - 'headers-name.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                proxy_headers:
+                  'X-Forwarded-For:': '$remote_addr'
+                  'X Test': 'value'
+                  "X-Trail\n": 'value'
+              - name: 'test-headers-twice'
+                server_names:
+                  - 'headers-twice.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                proxy_headers:
+                  X-Test: 'one'
+                  x-test: 'two'
+                  X-Other: 'three'
+              - name: 'test-headers-value'
+                server_names:
+                  - 'headers-value.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                proxy_headers:
+                  X-Bool: true
+                  X-Lines: "one\ntwo"
+      rescue:
+        - name: Side Effect | Record the proxy header validation failures
+          ansible.builtin.set_fact:
+            __side_effect_proxy_headers_errors: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | list }}
+
+    - name: Side Effect | Assert invalid proxy headers failed the validation
+      ansible.builtin.assert:
+        that:
+          - __side_effect_proxy_headers_errors | default([]) | length == 4
+          - __side_effect_proxy_headers_errors[0] is search("site 'test-headers-list' must be a mapping")
+          - __side_effect_proxy_headers_errors[0] is search('got a list')
+          - __side_effect_proxy_headers_errors[0] is not search('X-Forwarded-For')
+          - __side_effect_proxy_headers_errors[1] is search("site 'test-headers-name' has invalid header names")
+          - __side_effect_proxy_headers_errors[1] is search('X-Forwarded-For:')
+          - __side_effect_proxy_headers_errors[1] is search('X Test')
+          - __side_effect_proxy_headers_errors[1] is search('X-Trail')
+          - __side_effect_proxy_headers_errors[2] is search("site 'test-headers-twice' names a header more than once")
+          - __side_effect_proxy_headers_errors[2] is not search('X-Other')
+          - __side_effect_proxy_headers_errors[3] is search("site 'test-headers-value' has values that are not")
+          - __side_effect_proxy_headers_errors[3] is search('X-Bool')
+          - __side_effect_proxy_headers_errors[3] is search('X-Lines')
+        fail_msg: >-
+          Invalid proxy headers did not fail as expected
+          (errors: {{ __side_effect_proxy_headers_errors | default('none') }})
+        success_msg: 'A proxy_headers that is no mapping, a bad name or value, or a name given twice fails the run'
+
 # A site with http2: false on port 443, which the default site and
 # test-redirect-default share with HTTP/2 on. From nginx 1.25.1 the
 # directive sits in the server blocks with HTTP/2 on only, so the site

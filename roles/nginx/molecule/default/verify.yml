@@ -163,6 +163,53 @@
         success_msg: "test-proxy.conf contains WebSocket configuration"
 
     #
+    # Per-Site Proxy Headers
+    #
+    # test-proxy-headers replaces X-Forwarded-For and Host, drops
+    # X-Forwarded-Port and adds X-Test-Header; X-Real-IP keeps the global
+    # value. The forged X-Forwarded-For must not reach the backend, every
+    # header is set exactly once, and the quoted value of X-Test-Header
+    # (space, ';', '"', '\') arrives as written.
+    #
+
+    - name: Verify | Read test-proxy-headers.conf
+      ansible.builtin.slurp:
+        src: '{{ __nginx_sites_dir }}/test-proxy-headers.conf'
+      register: __verify_proxy_headers_conf
+
+    - name: Verify | Request the proxy site with a forged X-Forwarded-For
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1/headers'
+        headers:
+          Host: 'headers.example.com'
+          X-Forwarded-For: '203.0.113.9'
+          X-Forwarded-Port: '1'
+        return_content: true
+      register: __verify_proxy_headers
+
+    - name: Verify | Assert the backend gets the headers of the site
+      ansible.builtin.assert:
+        that:
+          - __verify_proxy_headers.content == __verify_proxy_headers_answer
+          - __verify_proxy_headers_lines | select('match', '(?i)proxy_set_header x-forwarded-for ') | list
+            == ['proxy_set_header X-Forwarded-For "$remote_addr";']
+          - __verify_proxy_headers_lines | select('match', '(?i)proxy_set_header host ') | list
+            == ['proxy_set_header host "echo.example.com";']
+          - __verify_proxy_headers_lines | select('match', '(?i)proxy_set_header x-forwarded-port ') | list
+            == ['proxy_set_header X-Forwarded-Port "";']
+          - __verify_proxy_headers_lines | select('match', '(?i)proxy_set_header x-test-header ') | list
+            == [__verify_proxy_headers_test_line]
+        fail_msg: >-
+          Backend answer: {{ __verify_proxy_headers.content }};
+          header lines: {{ __verify_proxy_headers_lines | select('match', 'proxy_set_header') | list }}
+        success_msg: 'The proxy site overrides, drops and adds headers; the forged X-Forwarded-For is gone'
+      vars:
+        __verify_proxy_headers_lines: >-
+          {{ (__verify_proxy_headers_conf.content | b64decode).splitlines() | map('trim') | list }}
+        __verify_proxy_headers_answer: 'f=127.0.0.1|r=127.0.0.1|p=|h=echo.example.com|t=per site; say "hi" C:\new'
+        __verify_proxy_headers_test_line: 'proxy_set_header X-Test-Header "per site; say \"hi\" C:\\new";'
+
+    #
     # Upstream Verification
     #
 

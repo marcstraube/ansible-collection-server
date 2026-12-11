@@ -648,6 +648,59 @@
         __apache_log_lines: '{{ (__apache_access_log.content | b64decode).splitlines() }}'
 
     #
+    # Per-Proxy Request Headers
+    #
+    # headers.example.local unsets X-Forwarded-For, sets X-Forwarded-Proto
+    # and adds X-Test-Header. The request comes from 127.0.0.2, which
+    # mod_remoteip does not trust, so the forged X-Forwarded-For must not
+    # reach the backend and mod_proxy_http sends 127.0.0.2 alone.
+    #
+
+    - name: Verify | Read the reverse proxy vhost
+      ansible.builtin.slurp:
+        src: '{{ __apache_vhosts_dir }}/proxy-headers.example.local.conf'
+      register: __verify_proxy_headers_conf
+
+    - name: Verify | Request the reverse proxy with a forged X-Forwarded-For
+      ansible.builtin.command:
+        argv:
+          - curl
+          - '--silent'
+          - '--fail'
+          - '--interface'
+          - '127.0.0.2'
+          - '--header'
+          - 'Host: headers.example.local'
+          - '--header'
+          - 'X-Forwarded-For: 203.0.113.9'
+          - '--header'
+          - 'X-Forwarded-Proto: http'
+          - 'http://127.0.0.1/'
+      register: __verify_proxy_headers
+      changed_when: false
+
+    - name: Verify | Assert the backend gets the headers of the proxy
+      ansible.builtin.assert:
+        that:
+          - __verify_proxy_headers_received | selectattr('0', 'eq', 'x-forwarded-for') | map(attribute='1') | list
+            == ['127.0.0.2']
+          - __verify_proxy_headers_received | selectattr('0', 'eq', 'x-forwarded-proto') | map(attribute='1') | list
+            == ['https']
+          - __verify_proxy_headers_received | selectattr('0', 'eq', 'x-test-header') | map(attribute='1') | list
+            == ['per "site"']
+          - __verify_proxy_headers_lines is contains('RequestHeader unset X-Forwarded-For')
+          - __verify_proxy_headers_lines is contains('RequestHeader set X-Forwarded-Proto "https"')
+          - __verify_proxy_headers_lines is contains('RequestHeader set X-Test-Header "per \\"site\\""')
+        fail_msg: >-
+          Backend received: {{ __verify_proxy_headers_received }};
+          header lines: {{ __verify_proxy_headers_lines | select('match', 'RequestHeader') | list }}
+        success_msg: 'The reverse proxy sets and unsets headers; the forged X-Forwarded-For is gone'
+      vars:
+        __verify_proxy_headers_received: '{{ __verify_proxy_headers.stdout | from_json }}'
+        __verify_proxy_headers_lines: >-
+          {{ (__verify_proxy_headers_conf.content | b64decode).splitlines() | map('trim') | list }}
+
+    #
     # Version Verification
     #
 
