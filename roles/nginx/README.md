@@ -427,6 +427,64 @@ The default site listens on 80 and on `443 ssl` (before nginx 1.25.1
 SSL sites, so the sites can share port 443 with it. Its HTTP/2 follows
 `nginx_http2_enabled` (see [HTTP/2](#http2)).
 
+### Proxy Request Headers
+
+| Variable / site key      | Default             | Description                                      |
+| ------------------------ | ------------------- | ------------------------------------------------ |
+| `nginx_proxy_headers`    | see defaults        | Headers every proxy site sends to its backend    |
+| `proxy_headers` (site)   | –                   | Headers of one proxy site, merged over the above |
+
+Every site of type `proxy` sends `nginx_proxy_headers` (`Host`, `X-Real-IP`,
+`X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`,
+`X-Forwarded-Port`) to its backend. A `proxy_set_header` in `extra_config`
+does not change them: nginx inherits `proxy_set_header` from the server
+level only into a location that sets none of its own, and the proxy location
+sets them all. The site key `proxy_headers` takes a mapping of header name
+to value and is merged over `nginx_proxy_headers` for that site: a header of
+both replaces the global value (names compare without case), a new header is
+added, and an empty value (`''`) drops the header, so it is not passed to
+the backend. Sites of other types do not use the key, but it is validated
+on every site.
+
+The role writes the values of `proxy_headers` in double quotes and escapes
+`\` and `"` in them, so a value may hold spaces, `;`, `{`, `}`, `#` and
+quotes as plain text; nginx variables such as `$remote_addr` are still
+expanded. The values of `nginx_proxy_headers` are written as they are, in
+nginx syntax, so a global value with spaces or `;` still needs nginx quotes
+there (`'"Bearer abc"'`). In both, a `$` starts a variable.
+
+The merge covers `nginx_proxy_headers` only: the headers the role sets
+itself for `websocket` (`Upgrade`, `Connection`) and authentik
+(`X-authentik-*`) are not changed by it, and naming one of them sends the
+header twice.
+
+`X-Forwarded-For` defaults to `$proxy_add_x_forwarded_for`, which keeps an
+`X-Forwarded-For` the client sent and appends the client address. A backend
+that takes the left-most entry as the client address (Express with
+`trust proxy` enabled, for instance) then sees an address the client chose,
+in its logs, rate limits and fail2ban. Give such a backend the client
+address alone:
+
+```yaml
+nginx_sites:
+  - name: 'app.example.com'
+    server_names:
+      - 'app.example.com'
+    type: 'proxy'
+    proxy_pass: 'http://127.0.0.1:3000'
+    proxy_headers:
+      X-Forwarded-For: '$remote_addr'
+      X-Forwarded-Port: ''
+      # RFC 7239 for IPv4 clients (IPv6 needs for="[addr]"); the value
+      # is quoted, so ';' and variables work
+      Forwarded: 'for=$remote_addr;proto=$scheme'
+```
+
+Header names may contain letters, digits, `-`, `_` and `.`; a value is a
+string or number on one line. Anything else, a name given twice in different
+case, or a `proxy_headers` that is not a mapping fails the run before any
+change.
+
 ### ACME / Let's Encrypt
 
 | Variable                       | Default                       | Description                                |

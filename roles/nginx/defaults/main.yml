@@ -416,6 +416,9 @@ nginx_acme_webroot: "{{ certbot_webroot_path | default('/var/www/letsencrypt') }
 #     # Or use upstream:
 #     # proxy_pass: 'http://backend_app'
 #     websocket: true  # Enable WebSocket support
+#     # Merged over nginx_proxy_headers for this site; '' drops a header
+#     proxy_headers:
+#       X-Forwarded-For: '$remote_addr'
 #     ssl:
 #       enabled: true
 #       certificate: '/etc/letsencrypt/live/app.example.com/fullchain.pem'
@@ -612,7 +615,8 @@ nginx_proxy_buffer_size: '4k'
 nginx_proxy_buffers: '4 32k'
 nginx_proxy_busy_buffers_size: '64k'
 
-# Headers to pass to backend
+# Headers to pass to backend. A proxy site overrides single headers with its
+# proxy_headers key; an empty value drops a header.
 nginx_proxy_headers:
   Host: '$host'
   X-Real-IP: '$remote_addr'

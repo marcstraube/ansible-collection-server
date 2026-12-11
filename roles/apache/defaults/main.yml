@@ -488,8 +488,13 @@ apache_writable_paths: []
 #     proxy_preserve_host: true
 #     proxy_timeout: 60
 #     websocket_enabled: false
+#     # RequestHeader set per header; '' unsets it (see the README for
+#     # X-Forwarded-For, which mod_proxy_http appends to)
+#     proxy_headers:
+#       X-Forwarded-Proto: 'https'
+#       X-Forwarded-For: ''
 #     custom_config: |
-#       RequestHeader set X-Forwarded-Proto "https"
+#       LimitRequestBody 10485760
 apache_reverse_proxies: []
 
 #

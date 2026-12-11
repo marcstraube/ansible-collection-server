@@ -118,6 +118,17 @@
     apache_remoteip_header: 'X-Forwarded-For'
     apache_remoteip_trusted_proxies:
       - '127.0.0.1'
+    # Proxies to the header echo backend from prepare.yml. Unsets
+    # X-Forwarded-For (mod_proxy_http then sends the client address alone),
+    # replaces X-Forwarded-Proto and adds a header with quotes in its value;
+    # verify.yml sends a forged X-Forwarded-For through it.
+    apache_reverse_proxies:
+      - server_name: 'headers.example.local'
+        proxy_pass: 'http://127.0.0.1:8090'
+        proxy_headers:
+          X-Forwarded-For: ''
+          X-Forwarded-Proto: 'https'
+          X-Test-Header: 'per "site"'
     # Two SSL vhosts exercise the conditional deploy: 'present' has a certificate
     # (deployed), 'pending' does not (skipped until certbot issues it).
     apache_vhosts_ssl:

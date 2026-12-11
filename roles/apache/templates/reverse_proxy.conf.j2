@@ -31,6 +31,20 @@
     # Proxy configuration
     ProxyPreserveHost {{ item.proxy_preserve_host | default(true) | ternary('On', 'Off') }}
     ProxyRequests Off
+{% if item.proxy_headers | default({}) | length > 0 %}
+
+    # Request headers to the backend. mod_proxy_http appends the client
+    # address to X-Forwarded-For (and X-Forwarded-Host, X-Forwarded-Server)
+    # after these, unless ProxyAddHeaders is Off.
+{% for header, value in item.proxy_headers.items() %}
+{% if value | string | length > 0 %}
+    RequestHeader set {{ header }} "{{ value | string | replace('\\', '\\\\') | replace('"', '\\"') }}"
+{% else %}
+    RequestHeader unset {{ header }}
+{% endif %}
+{% endfor %}
+
+{% endif %}
 {% if apache_acme_challenge_enabled | bool %}
     ProxyPass /.well-known/acme-challenge/ !
 {% endif %}

@@ -320,6 +320,7 @@ The role loads only the modules its configuration needs. A fixed base set
 | --------------------------------------------------------- | -------------------------------- |
 | `apache_ssl_enabled`                                      | `ssl`, `socache_shmcb`           |
 | `apache_security_headers_enabled`                         | `headers`                        |
+| a reverse proxy with `proxy_headers`                      | `headers`                        |
 | `apache_compression_enabled`                              | `deflate`, `filter`, `setenvif`  |
 | `apache_caching_enabled`                                  | `expires`                        |
 | `apache_acme_challenge_enabled`                           | `alias`                          |
@@ -632,6 +633,49 @@ apache_vhosts:
 Binding to an address limits the interfaces Apache listens on; it does not
 restrict which clients may connect. Restrict the source addresses with the
 firewall, for example through the `marcstraube.common.firewalld` role.
+
+### Proxy Request Headers
+
+| Key (`apache_reverse_proxies`) | Default | Description                                       |
+| ------------------------------ | ------- | ------------------------------------------------- |
+| `proxy_headers`                | –       | Request headers to the backend, name to value     |
+
+`proxy_headers` takes a mapping of header name to value. Each header becomes
+a `RequestHeader set` in the reverse proxy vhost, which replaces a header of
+that name the client sent; an empty value (`''`) becomes `RequestHeader
+unset` and removes it. Values are quoted by the role and use the value syntax
+of `mod_headers` (format specifiers such as `%{VARNAME}e`, `expr=`). With
+any `proxy_headers` set, the role loads `mod_headers`.
+
+`mod_proxy_http` adds `X-Forwarded-For`, `X-Forwarded-Host` and
+`X-Forwarded-Server` after `mod_headers` has run (`ProxyAddHeaders On`, the
+default) and appends to a header that is already there. An
+`X-Forwarded-For` the client sent therefore reaches the backend as the
+left-most entry, followed by the client address. A backend that takes the
+left-most entry as the client address (Express with `trust proxy` enabled,
+for instance) then sees an address the client chose, in its logs, rate
+limits and fail2ban. Unset the header, so `mod_proxy_http` sends the client
+address alone:
+
+```yaml
+apache_reverse_proxies:
+  - server_name: 'app.example.com'
+    proxy_pass: 'http://127.0.0.1:3000'
+    proxy_headers:
+      X-Forwarded-For: ''
+      X-Forwarded-Proto: 'https'
+```
+
+For the same reason, a value for one of these three headers does not replace
+what `mod_proxy_http` adds but comes before it, and an empty value does not
+keep it from the backend. To send none of them, put `ProxyAddHeaders Off` into
+`custom_config`. With [`apache_remoteip_header`](#client-address-behind-a-reverse-proxy)
+set, the client address is the one `mod_remoteip` determined.
+
+Header names may contain letters, digits, `-`, `_` and `.`; a value is a
+string or number on one line. Anything else, a name given twice in different
+case, or a `proxy_headers` that is not a mapping fails the run before any
+change.
 
 ### Client Address Behind a Reverse Proxy
 

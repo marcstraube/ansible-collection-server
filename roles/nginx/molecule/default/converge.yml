@@ -56,6 +56,33 @@
         authentik:
           enabled: true
           url: 'https://authentik.example.com'
+      # Backend of test-proxy-headers: answers with the request headers it
+      # received, on the port of test-redirect-port
+      - name: 'test-header-echo'
+        server_names:
+          - 'echo.example.com'
+        root: '/var/www/html'
+        listen: 8082
+        locations:
+          - path: '= /headers'
+            config: |
+              default_type text/plain;
+              set $echo "f=$http_x_forwarded_for|r=$http_x_real_ip|p=$http_x_forwarded_port";
+              return 200 "$echo|h=$host|t=$http_x_test_header";
+      # Overrides X-Forwarded-For and Host (in other case than the global
+      # name), drops X-Forwarded-Port and adds a header of its own whose
+      # value holds a space, ';', '"' and '\'; verify.yml sends a forged
+      # X-Forwarded-For through it
+      - name: 'test-proxy-headers'
+        server_names:
+          - 'headers.example.com'
+        type: 'proxy'
+        proxy_pass: 'http://127.0.0.1:8082'
+        proxy_headers:
+          X-Forwarded-For: '$remote_addr'
+          host: 'echo.example.com'
+          X-Forwarded-Port: ''
+          X-Test-Header: 'per site; say "hi" C:\new'
       # HTTPS on a port outside http_port_t: the redirect keeps the port
       - name: 'test-redirect-port'
         server_names:
