@@ -1,0 +1,23 @@
+---
+# Runs the role with the settings of one validation case (__case.vars over
+# the settings of vars/converge.yml) and records the failure message under
+# __case.key.
+- name: Side Effect | Run the role with invalid settings
+  block:
+    - name: Side Effect | Include keepalived role with invalid settings  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        keepalived_router_id: "{{ __case.vars.keepalived_router_id | default(inventory_hostname) }}"
+        keepalived_instances: "{{ __case.vars.keepalived_instances | default(__test_instances) }}"
+        keepalived_scripts: "{{ __case.vars.keepalived_scripts | default(__test_scripts) }}"
+        keepalived_script_files: "{{ __case.vars.keepalived_script_files | default(__test_script_files) }}"
+        keepalived_track_processes: "{{ __case.vars.keepalived_track_processes | default(__test_track_processes) }}"
+        keepalived_packages_minimum: "{{ __case.vars.keepalived_packages_minimum | default('') }}"
+  rescue:
+    # Recorded as JSON: the per-entry checks loop, and their messages are in
+    # the item results
+    - name: Side Effect | Record the failure of the case
+      ansible.builtin.set_fact:
+        __side_effect_failures: >-
+          {{ __side_effect_failures | default({}) | combine({__case.key: ansible_failed_result | to_json}) }}

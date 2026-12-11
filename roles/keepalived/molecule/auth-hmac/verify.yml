@@ -1,0 +1,141 @@
+---
+- name: Verify — Keys
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __verify_key_dir: '/etc/keepalived/auth_hmac'
+
+  tasks:
+    - name: Verify | Read the keepalived configuration
+      ansible.builtin.slurp:
+        src: /etc/keepalived/keepalived.conf
+      register: __verify_config_raw
+
+    # The secrets stay in the key files
+    - name: Verify | Assert the configuration references the key file
+      ansible.builtin.assert:
+        that:
+          - >-
+            __verify_config is search('auth_hmac \\{\\s+key 1 file:' ~ __verify_key_dir
+            ~ '/VI_TEST_1\\.key\\s+active_key 1\\s+\\}')
+          - "'VI_TEST_2.key' not in __verify_config"
+          - (__test_keys[0].secret | regex_replace('^hex:', '')) not in __verify_config
+        fail_msg: "Unexpected auth_hmac block in keepalived.conf:\n{{ __verify_config }}"
+        quiet: true
+      vars:
+        __verify_config: '{{ __verify_config_raw.content | b64decode }}'
+
+    - name: Verify | Find the key files
+      ansible.builtin.find:
+        paths: '{{ __verify_key_dir }}'
+        file_type: any
+        hidden: true
+      register: __verify_key_files
+
+    - name: Verify | Stat the first key
+      ansible.builtin.stat:
+        path: '{{ __verify_key_dir }}/VI_TEST_1.key'
+      register: __verify_key_stat
+
+    - name: Verify | Read the first key
+      ansible.builtin.slurp:
+        src: '{{ __verify_key_dir }}/VI_TEST_1.key'
+      register: __verify_key_raw
+      no_log: true
+
+    - name: Verify | Assert the key files
+      ansible.builtin.assert:
+        that:
+          - __verify_key_files.files | map(attribute='path') | list == [__verify_key_dir ~ '/VI_TEST_1.key']
+          - __verify_key_stat.stat.pw_name == 'root'
+          - __verify_key_stat.stat.gr_name == 'root'
+          - __verify_key_stat.stat.mode == '0600'
+          - (__verify_key_raw.content | b64decode) == __test_keys[0].secret
+        fail_msg: >-
+          Expected only VI_TEST_1.key (root:root 0600) with the first secret, found
+          {{ __verify_key_files.files | map(attribute='path') | list }}
+          ({{ __verify_key_stat.stat.pw_name | default('') }}:{{ __verify_key_stat.stat.gr_name | default('') }}
+          {{ __verify_key_stat.stat.mode | default('') }})
+        quiet: true
+
+#
+# Signed Adverts
+#
+# Nodes 1 and 2 share the key and elect one master. Node 3 signs with a
+# wrong key: the others reject its adverts, and it rejects theirs, so it
+# considers itself alone and takes the address as well.
+#
+
+- name: Verify — Signed adverts
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __verify_vip: '192.0.2.100'
+    __verify_good: ['keepalived-auth-hmac-1', 'keepalived-auth-hmac-2']
+    __verify_wrong: 'keepalived-auth-hmac-3'
+    __verify_address_of: >-
+      {{ dict(ansible_play_hosts | zip(ansible_play_hosts | map('extract', hostvars)
+              | map(attribute='ansible_facts') | map(attribute='default_ipv4') | map(attribute='address'))) }}
+
+  tasks:
+    - name: Verify | Give the election time to settle
+      ansible.builtin.pause:
+        seconds: 6
+
+    - name: Verify | Read the addresses
+      ansible.builtin.command:
+        argv: [ip, -4, -o, addr, show, dev, eth0]
+      register: __verify_addr
+      changed_when: false
+
+    - name: Verify | Record the nodes that hold the address
+      ansible.builtin.set_fact:
+        __verify_holds: "{{ (__verify_vip ~ '/') in __verify_addr.stdout }}"
+
+    - name: Verify | Assert one node with the right key and the node with the wrong key hold the address
+      ansible.builtin.assert:
+        that:
+          - __verify_good | map('extract', hostvars) | selectattr('__verify_holds') | list | length == 1
+          - hostvars[__verify_wrong].__verify_holds | bool
+        fail_msg: >-
+          Holders: {{ ansible_play_hosts | map('extract', hostvars) | selectattr('__verify_holds')
+                      | map(attribute='inventory_hostname') | list }}
+        quiet: true
+      run_once: true
+
+    - name: Verify | Read the journal of keepalived
+      ansible.builtin.command:
+        argv: [journalctl, --unit=keepalived, --output=cat, --no-pager]
+      register: __verify_journal
+      changed_when: false
+
+    # Only a master sends adverts. A node with the right key rejects the
+    # adverts of the node with the wrong key and never those of its peer;
+    # the node with the wrong key rejects the adverts of the master. The
+    # backup with the right key may have sent adverts earlier, while it was
+    # master, so its entry on the node with the wrong key is not checked.
+    - name: Verify | Assert the adverts with a wrong key are rejected
+      ansible.builtin.assert:
+        that:
+          - >-
+            (__verify_journal.stdout is search('invalid authentication HMAC from '
+            ~ (__verify_address_of[item] | regex_escape) ~ '\\b'))
+            == __verify_expect_rejected
+        fail_msg: >-
+          {{ inventory_hostname }}: adverts from {{ item }} ({{ __verify_address_of[item] }})
+          {{ 'were not' if __verify_expect_rejected else 'were' }}
+          rejected
+        quiet: true
+      loop: >-
+        {{ ansible_play_hosts | reject('eq', inventory_hostname)
+           | reject('in', [] if inventory_hostname != __verify_wrong
+                    else __verify_good | reject('eq', __verify_master) | list)
+           | list }}
+      vars:
+        __verify_master: >-
+          {{ __verify_good | map('extract', hostvars) | selectattr('__verify_holds')
+             | map(attribute='inventory_hostname') | first }}
+        __verify_expect_rejected: >-
+          {{ item == (__verify_master if inventory_hostname == __verify_wrong else __verify_wrong) }}

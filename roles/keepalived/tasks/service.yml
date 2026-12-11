@@ -1,0 +1,8 @@
+---
+# Check mode on a new host has not installed the unit
+- name: Service | Manage keepalived service
+  ansible.builtin.systemd_service:
+    name: '{{ __keepalived_service_name }}'
+    enabled: "{{ keepalived_service_enabled | bool }}"
+    state: "{{ keepalived_service_enabled | bool | ternary('started', 'stopped') }}"
+  when: not __keepalived_check_mode_install | default(false) | bool

@@ -1,0 +1,69 @@
+---
+# Two keepalived nodes on one podman network, VRRP over unicast between
+# their container addresses. keepalived adds the virtual address with
+# CAP_NET_ADMIN and sends and receives the adverts (IP protocol 112) on a
+# raw socket with CAP_NET_RAW; a container without systemd that had only
+# these two capabilities ran a working pair. The nodes run systemd and are
+# privileged like every scenario of the collection. vrrp_track_process
+# cannot work here: the kernel delivers process events (netlink connector)
+# only to the initial network namespace, so a tracked process puts the
+# instance into FAULT; the scenario checks the failover on a stopped
+# process with a check script instead.
+driver:
+  name: podman
+platforms:
+  - name: keepalived-debian-trixie-1
+    image: docker.io/geerlingguy/docker-debian13-ansible:latest
+    pre_build_image: true
+    command: /lib/systemd/systemd
+    privileged: true
+    network: keepalived-debian-trixie
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k
+      /tmp: rw,nosuid,nodev
+  - name: keepalived-debian-trixie-2
+    image: docker.io/geerlingguy/docker-debian13-ansible:latest
+    pre_build_image: true
+    command: /lib/systemd/systemd
+    privileged: true
+    network: keepalived-debian-trixie
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k
+      /tmp: rw,nosuid,nodev
+provisioner:
+  name: ansible
+  playbooks:
+    prepare: ../default/prepare.yml
+    converge: ../default/converge.yml
+    side_effect: ../default/side_effect.yml
+    verify: ../default/verify.yml
+  inventory:
+    host_vars:
+      keepalived-debian-trixie-1:
+        ansible_python_interpreter: /usr/bin/python3
+        # The higher priority wins the first election
+        __test_priority: 150
+      keepalived-debian-trixie-2:
+        ansible_python_interpreter: /usr/bin/python3
+        __test_priority: 100
+  config_options:
+    defaults:
+      allow_broken_conditionals: true
+verifier:
+  name: ansible
+scenario:
+  test_sequence:
+    - dependency
+    - create
+    - prepare
+    # converge.yml with --check on the prepared hosts, before the install
+    - check
+    - converge
+    - idempotence
+    - side_effect
+    - verify
+    - destroy

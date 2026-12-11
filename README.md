@@ -8,8 +8,8 @@
 
 Ansible roles for self-hosted server infrastructure: web servers, Let's
 Encrypt certificates, PostgreSQL, MariaDB, n8n and Activepieces workflow
-automation, Foundry Virtual Tabletop, the Forgejo Git forge and Forgejo
-Actions runners. The roles build on
+automation, Foundry Virtual Tabletop, the Forgejo Git forge, Forgejo
+Actions runners and keepalived failover. The roles build on
 [marcstraube.common](https://github.com/marcstraube/ansible-collection-common)
 for the base system (podman, pki, firewalld, fail2ban).
 
@@ -71,6 +71,12 @@ for the base system (podman, pki, firewalld, fail2ban).
 | **foundryvtt**     | Foundry Virtual Tabletop instances, each on its own release     |
 | **forgejo**        | Forgejo Git forge: LTS binary, backup, update, Actions runners  |
 | **forgejo_runner** | Forgejo Actions runner on rootless Podman or Docker             |
+
+### High Availability
+
+| Role           | Description                                                   |
+| -------------- | ------------------------------------------------------------- |
+| **keepalived** | Floating addresses with keepalived (VRRP) and health checks   |
 
 ### Security
 
@@ -142,6 +148,11 @@ under `playbooks/tasks/` instead: `system_update.yml` for the upgrade and
 `web_server.yml`, `database_server.yml`, `mail_server.yml`, `n8n.yml`,
 `activepieces.yml`, `foundryvtt.yml`, `forgejo.yml`, `forgejo_runner.yml`
 or `wazuh_server.yml` for the stack.
+
+`keepalived` belongs to no stack and has no playbook of its own: it runs
+next to the service it protects, for example on the hosts of the
+`web_server` play. Include it in a play of your own (see the
+[role README](https://github.com/marcstraube/ansible-collection-server/blob/main/roles/keepalived/README.md)).
 
 ### Mail Server
 

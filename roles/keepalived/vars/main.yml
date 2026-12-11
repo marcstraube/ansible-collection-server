@@ -1,0 +1,90 @@
+---
+#
+# Shared Variables
+#
+
+# Packages of the role and the installed packages a targeted update moves
+# along (the distributions ship keepalived as one package)
+__keepalived_packages:
+  - keepalived
+__keepalived_update_pattern: '^keepalived$'
+
+# Service unit of the packages
+__keepalived_service_name: 'keepalived'
+
+# Configuration file, deployed in full by the role
+__keepalived_config_dir: '/etc/keepalived'
+__keepalived_config_file: '/etc/keepalived/keepalived.conf'
+
+# auth_hmac keys, one root-only file per instance and key id, referenced
+# with file: from keepalived.conf. keepalived reports a key file that group
+# or others may read as a security error (vrrp_parser.c).
+__keepalived_auth_hmac_dir: '/etc/keepalived/auth_hmac'
+
+# Check scripts of the operator. SELinux on EL labels this directory
+# keepalived_unconfined_script_exec_t, so a check started from it runs in
+# the unconfined script domain (an HTTP request needs no boolean).
+__keepalived_scripts_dir: '/usr/libexec/keepalived'
+
+# Unprivileged user the check scripts run as (script_user with
+# enable_script_security); no package creates it
+__keepalived_script_user: 'keepalived_script'
+
+# auth_hmac exists since keepalived 2.4.0, but 2.4.2 changed the signed
+# input ("Adverts signed by 2.4.0/2.4.1 no longer verify") and added the
+# receive-only mode, so the role requires 2.4.2
+__keepalived_auth_hmac_min_version: '2.4.2'
+
+# Keys of the entries in keepalived_instances and the health check lists
+__keepalived_instance_keys:
+  - name
+  - interface
+  - virtual_router_id
+  - priority
+  - advert_int
+  - virtual_ipaddresses
+  - unicast_src_ip
+  - unicast_peers
+  - track_interfaces
+  - track_processes
+  - track_scripts
+  - auth_hmac
+__keepalived_auth_hmac_keys:
+  - keys
+  - active_key
+  - anti_replay
+  - time_window
+  - mode
+__keepalived_track_process_keys:
+  - name
+  - process
+  - weight
+  - quorum
+  - delay
+__keepalived_script_keys:
+  - name
+  - script
+  - interval
+  - timeout
+  - weight
+  - fall
+  - rise
+__keepalived_script_file_keys:
+  - name
+  - content
+  - src
+
+# IPv4 and IPv6 addresses, the latter in a form keepalived and the kernel
+# accept (hexadecimal groups with at most one '::'); keepalived
+# --config-test checks the rest
+__keepalived_ipv4_octet: '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+__keepalived_ipv4_regex: '^({{ __keepalived_ipv4_octet }}\.){3}{{ __keepalived_ipv4_octet }}\Z'
+__keepalived_ipv6_regex: '^(?=.*:)(?!.*::.*::)[0-9A-Fa-f:]{2,39}\Z'
+
+# Instances with auth_hmac and the files of their keys
+# (<instance>_<key id>.key in __keepalived_auth_hmac_dir)
+__keepalived_auth_hmac_instances: "{{ keepalived_instances | selectattr('auth_hmac', 'defined') | list }}"
+__keepalived_auth_hmac_key_files: >-
+  {{ __keepalived_auth_hmac_instances | subelements('auth_hmac.keys') | map('first') | map(attribute='name')
+     | zip(__keepalived_auth_hmac_instances | subelements('auth_hmac.keys') | map('last') | map(attribute='id'))
+     | map('join', '_') | map('regex_replace', '^(.*)$', __keepalived_auth_hmac_dir ~ '/\1.key') | list }}

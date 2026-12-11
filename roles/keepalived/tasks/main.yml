@@ -1,0 +1,523 @@
+---
+- name: Main | Load OS-specific variables
+  ansible.builtin.include_vars: '{{ item }}'
+  with_first_found:
+    - files:
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}.yml'
+      paths:
+        - 'vars'
+  tags:
+    - always
+
+# Every validation collects one message per failed check, so a run names
+# exactly what is wrong. The checks run before any change.
+- name: Main | Validate the global settings
+  ansible.builtin.assert:
+    that:
+      - __keepalived_errors | length == 0
+    fail_msg: '{{ __keepalived_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __keepalived_errors: >-
+      {{ [
+           ("keepalived_packages_state must be 'present' or 'latest' (got '" ~ keepalived_packages_state ~ "').")
+             if keepalived_packages_state not in ['present', 'latest'] else '',
+           ("keepalived_packages_minimum must be a version string, e.g. '2.3.3', or a mapping per platform (got '"
+            ~ keepalived_packages_minimum ~ "').")
+             if not (keepalived_packages_minimum is string or keepalived_packages_minimum is mapping) else '',
+           ("keepalived_packages_minimum needs quoted version strings per platform, YAML reads 2.10 as the "
+            ~ "number 2.1 (not a string: " ~ (keepalived_packages_minimum | dict2items | rejectattr('value', 'string')
+                                              | map(attribute='key') | join(', ')) ~ ").")
+             if keepalived_packages_minimum is mapping
+                and keepalived_packages_minimum.values() | reject('string') | list | length > 0 else '',
+           ("keepalived_router_id must be one word without blanks, quotes and braces (got '"
+            ~ keepalived_router_id ~ "').")
+             if not (keepalived_router_id is string
+                     and keepalived_router_id is match('^[^\s"{}!#]*\Z')) else '',
+           ("keepalived_advert_int must be a number of seconds from 1 to 255 (got '" ~ keepalived_advert_int ~ "').")
+             if not (keepalived_advert_int | string is match('^[1-9][0-9]*\Z')
+                     and keepalived_advert_int | int <= 255) else '',
+           'keepalived_instances must be a list of instances.'
+             if keepalived_instances is string or keepalived_instances is not sequence else '',
+           'keepalived_track_processes must be a list of processes.'
+             if keepalived_track_processes is string or keepalived_track_processes is not sequence else '',
+           'keepalived_scripts must be a list of check scripts.'
+             if keepalived_scripts is string or keepalived_scripts is not sequence else '',
+           'keepalived_script_files must be a list of files.'
+             if keepalived_script_files is string or keepalived_script_files is not sequence else ''
+         ] | select | list }}
+  when: keepalived_enabled | bool
+  tags:
+    - always
+
+# A mapping selects the minimum by '<os_family>-<major>', then
+# '<os_family>'. A host without a matching key fails here, before any
+# change, so a platform left out of the mapping cannot pass unchecked.
+- name: Main | Select the minimum version for this platform
+  ansible.builtin.set_fact:
+    __keepalived_minimum: >-
+      {{ (keepalived_packages_minimum[__keepalived_minimum_key] if __keepalived_minimum_key | length > 0 else '')
+         if keepalived_packages_minimum is mapping
+         else keepalived_packages_minimum }}
+    __keepalived_minimum_key_found: >-
+      {{ keepalived_packages_minimum is not mapping or __keepalived_minimum_key | length > 0 }}
+  vars:
+    __keepalived_minimum_key: >-
+      {{ ([ansible_facts['os_family'] ~ '-' ~ ansible_facts['distribution_major_version'],
+           ansible_facts['os_family']]
+          | select('in', keepalived_packages_minimum) | list + [''])
+         | first
+         if keepalived_packages_minimum is mapping
+         else '' }}
+  when: keepalived_enabled | bool
+  tags:
+    - always
+
+# The value reaches dpkg, rpm and vercmp as an argument; only characters of
+# a package version are accepted.
+- name: Main | Validate the minimum version for this platform
+  ansible.builtin.assert:
+    that:
+      - __keepalived_minimum_key_found | bool
+      - __keepalived_minimum | string is match('^[0-9A-Za-z.+~:_-]*\Z')
+    fail_msg: >-
+      {{ ('keepalived_packages_minimum has no key for this host (expected '
+          ~ ansible_facts['os_family'] ~ '-' ~ ansible_facts['distribution_major_version']
+          ~ ' or ' ~ ansible_facts['os_family'] ~ ')')
+         if not (__keepalived_minimum_key_found | bool)
+         else ('keepalived_packages_minimum ' ~ __keepalived_minimum ~ ' is not a package version') }}
+    quiet: true
+  when: keepalived_enabled | bool
+  tags:
+    - always
+
+# A track_process weight of 0 puts the instance into FAULT; keepalived
+# itself defaults to 1, which only raises the priority while the process
+# runs (keepalived.conf(5)).
+- name: Main | Validate the tracked processes
+  ansible.builtin.assert:
+    that:
+      - __keepalived_errors | length == 0
+    fail_msg: 'keepalived_track_processes entry {{ __keepalived_index }}: {{ __keepalived_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __keepalived_entry: '{{ keepalived_track_processes[__keepalived_index] }}'
+    __keepalived_errors: >-
+      {{ (['is not a mapping with name and optional process, weight, quorum and delay.']
+          if __keepalived_entry is not mapping else [
+           ('has unknown keys: '
+            ~ (__keepalived_entry | list | difference(__keepalived_track_process_keys) | join(', '))
+            ~ '. Known keys: ' ~ (__keepalived_track_process_keys | join(', ')) ~ '.')
+             if __keepalived_entry | list | difference(__keepalived_track_process_keys) | length > 0 else '',
+           ("name must be letters, digits and _ . - (got '" ~ __keepalived_entry.name | default('') ~ "').")
+             if not (__keepalived_entry.name | default('') is string
+                     and __keepalived_entry.name | default('') is match('^[A-Za-z0-9_.-]{1,64}\Z')) else '',
+           'name appears more than once in keepalived_track_processes.'
+             if keepalived_track_processes | select('mapping') | map(attribute='name', default='')
+                | select('equalto', __keepalived_entry.name | default('')) | list | length > 1 else '',
+           ("process must be a process name without blanks and quotes (got '"
+            ~ __keepalived_entry.process | default('') ~ "').")
+             if __keepalived_entry.process is defined
+                and not (__keepalived_entry.process is string
+                         and __keepalived_entry.process is match('^[^\s"]{1,64}\Z')) else '',
+           ("weight must be a number from -254 to 254 (got '" ~ __keepalived_entry.weight | default('') ~ "').")
+             if __keepalived_entry.weight is defined
+                and not (__keepalived_entry.weight | string is match('^-?[0-9]+\Z')
+                         and __keepalived_entry.weight | int >= -254
+                         and __keepalived_entry.weight | int <= 254) else '',
+           ("quorum must be a positive number of processes (got '" ~ __keepalived_entry.quorum | default('') ~ "').")
+             if __keepalived_entry.quorum is defined
+                and __keepalived_entry.quorum | string is not match('^[1-9][0-9]*\Z') else '',
+           ("delay must be a number of seconds (got '" ~ __keepalived_entry.delay | default('') ~ "').")
+             if __keepalived_entry.delay is defined
+                and __keepalived_entry.delay | string is not match('^[0-9]+(\.[0-9]+)?\Z') else ''
+         ]) | select | list }}
+  loop: '{{ range(keepalived_track_processes | length) | list }}'
+  loop_control:
+    loop_var: __keepalived_index
+    label: >-
+      {{ keepalived_track_processes[__keepalived_index].name | default('(no name)')
+         if keepalived_track_processes[__keepalived_index] is mapping else '(not a mapping)' }}
+  when:
+    - keepalived_enabled | bool
+    - keepalived_track_processes is sequence
+    - keepalived_track_processes is not string
+  tags:
+    - always
+
+# keepalived reads the command as one quoted string and splits it into the
+# program and its arguments. An absolute path makes sure the check is the
+# script the operator deployed, not one found through PATH.
+- name: Main | Validate the check scripts
+  ansible.builtin.assert:
+    that:
+      - __keepalived_errors | length == 0
+    fail_msg: 'keepalived_scripts entry {{ __keepalived_index }}: {{ __keepalived_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __keepalived_entry: '{{ keepalived_scripts[__keepalived_index] }}'
+    __keepalived_errors: >-
+      {{ (['is not a mapping with name, script and optional interval, timeout, weight, fall and rise.']
+          if __keepalived_entry is not mapping else [
+           ('has unknown keys: '
+            ~ (__keepalived_entry | list | difference(__keepalived_script_keys) | join(', '))
+            ~ '. Known keys: ' ~ (__keepalived_script_keys | join(', ')) ~ '.')
+             if __keepalived_entry | list | difference(__keepalived_script_keys) | length > 0 else '',
+           ("name must be letters, digits and _ . - (got '" ~ __keepalived_entry.name | default('') ~ "').")
+             if not (__keepalived_entry.name | default('') is string
+                     and __keepalived_entry.name | default('') is match('^[A-Za-z0-9_.-]{1,64}\Z')) else '',
+           'name appears more than once in keepalived_scripts.'
+             if keepalived_scripts | select('mapping') | map(attribute='name', default='')
+                | select('equalto', __keepalived_entry.name | default('')) | list | length > 1 else '',
+           ('script must be a command line starting with an absolute path, on one line and without '
+            ~ "double quotes (got '" ~ __keepalived_entry.script | default('') ~ "').")
+             if not (__keepalived_entry.script | default('') is string
+                     and __keepalived_entry.script | default('') is match('^/[^\s"]+( [^\n\r"]*)?\Z')) else '',
+           ("interval must be a positive number of seconds (got '" ~ __keepalived_entry.interval | default('') ~ "').")
+             if __keepalived_entry.interval is defined
+                and __keepalived_entry.interval | string is not match('^[1-9][0-9]*\Z') else '',
+           ("timeout must be a positive number of seconds (got '" ~ __keepalived_entry.timeout | default('') ~ "').")
+             if __keepalived_entry.timeout is defined
+                and __keepalived_entry.timeout | string is not match('^[1-9][0-9]*\Z') else '',
+           ("weight must be a number from -253 to 253 (got '" ~ __keepalived_entry.weight | default('') ~ "').")
+             if __keepalived_entry.weight is defined
+                and not (__keepalived_entry.weight | string is match('^-?[0-9]+\Z')
+                         and __keepalived_entry.weight | int >= -253
+                         and __keepalived_entry.weight | int <= 253) else '',
+           ("fall must be a positive count (got '" ~ __keepalived_entry.fall | default('') ~ "').")
+             if __keepalived_entry.fall is defined
+                and __keepalived_entry.fall | string is not match('^[1-9][0-9]*\Z') else '',
+           ("rise must be a positive count (got '" ~ __keepalived_entry.rise | default('') ~ "').")
+             if __keepalived_entry.rise is defined
+                and __keepalived_entry.rise | string is not match('^[1-9][0-9]*\Z') else ''
+         ]) | select | list }}
+  loop: '{{ range(keepalived_scripts | length) | list }}'
+  loop_control:
+    loop_var: __keepalived_index
+    label: >-
+      {{ keepalived_scripts[__keepalived_index].name | default('(no name)')
+         if keepalived_scripts[__keepalived_index] is mapping else '(not a mapping)' }}
+  when:
+    - keepalived_enabled | bool
+    - keepalived_scripts is sequence
+    - keepalived_scripts is not string
+  tags:
+    - always
+
+- name: Main | Validate the check script files
+  ansible.builtin.assert:
+    that:
+      - __keepalived_errors | length == 0
+    fail_msg: 'keepalived_script_files entry {{ __keepalived_index }}: {{ __keepalived_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __keepalived_entry: '{{ keepalived_script_files[__keepalived_index] }}'
+    __keepalived_errors: >-
+      {{ (['is not a mapping with name and either content or src.']
+          if __keepalived_entry is not mapping else [
+           ('has unknown keys: '
+            ~ (__keepalived_entry | list | difference(__keepalived_script_file_keys) | join(', '))
+            ~ '. Known keys: ' ~ (__keepalived_script_file_keys | join(', ')) ~ '.')
+             if __keepalived_entry | list | difference(__keepalived_script_file_keys) | length > 0 else '',
+           ("name must be a file name of letters, digits and _ . - other than '.' and '..' (got '"
+            ~ __keepalived_entry.name | default('') ~ "').")
+             if not (__keepalived_entry.name | default('') is string
+                     and __keepalived_entry.name | default('') is match('^[A-Za-z0-9_.-]{1,255}\Z')
+                     and __keepalived_entry.name | default('') not in ['.', '..']) else '',
+           'name appears more than once in keepalived_script_files.'
+             if keepalived_script_files | select('mapping') | map(attribute='name', default='')
+                | select('equalto', __keepalived_entry.name | default('')) | list | length > 1 else '',
+           'needs either content or src, not both.'
+             if (__keepalived_entry.content is defined) == (__keepalived_entry.src is defined) else '',
+           'content must be a string.'
+             if __keepalived_entry.content is defined and __keepalived_entry.content is not string else '',
+           'src must be a path on the controller.'
+             if __keepalived_entry.src is defined
+                and not (__keepalived_entry.src is string and __keepalived_entry.src | length > 0) else ''
+         ]) | select | list }}
+  loop: '{{ range(keepalived_script_files | length) | list }}'
+  loop_control:
+    loop_var: __keepalived_index
+    label: >-
+      {{ keepalived_script_files[__keepalived_index].name | default('(no name)')
+         if keepalived_script_files[__keepalived_index] is mapping else '(not a mapping)' }}
+  when:
+    - keepalived_enabled | bool
+    - keepalived_script_files is sequence
+    - keepalived_script_files is not string
+  tags:
+    - always
+
+# keepalived drops nopreempt with priority 255 (address owner) and adds the
+# virtual addresses of one family only; the virtual router ID has to be
+# unique per interface. The auth_hmac checks follow the parser
+# (vrrp_parser.c): key ids 1-255, keys of 32 to 64 bytes, a defined
+# active_key, windows of 1 to 300 seconds.
+- name: Main | Validate the VRRP instances
+  ansible.builtin.assert:
+    that:
+      - __keepalived_errors | length == 0
+    fail_msg: 'keepalived_instances entry {{ __keepalived_index }}: {{ __keepalived_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __keepalived_entry: '{{ keepalived_instances[__keepalived_index] }}'
+    __keepalived_vips: >-
+      {{ __keepalived_entry.virtual_ipaddresses
+         if __keepalived_entry.virtual_ipaddresses is defined
+            and __keepalived_entry.virtual_ipaddresses is sequence
+            and __keepalived_entry.virtual_ipaddresses is not string
+         else [] }}
+    __keepalived_peers: >-
+      {{ __keepalived_entry.unicast_peers | default([])
+         if __keepalived_entry.unicast_peers | default([]) is sequence
+            and __keepalived_entry.unicast_peers | default([]) is not string
+         else [] }}
+    # Address without prefix length; families as '4' or '6', '' when invalid
+    __keepalived_vip_families: >-
+      {{ __keepalived_vips | map('string') | map('regex_replace', '/.*$', '')
+         | map('regex_replace', __keepalived_ipv4_regex, '4')
+         | map('regex_replace', __keepalived_ipv6_regex, '6') | list }}
+    __keepalived_family: '{{ (__keepalived_vip_families | unique | list + [""]) | first }}'
+    # Virtual addresses without prefix length and the addresses of the nodes,
+    # in lower case for IPv6
+    __keepalived_vip_hosts: >-
+      {{ __keepalived_vips | select('string') | map('regex_replace', '/.*$', '') | map('lower')
+         | reject('equalto', '') | list }}
+    __keepalived_node_addresses: >-
+      {{ __keepalived_peers | union([__keepalived_entry.unicast_src_ip | default('')]) | select('string')
+         | map('lower') | reject('equalto', '') | list }}
+    __keepalived_bad_vips: >-
+      {{ __keepalived_vips | reject('string') | list
+         + (__keepalived_vips | select('string')
+            | reject('match', '^[^/]+(/[0-9]{1,3})?\Z') | list)
+         + (__keepalived_vips | select('string') | select('match', '^[^/]+(/[0-9]{1,3})?\Z')
+            | map('regex_replace', '/.*$', '')
+            | reject('match', __keepalived_ipv4_regex) | reject('match', __keepalived_ipv6_regex) | list)
+         + (__keepalived_vips | select('string') | select('match', '^[^/]+/[0-9]{1,3}\Z')
+            | select('match', '^[0-9.]+/') | map('regex_replace', '^.*/', '') | map('int')
+            | select('gt', 32) | map('string') | list)
+         + (__keepalived_vips | select('string') | select('match', '^[^/]+/[0-9]{1,3}\Z')
+            | select('match', '^[0-9A-Fa-f:]+/') | map('regex_replace', '^.*/', '') | map('int')
+            | select('gt', 128) | map('string') | list) }}
+    __keepalived_bad_peers: >-
+      {{ __keepalived_peers | reject('string') | list
+         + (__keepalived_peers | select('string')
+            | reject('match', __keepalived_ipv4_regex if __keepalived_family == '4' else __keepalived_ipv6_regex)
+            | list) }}
+    # '<interface> <virtual_router_id> <family>' of every instance: VRRP for
+    # IPv4 and IPv6 are separate, so a router ID may repeat across families
+    # (check_vrid_conflicts in vrrp.c). The family comes from the first
+    # virtual address.
+    __keepalived_vrid_instances: >-
+      {{ keepalived_instances | select('mapping') | selectattr('interface', 'defined')
+         | selectattr('virtual_router_id', 'defined') | selectattr('virtual_ipaddresses', 'defined')
+         | rejectattr('virtual_ipaddresses', 'string') | selectattr('virtual_ipaddresses', 'sequence')
+         | selectattr('virtual_ipaddresses') | list }}
+    __keepalived_vrid_keys: >-
+      {{ __keepalived_vrid_instances | map(attribute='interface') | map('string')
+         | zip(__keepalived_vrid_instances | map(attribute='virtual_router_id') | map('string'),
+               __keepalived_vrid_instances | map(attribute='virtual_ipaddresses') | map('first') | map('string')
+               | map('regex_replace', '^[^:]*$', '4') | map('regex_replace', '^.*:.*$', '6'))
+         | map('join', ' ') | list }}
+    __keepalived_vrid_key: >-
+      {{ __keepalived_entry.interface | default('') | string ~ ' '
+         ~ __keepalived_entry.virtual_router_id | default('') | string ~ ' '
+         ~ ((__keepalived_vips | first | string | regex_replace('^[^:]*$', '4') | regex_replace('^.*:.*$', '6'))
+            if __keepalived_vips | length > 0 else '') }}
+    __keepalived_auth: '{{ __keepalived_entry.auth_hmac | default({}) }}'
+    __keepalived_auth_keys: >-
+      {{ __keepalived_auth['keys'] | default([])
+         if __keepalived_auth is mapping
+            and __keepalived_auth['keys'] | default([]) is sequence
+            and __keepalived_auth['keys'] | default([]) is not string
+         else [] }}
+    __keepalived_key_ids: >-
+      {{ __keepalived_auth_keys | select('mapping') | map(attribute='id', default='') | map('string') | list }}
+    __keepalived_errors: >-
+      {{ (['is not a mapping with name, interface, virtual_router_id, priority and virtual_ipaddresses.']
+          if __keepalived_entry is not mapping else [
+           ('has unknown keys: '
+            ~ (__keepalived_entry | list | difference(__keepalived_instance_keys) | join(', '))
+            ~ '. Known keys: ' ~ (__keepalived_instance_keys | join(', ')) ~ '.')
+             if __keepalived_entry | list | difference(__keepalived_instance_keys) | length > 0 else '',
+           ("name must be letters, digits and _ . - (got '" ~ __keepalived_entry.name | default('') ~ "').")
+             if not (__keepalived_entry.name | default('') is string
+                     and __keepalived_entry.name | default('') is match('^[A-Za-z0-9_.-]{1,64}\Z')) else '',
+           'name appears more than once in keepalived_instances.'
+             if keepalived_instances | select('mapping') | map(attribute='name', default='')
+                | select('equalto', __keepalived_entry.name | default('')) | list | length > 1 else '',
+           ("interface must be an interface name (got '" ~ __keepalived_entry.interface | default('') ~ "').")
+             if not (__keepalived_entry.interface | default('') is string
+                     and __keepalived_entry.interface | default('') is match('^[A-Za-z0-9_.:@-]{1,15}\Z')) else '',
+           ("virtual_router_id must be a number from 1 to 255 (got '"
+            ~ __keepalived_entry.virtual_router_id | default('') ~ "').")
+             if not (__keepalived_entry.virtual_router_id | default('') | string is match('^[1-9][0-9]*\Z')
+                     and __keepalived_entry.virtual_router_id | int <= 255) else '',
+           ('virtual_router_id ' ~ __keepalived_entry.virtual_router_id | default('') ~ ' is used more than once on '
+            ~ __keepalived_entry.interface | default('') ~ ' for IPv' ~ __keepalived_family ~ '.')
+             if __keepalived_vrid_keys | select('equalto', __keepalived_vrid_key) | list | length > 1 else '',
+           ('priority must be a number from 1 to 254; 255 makes the node the address owner, which '
+            ~ "keepalived does not combine with nopreempt (got '" ~ __keepalived_entry.priority | default('') ~ "').")
+             if not (__keepalived_entry.priority | default('') | string is match('^[1-9][0-9]*\Z')
+                     and __keepalived_entry.priority | int <= 254) else '',
+           ("advert_int must be a number of seconds from 1 to 255 (got '"
+            ~ __keepalived_entry.advert_int | default('') ~ "').")
+             if __keepalived_entry.advert_int is defined
+                and not (__keepalived_entry.advert_int | string is match('^[1-9][0-9]*\Z')
+                         and __keepalived_entry.advert_int | int <= 255) else '',
+           'virtual_ipaddresses must list at least one address.'
+             if __keepalived_vips | length == 0 else '',
+           ('virtual_ipaddresses must be IPv4 or IPv6 addresses with an optional prefix length (got: '
+            ~ __keepalived_bad_vips | join(', ') ~ ').')
+             if __keepalived_bad_vips | length > 0 else '',
+           'virtual_ipaddresses must all be of one address family; use a second instance for the other.'
+             if __keepalived_bad_vips | length == 0 and __keepalived_vip_families | unique | list | length > 1 else '',
+           'unicast_peers must be a list of addresses; empty for multicast.'
+             if __keepalived_entry.unicast_peers is defined
+                and (__keepalived_entry.unicast_peers is string
+                     or __keepalived_entry.unicast_peers is not sequence) else '',
+           ('unicast_peers must be addresses of the family of the virtual addresses, without prefix length (got: '
+            ~ __keepalived_bad_peers | join(', ') ~ ').')
+             if __keepalived_bad_vips | length == 0 and __keepalived_bad_peers | length > 0 else '',
+           'unicast_peers lists an address more than once.'
+             if __keepalived_peers | length != __keepalived_peers | unique | list | length else '',
+           'unicast_src_ip is required with unicast_peers.'
+             if __keepalived_peers | length > 0 and __keepalived_entry.unicast_src_ip is not defined else '',
+           'unicast_src_ip is only used with unicast_peers.'
+             if __keepalived_peers | length == 0 and __keepalived_entry.unicast_src_ip is defined else '',
+           ("unicast_src_ip must be an address of the family of the virtual addresses (got '"
+            ~ __keepalived_entry.unicast_src_ip | default('') ~ "').")
+             if __keepalived_entry.unicast_src_ip is defined and __keepalived_bad_vips | length == 0
+                and not (__keepalived_entry.unicast_src_ip is string
+                         and __keepalived_entry.unicast_src_ip
+                             is match(__keepalived_ipv4_regex if __keepalived_family == '4'
+                                      else __keepalived_ipv6_regex)) else '',
+           'unicast_src_ip must not be one of the unicast_peers.'
+             if __keepalived_entry.unicast_src_ip is defined
+                and __keepalived_entry.unicast_src_ip in __keepalived_peers else '',
+           ('virtual_ipaddresses must not contain unicast_src_ip or a unicast peer, addresses the nodes '
+            ~ 'already use; the address would move away from its node (got: '
+            ~ (__keepalived_vip_hosts | select('in', __keepalived_node_addresses) | join(', ')) ~ ').')
+             if __keepalived_vip_hosts | select('in', __keepalived_node_addresses) | list | length > 0 else '',
+           'track_interfaces must be a list of interface names.'
+             if __keepalived_entry.track_interfaces is defined
+                and (__keepalived_entry.track_interfaces is string
+                     or __keepalived_entry.track_interfaces is not sequence
+                     or __keepalived_entry.track_interfaces | reject('string') | list | length > 0
+                     or __keepalived_entry.track_interfaces | select('string')
+                        | reject('match', '^[A-Za-z0-9_.:@-]{1,15}\Z') | list | length > 0) else '',
+           'track_interfaces must not list the interface of the instance, which keepalived tracks anyway.'
+             if __keepalived_entry.track_interfaces is defined
+                and __keepalived_entry.track_interfaces is sequence
+                and __keepalived_entry.interface | default('') in __keepalived_entry.track_interfaces else '',
+           ('track_processes must be a list of names from keepalived_track_processes (unknown: '
+            ~ (__keepalived_entry.track_processes | difference(keepalived_track_processes | select('mapping')
+                                                               | map(attribute='name', default='') | list)
+               | join(', ')) ~ ').')
+             if __keepalived_entry.track_processes is defined
+                and (__keepalived_entry.track_processes is string
+                     or __keepalived_entry.track_processes is not sequence
+                     or __keepalived_entry.track_processes
+                        | difference(keepalived_track_processes | select('mapping')
+                                     | map(attribute='name', default='') | list) | length > 0) else '',
+           ('track_scripts must be a list of names from keepalived_scripts (unknown: '
+            ~ (__keepalived_entry.track_scripts | difference(keepalived_scripts | select('mapping')
+                                                             | map(attribute='name', default='') | list)
+               | join(', ')) ~ ').')
+             if __keepalived_entry.track_scripts is defined
+                and (__keepalived_entry.track_scripts is string
+                     or __keepalived_entry.track_scripts is not sequence
+                     or __keepalived_entry.track_scripts
+                        | difference(keepalived_scripts | select('mapping')
+                                     | map(attribute='name', default='') | list) | length > 0) else '',
+           'auth_hmac must be a mapping with keys and active_key.'
+             if __keepalived_entry.auth_hmac is defined and __keepalived_auth is not mapping else '',
+           ('auth_hmac has unknown keys: '
+            ~ (__keepalived_auth | list | difference(__keepalived_auth_hmac_keys) | join(', '))
+            ~ '. Known keys: ' ~ (__keepalived_auth_hmac_keys | join(', ')) ~ '.')
+             if __keepalived_auth is mapping
+                and __keepalived_auth | list | difference(__keepalived_auth_hmac_keys) | length > 0 else '',
+           'auth_hmac.keys must list at least one key with id and secret.'
+             if __keepalived_entry.auth_hmac is defined and __keepalived_auth is mapping
+                and (__keepalived_auth_keys | length == 0
+                     or __keepalived_auth_keys | reject('mapping') | list | length > 0
+                     or __keepalived_auth_keys | select('mapping')
+                        | rejectattr('id', 'defined') | list | length > 0
+                     or __keepalived_auth_keys | select('mapping')
+                        | rejectattr('secret', 'defined') | list | length > 0) else '',
+           'auth_hmac.keys ids must be numbers from 1 to 255.'
+             if __keepalived_key_ids | reject('match', '^[1-9][0-9]*\Z') | list | length > 0
+                or __keepalived_key_ids | select('match', '^[0-9]+\Z') | map('int')
+                   | select('gt', 255) | list | length > 0 else '',
+           'auth_hmac.keys ids must be unique.'
+             if __keepalived_key_ids | length != __keepalived_key_ids | unique | list | length else '',
+           ('auth_hmac.keys secrets must be 32 to 64 bytes: 32 to 64 printable ASCII characters without '
+            ~ "blanks, or 'hex:' followed by 64 to 128 hexadecimal digits (keys "
+            ~ (__keepalived_auth_keys | select('mapping') | selectattr('secret', 'defined')
+               | rejectattr('secret', 'match', '^(hex:([0-9A-Fa-f]{2}){32,64}|(?!hex:)[!-~]{32,64})\Z')
+               | map(attribute='id', default='') | map('string') | join(', ')) ~ ').')
+             if __keepalived_auth_keys | select('mapping') | selectattr('secret', 'defined')
+                | rejectattr('secret', 'match', '^(hex:([0-9A-Fa-f]{2}){32,64}|(?!hex:)[!-~]{32,64})\Z')
+                | list | length > 0 else '',
+           ("auth_hmac.active_key must be the id of one of the keys (got '"
+            ~ __keepalived_auth.active_key | default('') ~ "').")
+             if __keepalived_entry.auth_hmac is defined and __keepalived_auth is mapping
+                and (__keepalived_auth.active_key | default('') | string) not in __keepalived_key_ids else '',
+           ("auth_hmac.anti_replay must be 'time' or 'monotonic' (got '"
+            ~ __keepalived_auth.anti_replay | default('') ~ "').")
+             if __keepalived_auth is mapping and __keepalived_auth.anti_replay is defined
+                and __keepalived_auth.anti_replay not in ['time', 'monotonic'] else '',
+           ("auth_hmac.time_window must be a number of seconds from 1 to 300 (got '"
+            ~ __keepalived_auth.time_window | default('') ~ "').")
+             if __keepalived_auth is mapping and __keepalived_auth.time_window is defined
+                and not (__keepalived_auth.time_window | string is match('^[1-9][0-9]*\Z')
+                         and __keepalived_auth.time_window | int <= 300) else '',
+           "auth_hmac.time_window only applies to anti_replay 'time'."
+             if __keepalived_auth is mapping and __keepalived_auth.time_window is defined
+                and __keepalived_auth.anti_replay | default('time') != 'time' else '',
+           ("auth_hmac.mode must be 'enforce', 'permissive' or 'receive-only' (got '"
+            ~ __keepalived_auth.mode | default('') ~ "').")
+             if __keepalived_auth is mapping and __keepalived_auth.mode is defined
+                and __keepalived_auth.mode not in ['enforce', 'permissive', 'receive-only'] else ''
+         ]) | select | list }}
+  loop: '{{ range(keepalived_instances | length) | list }}'
+  loop_control:
+    loop_var: __keepalived_index
+    label: >-
+      {{ keepalived_instances[__keepalived_index].name | default('(no name)')
+         if keepalived_instances[__keepalived_index] is mapping else '(not a mapping)' }}
+  when:
+    - keepalived_enabled | bool
+    - keepalived_instances is sequence
+    - keepalived_instances is not string
+    - keepalived_track_processes is sequence
+    - keepalived_track_processes is not string
+    - keepalived_scripts is sequence
+    - keepalived_scripts is not string
+  tags:
+    - always
+
+- name: Main | Import install tasks
+  ansible.builtin.import_tasks: install.yml
+  when: keepalived_enabled | bool
+  tags:
+    - keepalived
+    - keepalived:install
+
+- name: Main | Import configure tasks
+  ansible.builtin.import_tasks: configure.yml
+  when: keepalived_enabled | bool
+  tags:
+    - keepalived
+    - keepalived:configure
+
+- name: Main | Import service tasks
+  ansible.builtin.import_tasks: service.yml
+  when: keepalived_enabled | bool
+  tags:
+    - keepalived
+    - keepalived:service

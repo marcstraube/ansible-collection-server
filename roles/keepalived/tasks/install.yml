@@ -1,0 +1,406 @@
+---
+# A targeted update must see the current repository state; dnf otherwise
+# keeps cached metadata for up to metadata_expire. The cache is cleared
+# rather than refreshed: dnf on EL 9 keeps the cached mirror list on
+# makecache --refresh and stays on the mirror it picked first, even when
+# that mirror has stopped syncing. Clearing the cache fetches a new list.
+# check_mode: false — the metadata cache holds no package, and --check
+# must report the update the real run would install.
+- name: Install | Clear package metadata for update (RedHat)
+  ansible.builtin.command:
+    cmd: dnf clean metadata
+  changed_when: false
+  check_mode: false
+  when:
+    - keepalived_packages_state == 'latest'
+    - ansible_facts['os_family'] == 'RedHat'
+
+- name: Install | Refresh package metadata for update (RedHat)
+  ansible.builtin.command:
+    cmd: dnf makecache
+  changed_when: false
+  check_mode: false
+  retries: 5
+  delay: 10
+  when:
+    - keepalived_packages_state == 'latest'
+    - ansible_facts['os_family'] == 'RedHat'
+
+- name: Install | Refresh package metadata for update (Debian)
+  ansible.builtin.apt:
+    update_cache: true
+  changed_when: false
+  check_mode: false
+  retries: 3
+  delay: 5
+  when:
+    - keepalived_packages_state == 'latest'
+    - ansible_facts['os_family'] == 'Debian'
+
+# Check mode installs nothing: on a new host the binary, the configuration
+# directory and the service unit do not exist yet, and the tasks that need
+# them are skipped. A pending update of an installed keepalived does not
+# count. Tagged always: the configure and service tasks read the flag on a
+# sub-tag run as well.
+- name: Install | Check whether the keepalived binary is installed
+  ansible.builtin.stat:
+    path: '{{ __keepalived_binary }}'
+  register: __keepalived_binary_stat
+  check_mode: false
+  tags:
+    - always
+
+- name: Install | Record a pending first install in check mode
+  ansible.builtin.set_fact:
+    __keepalived_check_mode_install: '{{ ansible_check_mode and not __keepalived_binary_stat.stat.exists }}'
+  tags:
+    - always
+
+# The version is needed for a targeted update, a minimum and auth_hmac,
+# which needs a keepalived release that the distributions do not all ship
+- name: Install | Record whether the keepalived version is needed
+  ansible.builtin.set_fact:
+    __keepalived_version_needed: >-
+      {{ keepalived_packages_state == 'latest'
+         or __keepalived_minimum | length > 0
+         or __keepalived_auth_hmac_used | bool }}
+  vars:
+    __keepalived_auth_hmac_used: >-
+      {{ keepalived_instances | select('mapping') | selectattr('auth_hmac', 'defined') | list | length > 0 }}
+  tags:
+    - always
+
+# A targeted update covers every installed keepalived package (the
+# distributions ship one). The facts also hold the version before the
+# update for the minimum check, the auth_hmac check and the report.
+- name: Install | Gather package facts
+  ansible.builtin.package_facts:
+  when: __keepalived_version_needed | bool
+  tags:
+    - always
+
+- name: Install | Set keepalived package list
+  ansible.builtin.set_fact:
+    __keepalived_install_packages: >-
+      {{ (__keepalived_packages
+          + ((ansible_facts['packages'] | list
+              | select('match', __keepalived_update_pattern) | list)
+             if (keepalived_packages_state == 'latest'
+                 and ansible_facts['os_family'] in ['RedHat', 'Debian'])
+             else []))
+         | unique | list }}
+
+# Full version of the package as the package manager writes it:
+# [epoch:]version[-release]. package_facts reports a missing rpm epoch as
+# None, which counts as no epoch like 0.
+- name: Install | Record the installed keepalived version
+  ansible.builtin.set_fact:
+    __keepalived_version_package: '{{ __keepalived_packages | first }}'
+    __keepalived_version_before: '{{ __keepalived_installed_version }}'
+  vars:
+    __keepalived_pkg: "{{ ansible_facts['packages'][__keepalived_packages | first] | default([{}]) | first }}"
+    __keepalived_installed_version: >-
+      {{ ((__keepalived_pkg.epoch ~ ':')
+          if ((__keepalived_pkg.epoch | default('', true) | string) not in ['', 'None', '0']) else '')
+         ~ (__keepalived_pkg.version | default(''))
+         ~ (('-' ~ __keepalived_pkg.release) if (__keepalived_pkg.release | default('', true)) else '') }}
+  when: __keepalived_version_needed | bool
+  tags:
+    - always
+
+# Pre-check: ask the package manager which version the package task would
+# install, resolved like the install (dnf honors module streams, excludes
+# and versionlock, apt honors pinning). Arch Linux installs a missing
+# package from the sync database and otherwise keeps the installed version,
+# which the system upgrade updates. The queries change nothing, so they
+# also run under --check. dnf fetches expired metadata for the query.
+- name: Install | Query the version the update would install (RedHat)
+  ansible.builtin.command:
+    argv:
+      - dnf
+      - --quiet
+      - repoquery
+      - --latest-limit=1
+      - '--queryformat=%{epoch}:%{version}-%{release}'
+      - '{{ __keepalived_version_package }}'
+  register: __keepalived_candidate_dnf
+  changed_when: false
+  check_mode: false
+  retries: 5
+  delay: 10
+  when:
+    - __keepalived_version_needed | bool
+    - ansible_facts['os_family'] == 'RedHat'
+    - keepalived_packages_state == 'latest' or __keepalived_version_before | length == 0
+  tags:
+    - always
+
+- name: Install | Query the version the update would install (Debian)
+  ansible.builtin.command:
+    argv:
+      - apt-cache
+      - policy
+      - '{{ __keepalived_version_package }}'
+  environment:
+    LC_ALL: C
+  register: __keepalived_candidate_apt
+  changed_when: false
+  check_mode: false
+  when:
+    - __keepalived_version_needed | bool
+    - ansible_facts['os_family'] == 'Debian'
+    - keepalived_packages_state == 'latest' or __keepalived_version_before | length == 0
+  tags:
+    - always
+
+- name: Install | Query the version the install would add (Archlinux)
+  ansible.builtin.command:
+    argv:
+      - pacman
+      - --sync
+      - --info
+      - '{{ __keepalived_version_package }}'
+  environment:
+    LC_ALL: C
+  register: __keepalived_candidate_pacman
+  changed_when: false
+  # Exit status 1: the sync database has no such package. The version stays
+  # empty and the checks report that nothing would be installed.
+  failed_when: __keepalived_candidate_pacman.rc not in [0, 1]
+  check_mode: false
+  when:
+    - __keepalived_version_needed | bool
+    - ansible_facts['os_family'] == 'Archlinux'
+    - __keepalived_version_before | length == 0
+  tags:
+    - always
+
+# epoch 0 is the default and left out, as in the installed version
+- name: Install | Record the version the package task would install
+  ansible.builtin.set_fact:
+    __keepalived_version_candidate: >-
+      {{ (((__keepalived_candidate_dnf.stdout_lines | default([])) + [''])
+          | first | regex_replace('^0:', ''))
+         ~ (((__keepalived_candidate_apt.stdout | default('')) | regex_findall('(?m)^ *Candidate: *([^ ]+)$')) + [''])
+           | first | replace('(none)', '')
+         ~ (((__keepalived_candidate_pacman.stdout | default('')) | regex_findall('(?m)^Version *: *([^ ]+)$')) + [''])
+           | first }}
+  when: __keepalived_version_needed | bool
+  tags:
+    - always
+
+# auth_hmac needs keepalived 2.4.2 (vars/main.yml). The upstream version
+# (without epoch and distribution release) of the version the host runs
+# after this run decides: the candidate when the package task installs or
+# updates it, the installed version otherwise.
+- name: Install | Assert the keepalived version supports auth_hmac
+  ansible.builtin.assert:
+    that:
+      - __keepalived_upstream_version | length > 0
+      - __keepalived_upstream_version is version(__keepalived_auth_hmac_min_version, '>=')
+    fail_msg: >-
+      auth_hmac (keepalived_instances: {{ __keepalived_auth_instances | join(', ') }}) needs keepalived
+      {{ __keepalived_auth_hmac_min_version }} or newer; this host
+      {{ 'would get' if __keepalived_uses_candidate | bool else 'has' }}
+      {{ __keepalived_upstream_version | default('no version', true) }}. Remove auth_hmac from these
+      instances on this platform or install a newer keepalived. Nothing was changed.
+    quiet: true
+  vars:
+    __keepalived_auth_instances: >-
+      {{ keepalived_instances | select('mapping') | selectattr('auth_hmac', 'defined')
+         | map(attribute='name', default='') | list }}
+    __keepalived_uses_candidate: >-
+      {{ (keepalived_packages_state == 'latest' and ansible_facts['os_family'] != 'Archlinux')
+         or __keepalived_version_before | length == 0 }}
+    __keepalived_upstream_version: >-
+      {{ (__keepalived_version_candidate if __keepalived_uses_candidate | bool else __keepalived_version_before)
+         | regex_replace('^[0-9]+:', '') | regex_replace('-[^-]*$', '') }}
+  when:
+    - __keepalived_version_needed | bool
+    - __keepalived_auth_instances | length > 0
+  tags:
+    - always
+
+- name: Install | Check the minimum version before the update
+  ansible.builtin.include_tasks:
+    file: version_check.yml
+    apply:
+      tags:
+        - always
+  vars:
+    __keepalived_check_stage: 'pre'
+    __keepalived_check_installed: '{{ __keepalived_version_before }}'
+    __keepalived_check_candidate: >-
+      {{ __keepalived_version_candidate
+         if keepalived_packages_state == 'latest' or __keepalived_version_before | length == 0
+         else '' }}
+  when: __keepalived_minimum | length > 0
+  tags:
+    - always
+
+- name: Install | keepalived package
+  ansible.builtin.package:
+    name: '{{ __keepalived_install_packages }}'
+    state: "{{ (ansible_facts['os_family'] == 'Archlinux') | ternary('present', keepalived_packages_state) }}"
+  register: __keepalived_packages_result
+  retries: 3
+  delay: 5
+
+# Re-read the installed packages, the facts gathered before the update show
+# the old versions.
+- name: Install | Gather package facts after the update
+  ansible.builtin.package_facts:
+  when:
+    - not ansible_check_mode
+    - __keepalived_minimum | length > 0
+      or (keepalived_packages_state == 'latest' and (__keepalived_packages_result | default({})) is changed)
+  tags:
+    - always
+
+- name: Install | Record the updated keepalived version
+  ansible.builtin.set_fact:
+    __keepalived_version_after: >-
+      {{ ((__keepalived_pkg.epoch ~ ':')
+          if ((__keepalived_pkg.epoch | default('', true) | string) not in ['', 'None', '0']) else '')
+         ~ (__keepalived_pkg.version | default(''))
+         ~ (('-' ~ __keepalived_pkg.release) if (__keepalived_pkg.release | default('', true)) else '') }}
+  vars:
+    __keepalived_pkg: "{{ ansible_facts['packages'][__keepalived_version_package] | default([{}]) | first }}"
+  when:
+    - not ansible_check_mode
+    - __keepalived_minimum | length > 0
+      or (keepalived_packages_state == 'latest' and (__keepalived_packages_result | default({})) is changed)
+  tags:
+    - always
+
+- name: Install | Report the keepalived version change
+  ansible.builtin.debug:
+    msg: >-
+      {{ __keepalived_version_package }} {{ __keepalived_version_before | default('none', true) }}
+      -> {{ __keepalived_version_after }}
+  when:
+    - not ansible_check_mode
+    - keepalived_packages_state == 'latest'
+    - (__keepalived_packages_result | default({})) is changed
+    - __keepalived_version_before != __keepalived_version_after
+
+#
+# Restart After Update
+#
+# A running keepalived keeps executing the old binary after an update. The
+# package usually restarts it itself (dpkg maintainer scripts, rpm
+# scriptlets), but policy-rc.d or the systemd update helper can prevent
+# that, and pacman never restarts it. With 'latest' the role restarts
+# keepalived while it still executes a replaced binary, so an update never
+# restarts it twice. The check does not depend on a changed package: a run
+# that updated the package but could not restart keepalived restarts it on
+# the next run, and on Arch Linux the role run together with the system
+# upgrade restarts a keepalived whose binary the upgrade replaced.
+#
+# A restart on the node that holds the address moves it to the other node,
+# where it stays (nopreempt). Update the nodes one after the other.
+#
+
+# systemd knows the main PID on every platform, independent of the PID file.
+# A unit that is not installed (check mode on a new host) reports 0.
+- name: Install | Read the main PID of the running keepalived
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - '--property=MainPID'
+      - '--value'
+      - '{{ __keepalived_service_name }}'
+  register: __keepalived_main_pid
+  changed_when: false
+  check_mode: false
+  when: keepalived_packages_state == 'latest'
+
+# readlink reports a replaced binary as "<path> (deleted)"
+- name: Install | Read the binary of the running keepalived
+  ansible.builtin.command:
+    argv:
+      - readlink
+      - '/proc/{{ __keepalived_main_pid.stdout | default("0") | trim }}/exe'
+  register: __keepalived_running_exe
+  changed_when: false
+  # Exit status 1: keepalived exited between the two reads; there is no
+  # running binary to replace then.
+  failed_when: __keepalived_running_exe.rc not in [0, 1]
+  check_mode: false
+  when:
+    - keepalived_packages_state == 'latest'
+    - (__keepalived_main_pid.stdout | default('0') | trim) not in ['', '0']
+
+# Check mode installs nothing, so a pending update reports the restart
+- name: Install | Decide on the restart for a replaced binary
+  ansible.builtin.set_fact:
+    __keepalived_restart_binary: >-
+      {{ ((__keepalived_main_pid.stdout | default('0') | trim) not in ['', '0'])
+         and keepalived_service_enabled | bool
+         and (((__keepalived_running_exe.stdout | default('')) is search(' \(deleted\)$'))
+              or (ansible_check_mode and (__keepalived_packages_result | default({})) is changed)) }}
+  when: keepalived_packages_state == 'latest'
+
+# The new binary has to accept the current configuration before the
+# restart; otherwise the running process keeps the address with the old
+# binary instead of the service going down.
+- name: Install | Test the configuration with the new binary
+  ansible.builtin.command:
+    argv:
+      - '{{ __keepalived_binary }}'
+      - --config-test
+      - '--use-file={{ __keepalived_config_file }}'
+  register: __keepalived_update_config_test
+  changed_when: false
+  failed_when: false
+  when:
+    - keepalived_packages_state == 'latest'
+    - __keepalived_restart_binary | bool
+    - not ansible_check_mode
+
+- name: Install | Assert the new binary accepts the configuration
+  ansible.builtin.assert:
+    that:
+      - __keepalived_update_config_test.rc == 0
+    fail_msg: >-
+      The updated keepalived rejects {{ __keepalived_config_file }} (exit status
+      {{ __keepalived_update_config_test.rc }}); keepalived keeps running with the replaced
+      binary and was not restarted:
+      {{ (__keepalived_update_config_test.stderr_lines + __keepalived_update_config_test.stdout_lines)
+         | join(' | ') }}
+    quiet: true
+  when:
+    - keepalived_packages_state == 'latest'
+    - __keepalived_restart_binary | bool
+    - not ansible_check_mode
+
+# Restart right away rather than through the handler: a failing minimum
+# check below would otherwise skip the restart and leave the old binary
+# running.
+- name: Install | Restart keepalived for a replaced binary
+  ansible.builtin.systemd_service:
+    name: '{{ __keepalived_service_name }}'
+    state: restarted
+  when:
+    - keepalived_packages_state == 'latest'
+    - __keepalived_restart_binary | bool
+
+# Post-check: the transaction can install something else than the queried
+# candidate (dependencies, excludes), so the installed version is checked
+# again.
+- name: Install | Check the minimum version after the update
+  ansible.builtin.include_tasks:
+    file: version_check.yml
+    apply:
+      tags:
+        - always
+  vars:
+    __keepalived_check_stage: 'post'
+    __keepalived_check_installed: '{{ __keepalived_version_after }}'
+    __keepalived_check_candidate: ''
+  when:
+    - __keepalived_minimum | length > 0
+    - not ansible_check_mode
+  tags:
+    - always
