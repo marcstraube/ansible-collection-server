@@ -230,9 +230,9 @@ the role of that host (`postgresql_users` / `postgresql_databases`,
 ### Read-Only Database Users
 
 `postfixadmin_db_readers` creates users for the mail services that read the
-PostfixAdmin tables, each with `SELECT` on its tables only. Same
-requirement as `postfixadmin_db_create` (a server on this host); for a
-remote server grant the privileges there.
+PostfixAdmin tables, each with `SELECT` on its tables only, or on single
+columns of them. Same requirement as `postfixadmin_db_create` (a server on
+this host); for a remote server grant the privileges there.
 
 | Key              | Default                                      | Description                                      |
 | ---------------- | -------------------------------------------- | ------------------------------------------------ |
@@ -240,6 +240,7 @@ remote server grant the privileges there.
 | `password`       | —                                            | **REQUIRED** unless `state: absent`              |
 | `host`           | `'localhost'`                                | MariaDB account host (PostgreSQL: `pg_hba.conf`) |
 | `tables`         | `domain`, `mailbox`, `alias`, `alias_domain` | Tables (or the SOGo view) with `SELECT`          |
+| `select_columns` | `[]`                                         | `<table>.<column>` of `tables` with `SELECT`     |
 | `update_columns` | `[]`                                         | `<table>.<column>` of `tables` with `UPDATE`     |
 | `state`          | `present`                                    | `absent` revokes the grants and drops the user   |
 
@@ -249,7 +250,7 @@ postfixadmin_db_readers:
     password: '{{ vault_postfixadmin_db_postfix_password }}'
   - name: 'dovecot'
     password: '{{ vault_postfixadmin_db_dovecot_password }}'
-    tables: ['domain', 'mailbox', 'alias_domain']
+    tables: ['domain', 'mailbox']
   # sogo_postfixadmin_db_user of marcstraube.server.sogo; SOGo connects
   # over TCP (MariaDB account host)
   - name: 'sogo_view'
@@ -265,11 +266,86 @@ takes a column out of the list away again on both database types.
 
 On MariaDB the grants of a user are replaced by `tables`, so a table taken
 out of the list loses its grant; on PostgreSQL the role only grants, a
-removed table keeps its grant until it is revoked by hand. `state: absent`
+removed table keeps its table-level `SELECT` until it is revoked by hand
+(its column privileges are revoked). `state: absent`
 revokes every privilege of the user on the tables and views of the
 PostfixAdmin database before it drops the user. A client on
 another host needs a `host` entry (MariaDB) or a `pg_hba.conf` entry and
 the address the server listens on.
+
+#### Column Privileges
+
+With `SELECT` on a table a user reads every column of it: a reader of
+`mailbox` reads the password hashes of all mailboxes. `select_columns`
+narrows it down per table: a table with columns in the list gets `SELECT`
+on these columns only, a table of `tables` without any keeps `SELECT` on
+the whole table. A user without `select_columns` keeps table-level
+`SELECT` on all its tables, as before. A query on another column fails
+(`SELECT *` as well); `count(*)` works.
+
+A reader that had table-level `SELECT` moves to the columns in one run
+(the table grant is revoked), and back when the columns are taken out of
+the list. Custom queries of the services (`postfix_sql_queries`,
+`dovecot_sql_passdb_query`, `dovecot_sql_userdb_query`) need their columns
+added.
+
+The columns of the default queries of the mail stack roles:
+
+| Table          | Postfix                                   | Dovecot                                            |
+| -------------- | ----------------------------------------- | -------------------------------------------------- |
+| `domain`       | `domain`, `active`, `backupmx`            | `domain`, `active`, `backupmx`                     |
+| `mailbox`      | `username`, `maildir`, `domain`, `active` | as Postfix, the hash in `password`; `quota`        |
+| `alias`        | `address`, `goto`, `domain`, `active`     | —                                                  |
+| `alias_domain` | `alias_domain`, `target_domain`, `active` | —                                                  |
+
+Dovecot reads `mailbox.quota` only with `dovecot_quota_enabled`.
+
+The password plugin of Roundcube (`roundcube_password_db_user`) needs
+`SELECT` on `mailbox.username` and `UPDATE` on `mailbox.password` and
+`mailbox.modified`, nothing else.
+
+```yaml
+postfixadmin_db_readers:
+  # marcstraube.server.postfix
+  - name: 'postfix'
+    password: '{{ vault_postfixadmin_db_postfix_password }}'
+    select_columns:
+      - 'domain.domain'
+      - 'domain.active'
+      - 'domain.backupmx'
+      - 'mailbox.username'
+      - 'mailbox.maildir'
+      - 'mailbox.domain'
+      - 'mailbox.active'
+      - 'alias.address'
+      - 'alias.goto'
+      - 'alias.domain'
+      - 'alias.active'
+      - 'alias_domain.alias_domain'
+      - 'alias_domain.target_domain'
+      - 'alias_domain.active'
+  # marcstraube.server.dovecot; passdb reads the password hash
+  - name: 'dovecot'
+    password: '{{ vault_postfixadmin_db_dovecot_password }}'
+    tables: ['domain', 'mailbox']
+    select_columns:
+      - 'domain.domain'
+      - 'domain.active'
+      - 'domain.backupmx'
+      - 'mailbox.username'
+      - 'mailbox.password'
+      - 'mailbox.maildir'
+      - 'mailbox.domain'
+      - 'mailbox.active'
+      # Only with dovecot_quota_enabled
+      - 'mailbox.quota'
+  # roundcube_password_db_user of marcstraube.server.roundcube
+  - name: 'roundcube_password'
+    password: '{{ vault_postfixadmin_db_roundcube_password }}'
+    tables: ['mailbox']
+    select_columns: ['mailbox.username']
+    update_columns: ['mailbox.password', 'mailbox.modified']
+```
 
 ### Password Scheme
 

@@ -23,7 +23,8 @@
 
 # A user to remove loses every privilege on the tables and views of the
 # schema, not only on the tables its entry lists now: a grant left from an
-# earlier 'tables' list would block DROP ROLE.
+# earlier 'tables' list would block DROP ROLE. A table with columns in
+# 'select_columns' gets SELECT on those columns below instead.
 - name: Readers | Grant SELECT on the PostfixAdmin tables (PostgreSQL)
   community.postgresql.postgresql_privs:
     login_db: '{{ postfixadmin_db_name }}'
@@ -32,9 +33,7 @@
     roles: '{{ item.name }}'
     type: table
     schema: public
-    objs: >-
-      {{ 'ALL_IN_SCHEMA' if __postfixadmin_absent | bool
-         else item.tables | default(__postfixadmin_reader_tables) | join(',') }}
+    objs: "{{ 'ALL_IN_SCHEMA' if __postfixadmin_absent | bool else __postfixadmin_select_tables | join(',') }}"
     privs: "{{ 'ALL' if __postfixadmin_absent | bool else 'SELECT' }}"
     state: "{{ 'absent' if __postfixadmin_absent | bool else 'present' }}"
     # A user removed by an earlier run has nothing left to revoke
@@ -46,30 +45,95 @@
     label: '{{ item.name }}'
   vars:
     __postfixadmin_absent: "{{ item.state | default('present') == 'absent' }}"
+    __postfixadmin_select_tables: >-
+      {{ item.tables | default(__postfixadmin_reader_tables)
+         | reject('in', item.select_columns | default([]) | map('regex_replace', '[.].*$', '') | list)
+         | list }}
+  register: __postfixadmin_readers_tables
+  when:
+    - postfixadmin_db_type == 'postgresql'
+    - __postfixadmin_absent | bool or __postfixadmin_select_tables | length > 0
+
+# A table-level SELECT covers every column, and revoking SELECT from single
+# columns leaves it in place. A table that moves to 'select_columns' loses
+# its table-level SELECT here, only where the table ACL (pg_class.relacl)
+# holds one, since a REVOKE also clears the column SELECT. The REVOKE and
+# the GRANT of the columns run in one transaction: the reader keeps reading
+# the table during the move, and a failing GRANT (an unknown column) leaves
+# the table-level SELECT in place.
+- name: Readers | Read the table privileges of the column readers (PostgreSQL)
+  community.postgresql.postgresql_query:
+    login_db: '{{ postfixadmin_db_name }}'
+    login_unix_socket: '{{ __postfixadmin_pg_socket_dir | default(omit, true) }}'
+    login_port: '{{ postfixadmin_db_port | int }}'
+    query: >-
+      SELECT c.relname AS tbl FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      CROSS JOIN LATERAL aclexplode(c.relacl) x JOIN pg_roles r ON r.oid = x.grantee
+      WHERE n.nspname = 'public' AND x.privilege_type = 'SELECT' AND r.rolname = %(role)s
+    named_args:
+      role: '{{ item.name }}'
+  become: true
+  become_user: postgres
+  loop: '{{ __postfixadmin_db_readers_present }}'
+  loop_control:
+    label: '{{ item.name }}'
+  register: __postfixadmin_table_privs
+  changed_when: false
+  check_mode: false
+  when:
+    - postfixadmin_db_type == 'postgresql'
+    - item.select_columns | default([]) | length > 0
+
+# Identifiers are validated in main.yml (lowercase SQL names)
+- name: Readers | Move SELECT on the tables of 'select_columns' to the columns (PostgreSQL)
+  community.postgresql.postgresql_query:
+    login_db: '{{ postfixadmin_db_name }}'
+    login_unix_socket: '{{ __postfixadmin_pg_socket_dir | default(omit, true) }}'
+    login_port: '{{ postfixadmin_db_port | int }}'
+    query: >-
+      REVOKE SELECT ON public."{{ item.1 }}" FROM "{{ item.0.item.name }}";
+      GRANT SELECT ("{{ item.0.item.select_columns | select('match', '^' ~ item.1 ~ '[.]')
+      | map('regex_replace', '^[^.]*[.]', '') | unique | sort | join('", "') }}")
+      ON public."{{ item.1 }}" TO "{{ item.0.item.name }}"
+  become: true
+  become_user: postgres
+  loop: >-
+    {%- set ns = namespace(pairs=[]) -%}
+    {%- for result in __postfixadmin_table_privs.results | default([]) | selectattr('query_result', 'defined') -%}
+    {%- set wanted = result.item.select_columns | map('regex_replace', '[.].*$', '') | unique | list -%}
+    {%- for table in result.query_result | map(attribute='tbl') | select('in', wanted) -%}
+    {%- set ns.pairs = ns.pairs + [[result, table]] -%}
+    {%- endfor -%}
+    {%- endfor -%}
+    {{ ns.pairs }}
+  loop_control:
+    label: '{{ item.0.item.name }}: SELECT {{ item.1 }} to columns'
+  register: __postfixadmin_readers_table_revokes
   when: postfixadmin_db_type == 'postgresql'
 
-# UPDATE on single columns ('update_columns': SOGo changes a password
-# through the c_password column of its view). postgresql_privs grants on
-# whole tables only, so the column privileges are read from the column ACLs
-# (pg_attribute.attacl, which a table-level grant does not fill) and granted
-# or revoked here; a column taken out of 'update_columns' loses the grant.
+# SELECT and UPDATE on single columns ('select_columns', 'update_columns':
+# SOGo changes a password through the c_password column of its view).
+# postgresql_privs grants on whole tables only, so the column privileges
+# are read from the column ACLs (pg_attribute.attacl, which a table-level
+# grant does not fill) and granted or revoked here; a column taken out of
+# the lists loses the grant. Only names of the validated form are revoked:
+# a column name read from the database could carry SQL.
 - name: Readers | Read the column privileges (PostgreSQL)
   community.postgresql.postgresql_query:
     login_db: '{{ postfixadmin_db_name }}'
     login_unix_socket: '{{ __postfixadmin_pg_socket_dir | default(omit, true) }}'
     login_port: '{{ postfixadmin_db_port | int }}'
     query: >-
-      SELECT c.relname || '.' || a.attname AS col FROM pg_attribute a
+      SELECT c.relname || '.' || a.attname AS col, x.privilege_type AS priv FROM pg_attribute a
       JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
       CROSS JOIN LATERAL aclexplode(a.attacl) x JOIN pg_roles r ON r.oid = x.grantee
-      WHERE n.nspname = 'public' AND x.privilege_type = 'UPDATE' AND r.rolname = %(role)s
+      WHERE n.nspname = 'public' AND x.privilege_type IN ('SELECT', 'UPDATE')
+      AND r.rolname = %(role)s
     named_args:
       role: '{{ item.name }}'
   become: true
   become_user: postgres
-  loop: "{{ __postfixadmin_db_readers_public | rejectattr('state', 'defined') | list
-            + __postfixadmin_db_readers_public | selectattr('state', 'defined')
-              | selectattr('state', 'eq', 'present') | list }}"
+  loop: '{{ __postfixadmin_db_readers_present }}'
   loop_control:
     label: '{{ item.name }}'
   register: __postfixadmin_column_privs
@@ -78,32 +142,37 @@
   when: postfixadmin_db_type == 'postgresql'
 
 # Identifiers are validated in main.yml (lowercase SQL names)
-- name: Readers | Grant and revoke UPDATE on columns (PostgreSQL)
+- name: Readers | Grant and revoke SELECT and UPDATE on columns (PostgreSQL)
   community.postgresql.postgresql_query:
     login_db: '{{ postfixadmin_db_name }}'
     login_unix_socket: '{{ __postfixadmin_pg_socket_dir | default(omit, true) }}'
     login_port: '{{ postfixadmin_db_port | int }}'
     query: >-
-      {{ 'GRANT' if item.1.grant else 'REVOKE' }} UPDATE ({{ item.1.column.split('.') | last }})
-      ON public.{{ item.1.column.split('.') | first }}
+      {{ 'GRANT' if item.1.grant else 'REVOKE' }} {{ item.1.priv }} ("{{ item.1.column.split('.') | last }}")
+      ON public."{{ item.1.column.split('.') | first }}"
       {{ 'TO' if item.1.grant else 'FROM' }} "{{ item.0.item.name }}"
   become: true
   become_user: postgres
   loop: >-
     {%- set ns = namespace(pairs=[]) -%}
     {%- for result in __postfixadmin_column_privs.results | default([]) | selectattr('query_result', 'defined') -%}
-    {%- set current = result.query_result | map(attribute='col') | list -%}
-    {%- set wanted = result.item.update_columns | default([]) -%}
+    {%- for priv in ['SELECT', 'UPDATE'] -%}
+    {%- set current = result.query_result | selectattr('priv', 'eq', priv) | map(attribute='col')
+                      | select('match', '^[a-z_][a-z0-9_]*[.][a-z_][a-z0-9_]*$') | list -%}
+    {%- set wanted = result.item[priv | lower ~ '_columns'] | default([]) | unique | list -%}
     {%- for column in wanted | reject('in', current) -%}
-    {%- set ns.pairs = ns.pairs + [[result, {'column': column, 'grant': true}]] -%}
+    {%- set ns.pairs = ns.pairs + [[result, {'priv': priv, 'column': column, 'grant': true}]] -%}
     {%- endfor -%}
     {%- for column in current | reject('in', wanted) -%}
-    {%- set ns.pairs = ns.pairs + [[result, {'column': column, 'grant': false}]] -%}
+    {%- set ns.pairs = ns.pairs + [[result, {'priv': priv, 'column': column, 'grant': false}]] -%}
+    {%- endfor -%}
     {%- endfor -%}
     {%- endfor -%}
     {{ ns.pairs }}
   loop_control:
-    label: "{{ item.0.item.name }}: {{ 'GRANT' if item.1.grant else 'REVOKE' }} UPDATE {{ item.1.column }}"
+    label: >-
+      {{ item.0.item.name }}: {{ 'GRANT' if item.1.grant else 'REVOKE' }} {{ item.1.priv }} {{ item.1.column }}
+  register: __postfixadmin_readers_columns
   when: postfixadmin_db_type == 'postgresql'
 
 # The grants were revoked above; a user that still holds privileges in
@@ -129,17 +198,25 @@
     name: '{{ item.name }}'
     host: '{{ item.host | default("localhost") }}'
     password: '{{ item.password | default(omit) }}'
-    # SELECT on every table, UPDATE on the columns of 'update_columns' in the form
+    # SELECT on every table (on the columns of 'select_columns' where the
+    # table has any), UPDATE on the columns of 'update_columns', in the form
     # SHOW GRANTS prints it (sorted, quoted), so a run without a change
     # reports none
     priv: >-
-      {%- set ns = namespace(privs=[]) -%}
+      {%- set ns = namespace(privs=[], table=[]) -%}
       {%- for table in item.tables | default(__postfixadmin_reader_tables) -%}
-      {%- set columns = item.update_columns | default([]) | select('match', '^' ~ table ~ '[.]')
-                        | map('regex_replace', '^[^.]*[.]', '') | sort | list -%}
-      {%- set ns.privs = ns.privs + [postfixadmin_db_name ~ '.' ~ table ~ ':SELECT'
-            ~ ((',UPDATE (' ~ columns | map('regex_replace', '^(.*)$', '`\\1`') | join(', ') ~ ')')
-               if columns | length > 0 else '')] -%}
+      {%- set ns.table = [] -%}
+      {%- for priv in ['SELECT', 'UPDATE'] -%}
+      {%- set columns = item[priv | lower ~ '_columns'] | default([]) | select('match', '^' ~ table ~ '[.]')
+                        | map('regex_replace', '^[^.]*[.]', '') | unique | sort | list -%}
+      {%- if columns | length > 0 -%}
+      {%- set quoted = columns | map('regex_replace', '^(.*)$', '`\\1`') | join(', ') -%}
+      {%- set ns.table = ns.table + [priv ~ ' (' ~ quoted ~ ')'] -%}
+      {%- elif priv == 'SELECT' -%}
+      {%- set ns.table = ns.table + [priv] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set ns.privs = ns.privs + [postfixadmin_db_name ~ '.' ~ table ~ ':' ~ ns.table | join(',')] -%}
       {%- endfor -%}
       {{ ns.privs | join('/') }}
     login_unix_socket: '{{ __postfixadmin_mariadb_login_socket }}'
@@ -148,4 +225,5 @@
   loop_control:
     label: '{{ item.name }}@{{ item.host | default("localhost") }}'
   no_log: true
+  register: __postfixadmin_readers_mariadb
   when: postfixadmin_db_type == 'mariadb'

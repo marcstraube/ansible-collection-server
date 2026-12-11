@@ -2,7 +2,9 @@
 # Changes the accounts behind the role's back, as an admin would in the web
 # interface, then runs the role with accounts_changed.yml (updates, a new
 # password, a rehash, removals). Further runs remove a read-only user and
-# the SOGo view and restore both; the last run must change nothing. The
+# the SOGo view and restore both; the last run must change nothing. Then
+# column privileges are taken away and given back (UPDATE of the SOGo
+# view, a reader moved from table-level to column SELECT). The
 # helper's check mode follows: it reports changed accounts and leaves the
 # database as it is. A role run under the check_mode keyword closes; it
 # must not write either (the scenario's check steps cover --check).
@@ -292,6 +294,93 @@
           - (__side_effect_updatable.stdout | from_json | first).values() | first | upper == 'YES'
           - postfixadmin_db_type != 'postgresql' or __postfixadmin_sogo_view is changed
         fail_msg: '{{ __side_effect_updatable.stdout }}'
+
+    #
+    # Column SELECT: select_columns taken away (table-level SELECT, as a
+    # reader of an earlier role version has it) and given back
+    #
+
+    - name: Side Effect | Include postfixadmin role without select_columns  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        postfixadmin_db_readers:
+          - name: 'postfix_ro'
+            password: 'postfix-Reader-42'
+          - name: 'sogo_ro'
+            password: 'sogo-Reader-42'
+            tables: ['sogo_users']
+            update_columns: ['sogo_users.c_password']
+
+    - name: Side Effect | Read the password column as postfix_ro with table-level SELECT (PostgreSQL)
+      community.postgresql.postgresql_query:
+        login_host: '127.0.0.1'
+        login_user: 'postfix_ro'
+        login_password: 'postfix-Reader-42'
+        login_db: 'postfixadmin'
+        query: 'SELECT password FROM mailbox'
+      changed_when: false
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Read the password column as postfix_ro with table-level SELECT (MariaDB)
+      ansible.mariadb.mariadb_query:
+        login_unix_socket: '{{ __side_effect_mariadb_sockets[ansible_facts["os_family"]] }}'
+        login_user: 'postfix_ro'
+        login_password: 'postfix-Reader-42'
+        login_db: 'postfixadmin'
+        query: 'SELECT password FROM mailbox'
+      changed_when: false
+      when: postfixadmin_db_type == 'mariadb'
+
+    - name: Side Effect | Include postfixadmin role with select_columns again  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+
+    - name: Side Effect | Assert the table-level SELECT moved to the columns
+      ansible.builtin.assert:
+        that:
+          - postfixadmin_db_type != 'postgresql' or __postfixadmin_readers_table_revokes is changed
+          # The move grants the columns in the same transaction
+          - postfixadmin_db_type != 'postgresql' or __postfixadmin_readers_columns is not changed
+          - postfixadmin_db_type != 'mariadb' or __postfixadmin_readers_mariadb is changed
+
+    - name: Side Effect | Read the password column as postfix_ro with column SELECT (PostgreSQL)
+      community.postgresql.postgresql_query:
+        login_host: '127.0.0.1'
+        login_user: 'postfix_ro'
+        login_password: 'postfix-Reader-42'
+        login_db: 'postfixadmin'
+        query: 'SELECT password FROM mailbox'
+      register: __side_effect_column_pg
+      failed_when: >-
+        __side_effect_column_pg is succeeded
+        or __side_effect_column_pg.msg is not search('permission denied')
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Read the password column as postfix_ro with column SELECT (MariaDB)
+      ansible.mariadb.mariadb_query:
+        login_unix_socket: '{{ __side_effect_mariadb_sockets[ansible_facts["os_family"]] }}'
+        login_user: 'postfix_ro'
+        login_password: 'postfix-Reader-42'
+        login_db: 'postfixadmin'
+        query: 'SELECT password FROM mailbox'
+      register: __side_effect_column_mariadb
+      failed_when: >-
+        __side_effect_column_mariadb is succeeded
+        or __side_effect_column_mariadb.msg is not search('command denied')
+      when: postfixadmin_db_type == 'mariadb'
+
+    - name: Side Effect | Include postfixadmin role with select_columns once more  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+
+    - name: Side Effect | Assert the last run changed no grant
+      ansible.builtin.assert:
+        that:
+          - __postfixadmin_readers_tables is not changed
+          - __postfixadmin_readers_table_revokes is not changed
+          - __postfixadmin_readers_columns is not changed
+          - __postfixadmin_readers_mariadb is not changed
 
     #
     # Check mode of the helper on the configured host

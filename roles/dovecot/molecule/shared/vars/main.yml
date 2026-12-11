@@ -9,11 +9,22 @@
 postfixadmin_enabled: true
 postfixadmin_db_password: 'test-db-Password-42'
 postfixadmin_db_create: true
-# The read-only user Dovecot connects as
+# The read-only user Dovecot connects as, with SELECT on the columns of
+# the passdb, userdb and iterate queries only (quota: dovecot_quota_enabled)
 postfixadmin_db_readers:
   - name: 'dovecot'
     password: '{{ dovecot_db_password }}'
     tables: ['mailbox', 'domain']
+    select_columns:
+      - 'domain.domain'
+      - 'domain.active'
+      - 'domain.backupmx'
+      - 'mailbox.username'
+      - 'mailbox.password'
+      - 'mailbox.maildir'
+      - 'mailbox.domain'
+      - 'mailbox.active'
+      - 'mailbox.quota'
 # The test domains under .example have no DNS records, which PostfixAdmin
 # checks for every domain and address by default
 postfixadmin_extra_config:
