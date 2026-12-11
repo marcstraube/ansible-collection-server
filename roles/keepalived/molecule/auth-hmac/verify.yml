@@ -103,7 +103,7 @@
           Holders: {{ ansible_play_hosts | map('extract', hostvars) | selectattr('__verify_holds')
                       | map(attribute='inventory_hostname') | list }}
         quiet: true
-      run_once: true
+      when: inventory_hostname == ansible_play_hosts | first
 
     - name: Verify | Read the journal of keepalived
       ansible.builtin.command:
