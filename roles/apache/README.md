@@ -461,6 +461,16 @@ On the SSL side the default vhost also serves clients with unknown SNI. When
 `apache_vhosts_exclusive` is enabled, the previously unprefixed config of a
 newly flagged vhost is pruned automatically.
 
+The switches of the vhost lists accept `true` and `false` only:
+`default_vhost` in every list, `redirect_to_https` in `apache_vhosts` and
+`apache_reverse_proxies`, `proxy_preserve_host` and `websocket_enabled` in
+`apache_reverse_proxies`, and `http2` (see [HTTP/2](#http2)) as well as
+`ssl_honor_cipher_order` (default `apache_ssl_honor_cipher_order`) in
+`apache_vhosts_ssl`. Anything else, such as a quoted `'false'` (which a
+template would read as on), `~` or `1`, fails the run before any change.
+`apache_ssl_honor_cipher_order` (default `true`) takes the same values as
+`apache_http2_enabled`, the strings `-e` passes included.
+
 ### Exclusive Vhost Pruning
 
 | Variable                  | Default | Description                                       |
@@ -643,9 +653,53 @@ firewall, for example through the `marcstraube.common.firewalld` role.
 `proxy_headers` takes a mapping of header name to value. Each header becomes
 a `RequestHeader set` in the reverse proxy vhost, which replaces a header of
 that name the client sent; an empty value (`''`) becomes `RequestHeader
-unset` and removes it. Values are quoted by the role and use the value syntax
-of `mod_headers` (format specifiers such as `%{VARNAME}e`, `expr=`). With
-any `proxy_headers` set, the role loads `mod_headers`.
+unset` and removes it. With any `proxy_headers` set, the role loads
+`mod_headers` through the main configuration (`apache:configure`), like the
+proxy modules. If `mod_headers` is not loaded yet (security headers off), a
+run limited to `--tags apache:vhosts` that adds the first `proxy_headers`
+therefore fails at the configuration test, before Apache reloads.
+
+Values are quoted by the role (a `"` or `\` in the value reaches
+`mod_headers` unchanged) and use the value syntax of `mod_headers`:
+
+| In the value          | Sent to the backend                                          |
+| --------------------- | ------------------------------------------------------------ |
+| `%%`                  | A literal `%`; so is a `%` at the very end                   |
+| `%{VARNAME}e`         | Environment variable of the request, `(null)` if unset       |
+| `%{VARNAME}s`         | `mod_ssl` variable such as `SSL_PROTOCOL`, `(null)` if unset |
+| `%t`, `%D`            | Request time, duration in microseconds (`t=…`, `D=…`)        |
+| `%l`, `%i`, `%b`      | Load average, idle and busy workers (`l=…`, `i=…`, `b=…`)    |
+| `\\`                  | A literal `\`                                                |
+| `\t`                  | A tab                                                        |
+| `\` before others     | The backslash itself, so `\%` does not escape `%`            |
+| `${NAME}`             | A `Define` or environment variable of httpd, see below       |
+| `expr=…` at the start | The whole value is an Apache expression (`ap_expr`)          |
+
+Any other `%` (`50% off`, `%{VARNAME}` without a letter, an unknown letter)
+fails the run before any change; write a literal percent sign as `%%`.
+`\n` and `\r` would put a line break into the header and fail the run as
+well; write `\\n` for a backslash followed by `n`. A value starting with
+`expr=` is an Apache expression, where `\\` is a backslash, `\n`, `\r`,
+`\b` and `\f` are control characters and an octal escape such as `\012`
+stands for any byte: the role refuses those and leaves the rest of the
+expression to Apache's configuration test.
+Apache replaces `${NAME}` anywhere in its configuration when it reads it,
+with a `Define` or an environment variable of the httpd process, and keeps
+it as written if neither exists.
+
+```yaml
+proxy_headers:
+  # The backend receives "X-Discount: 50% t=1765450000000000"
+  X-Discount: '50%% %t'
+```
+
+`Host` only reaches the backend with `proxy_preserve_host: true` (the
+default): without it `mod_proxy` replaces the header with the host of
+`proxy_pass`, so the role refuses a `Host` entry there. `mod_proxy` also
+drops or rebuilds other headers before the request goes to the backend,
+among them `Connection` (and every header it names), `Proxy-Connection`,
+`Keep-Alive`, `TE`, `Trailer`, `Upgrade`, `Content-Length` and
+`Transfer-Encoding`; the role does not check for those.
 
 `mod_proxy_http` adds `X-Forwarded-For`, `X-Forwarded-Host` and
 `X-Forwarded-Server` after `mod_headers` has run (`ProxyAddHeaders On`, the
@@ -674,8 +728,9 @@ set, the client address is the one `mod_remoteip` determined.
 
 Header names may contain letters, digits, `-`, `_` and `.`; a value is a
 string or number on one line. Anything else, a name given twice in different
-case, or a `proxy_headers` that is not a mapping fails the run before any
-change.
+case (Apache compares names without case, so the later line would replace the
+earlier one), or a `proxy_headers` that is not a mapping fails the run before
+any change.
 
 ### Client Address Behind a Reverse Proxy
 

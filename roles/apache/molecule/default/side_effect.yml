@@ -247,6 +247,74 @@
                   ~ (__side_effect_autoindex_conf.content | default('') | b64decode) }}
         success_msg: 'autoindex is loaded, the package autoindex.conf stays neutral and is kept by exclusive mode'
 
+# With the security headers off, mod_headers is loaded for proxy_headers
+# alone; the reverse proxy must still send its header to the backend.
+- name: Side Effect | Proxy headers without security headers
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    # The role never disables mod_headers on Debian, so it would stay enabled
+    # from converge; disabled here, the run has to enable it again.
+    - name: Side Effect | Disable mod_headers before the run (Debian)
+      community.general.apache2_module:
+        name: 'headers'
+        state: absent
+        ignore_configcheck: true
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Side Effect | Include apache role with proxy headers and no security headers  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        apache_enabled: true
+        apache_vhosts_exclusive: true
+        apache_vhosts_keep:
+          - 'zz-keep.example.local.conf'
+        apache_ssl_enabled: true
+        apache_http2_enabled: true
+        apache_acme_challenge_enabled: true
+        apache_modules_enabled:
+          - 'auth_basic'
+        apache_security_headers_enabled: false
+        apache_reverse_proxies:
+          - server_name: 'headers-only.example.local'
+            proxy_pass: 'http://127.0.0.1:8090'
+            proxy_headers:
+              X-Only-Header: 'proxy'
+
+    - name: Side Effect | Load Apache without security headers
+      ansible.builtin.meta: flush_handlers
+
+    - name: Side Effect | Read the loaded modules without security headers
+      ansible.builtin.command:
+        cmd: "{{ 'apache2ctl' if ansible_facts['os_family'] == 'Debian' else 'httpd' }} -M"
+      register: __side_effect_headers_only_modules
+      changed_when: false
+
+    - name: Side Effect | Request the reverse proxy without security headers
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1/'
+        headers:
+          Host: 'headers-only.example.local'
+        return_content: true
+        status_code: 200
+      register: __side_effect_headers_only
+
+    - name: Side Effect | Assert mod_headers sets the proxy header without security headers
+      ansible.builtin.assert:
+        that:
+          - __side_effect_headers_only_modules.stdout is search('headers_module')
+          - __side_effect_headers_only.x_frame_options is not defined
+          - >-
+            __side_effect_headers_only.content | from_json
+            | selectattr('0', 'eq', 'x-only-header') | map(attribute='1') | list == ['proxy']
+        fail_msg: >-
+          Modules: {{ __side_effect_headers_only_modules.stdout_lines | select('search', 'headers') | list }};
+          X-Frame-Options: {{ __side_effect_headers_only.x_frame_options | default('none') }};
+          backend received: {{ __side_effect_headers_only.content }}
+        success_msg: 'proxy_headers loads mod_headers on its own; the backend gets the header'
+
 # Exclusive mode prunes the test vhost again
 - name: Side Effect | Restore the converged state
   ansible.builtin.import_playbook: converge.yml
@@ -805,6 +873,7 @@
           - >-
             __side_effect_http2_error | default('')
             is search("http2 of vhost 'string.example.local' must be true or false")
+          - __side_effect_http2_error | default('') is search("got str 'off'")
           - >-
             __side_effect_http2_default_error | default('')
             is search('apache_http2_enabled must be true or false')
@@ -848,6 +917,35 @@
                 proxy_headers:
                   X-Bool: true
                   X-Lines: "one\ntwo"
+              # '%' that starts no format specifier; '100%%', a '%' at the
+              # end and an expr= value are valid
+              - server_name: 'headers-percent.example.local'
+                proxy_pass: 'http://127.0.0.1:8090'
+                proxy_headers:
+                  X-Percent: '50% off'
+                  X-Brace: '%{FOO}'
+                  X-Literal: '100%% and 5%'
+                  X-Expr: 'expr=%{REMOTE_ADDR}'
+              # '\n' becomes a line break in mod_headers and in an expr=
+              # value; '\\n' is a backslash and an n
+              - server_name: 'headers-escape.example.local'
+                proxy_pass: 'http://127.0.0.1:8090'
+                proxy_headers:
+                  X-Escape: 'one\ntwo'
+                  X-Backslash: 'one\\ntwo'
+                  X-Expr-Escape: 'expr=one\ntwo'
+                  X-Expr-Backslash: 'expr=one\\ntwo'
+                  X-Expr-Feed: 'expr=one\ftwo'
+              - server_name: 'headers-host.example.local'
+                proxy_pass: 'http://127.0.0.1:8090'
+                proxy_preserve_host: false
+                proxy_headers:
+                  host: 'backend.example.local'
+              # Valid: ProxyPreserveHost On (the default) sends Host on
+              - server_name: 'headers-host-kept.example.local'
+                proxy_pass: 'http://127.0.0.1:8090'
+                proxy_headers:
+                  Host: 'backend.example.local'
       rescue:
         - name: Side Effect | Record the proxy header validation failures
           ansible.builtin.set_fact:
@@ -859,7 +957,7 @@
     - name: Side Effect | Assert invalid proxy headers failed the validation
       ansible.builtin.assert:
         that:
-          - __side_effect_proxy_headers_errors | default([]) | length == 4
+          - __side_effect_proxy_headers_errors | default([]) | length == 7
           - __side_effect_proxy_headers_errors[0] is search("'headers-list.example.local' must be a mapping")
           - __side_effect_proxy_headers_errors[0] is search('got a list')
           - __side_effect_proxy_headers_errors[0] is not search('X-Forwarded-For')
@@ -874,10 +972,127 @@
           - __side_effect_proxy_headers_errors[3] is search("'headers-value.example.local' has values that are not")
           - __side_effect_proxy_headers_errors[3] is search('X-Bool')
           - __side_effect_proxy_headers_errors[3] is search('X-Lines')
+          - __side_effect_proxy_headers_errors[4] is search("'headers-percent.example.local' has a % that starts no")
+          - __side_effect_proxy_headers_errors[4] is search('X-Percent')
+          - __side_effect_proxy_headers_errors[4] is search('X-Brace')
+          - __side_effect_proxy_headers_errors[4] is not search('X-Literal')
+          - __side_effect_proxy_headers_errors[4] is not search('X-Expr')
+          - __side_effect_proxy_headers_errors[5] is search("'headers-escape.example.local' has a ")
+          - __side_effect_proxy_headers_errors[5] is search('control character')
+          - __side_effect_proxy_headers_errors[5] is search('X-Escape')
+          - __side_effect_proxy_headers_errors[5] is search('X-Expr-Escape')
+          - __side_effect_proxy_headers_errors[5] is search('X-Expr-Feed')
+          - __side_effect_proxy_headers_errors[5] is not search('X-Backslash')
+          - __side_effect_proxy_headers_errors[5] is not search('X-Expr-Backslash')
+          - __side_effect_proxy_headers_errors[6] is search("'headers-host.example.local' sets or unsets Host")
+          - __side_effect_proxy_headers_errors[6] is search('proxy_preserve_host: true')
         fail_msg: >-
           Invalid proxy headers did not fail as expected
           (errors: {{ __side_effect_proxy_headers_errors | default('none') }})
-        success_msg: 'A proxy_headers that is no mapping, a bad name or value, or a name given twice fails the run'
+        success_msg: >-
+          A proxy_headers that is no mapping, a bad name or value, a name given twice,
+          a '%' that starts no format specifier, a line break escape or a Host without
+          proxy_preserve_host fails the run
+
+- name: Side Effect | Switch validation
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    - name: Side Effect | Run with switches that are not booleans
+      block:
+        - name: Side Effect | Include apache role with switches that are not booleans  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            apache_enabled: true
+            apache_vhosts:
+              - server_name: 'switch-vhost.example.local'
+                document_root: '/var/www/testsite'
+                default_vhost: 'yes'
+            apache_vhosts_ssl:
+              # Valid
+              - server_name: 'switch-ssl.example.local'
+                certificate_file: '/etc/ssl/test/present.crt'
+                certificate_key_file: '/etc/ssl/test/present.key'
+                default_vhost: true
+                ssl_honor_cipher_order: false
+              - server_name: 'switch-ssl-string.example.local'
+                certificate_file: '/etc/ssl/test/present.crt'
+                certificate_key_file: '/etc/ssl/test/present.key'
+                ssl_honor_cipher_order: 'off'
+            apache_reverse_proxies:
+              # A quoted 'false' is true for Jinja and would switch both on
+              - server_name: 'switch-string.example.local'
+                proxy_pass: 'http://127.0.0.1:8090'
+                proxy_preserve_host: 'false'
+                websocket_enabled: 'false'
+              - server_name: 'switch-null.example.local'
+                proxy_pass: 'http://127.0.0.1:8090'
+                proxy_preserve_host: ~
+              - server_name: 'switch-int.example.local'
+                proxy_pass: 'http://127.0.0.1:8090'
+                redirect_to_https: 1
+              # Valid
+              - server_name: 'switch-bool.example.local'
+                proxy_pass: 'http://127.0.0.1:8090'
+                proxy_preserve_host: true
+                websocket_enabled: false
+                redirect_to_https: false
+                default_vhost: false
+      rescue:
+        - name: Side Effect | Record the switch validation failures
+          ansible.builtin.set_fact:
+            __side_effect_switch_errors: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | list }}
+
+    - name: Side Effect | Run with an invalid server cipher order setting
+      block:
+        - name: Side Effect | Include apache role with an invalid server cipher order setting  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            apache_enabled: true
+            apache_ssl_honor_cipher_order: 'maybe'
+      rescue:
+        - name: Side Effect | Record the server cipher order validation failure
+          ansible.builtin.set_fact:
+            __side_effect_honor_error: '{{ ansible_failed_result.msg | default("") }}'
+
+    - name: Side Effect | Assert switches that are not booleans failed the validation
+      ansible.builtin.assert:
+        that:
+          - __side_effect_switch_errors | default([]) | length == 5
+          - >-
+            __side_effect_switch_errors[0]
+            is search("apache_vhosts: default_vhost of 'switch-vhost.example.local' must be true or false")
+          - __side_effect_switch_errors[0] is search("got str 'yes'")
+          - >-
+            __side_effect_switch_errors[1]
+            is search("apache_vhosts_ssl: ssl_honor_cipher_order of 'switch-ssl-string.example.local'")
+          - __side_effect_switch_errors[1] is search("got str 'off'")
+          - >-
+            __side_effect_switch_errors[2]
+            is search("apache_reverse_proxies: proxy_preserve_host of 'switch-string.example.local'")
+          - __side_effect_switch_errors[2] is search("got str 'false'; websocket_enabled of")
+          - __side_effect_switch_errors[3] is search("proxy_preserve_host of 'switch-null.example.local'")
+          - __side_effect_switch_errors[3] is search('got NoneType')
+          - __side_effect_switch_errors[4] is search("redirect_to_https of 'switch-int.example.local'")
+          - __side_effect_switch_errors[4] is search("got int '1'")
+          - __side_effect_switch_errors | join(' ') is not search('switch-ssl\\.')
+          - __side_effect_switch_errors | join(' ') is not search('switch-bool')
+          - >-
+            __side_effect_honor_error | default('')
+            is search("apache_ssl_honor_cipher_order must be true or false, got str 'maybe'")
+        fail_msg: >-
+          Switches that are not booleans did not fail as expected
+          (errors: {{ __side_effect_switch_errors | default('none') }};
+          {{ __side_effect_honor_error | default('none') }})
+        success_msg: >-
+          A switch that is not true or false, or an unknown apache_ssl_honor_cipher_order,
+          fails the run; true and false pass
 
 - name: Side Effect | Clean up
   hosts: all

@@ -217,7 +217,7 @@ DocumentRoot "{{ __apache_document_root }}"
 
     # SSL Cipher Suite (Mozilla Modern compatibility)
     SSLCipherSuite {{ apache_ssl_cipher_suite }}
-    SSLHonorCipherOrder {{ 'on' if apache_ssl_honor_cipher_order else 'off' }}
+    SSLHonorCipherOrder {{ 'on' if apache_ssl_honor_cipher_order | bool else 'off' }}
 
     # SSL Session Cache
     SSLSessionCache {{ apache_ssl_session_cache }}
