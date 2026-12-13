@@ -428,7 +428,8 @@
         - '.envrc'
         - 'allowed.txt'
 
-    # Backend of the reverse proxy headers.example.local: answers every GET
+    # Backend of the proxy header tests (headers.example.local in converge,
+    # headers-only.example.local in side_effect): answers every GET
     # with the request headers it received, as a JSON list of name and value
     # pairs, so verify.yml sees what the proxy passed on (and how often).
     - name: Prepare | Deploy the header echo backend

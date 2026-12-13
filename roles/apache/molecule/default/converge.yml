@@ -18,6 +18,9 @@
       - 80
       - '127.0.0.2:8081'
     apache_ssl_enabled: true
+    # A string, as -e passes it: the templates read it through the bool
+    # filter, so the main configuration and the SSL vhosts render off.
+    apache_ssl_honor_cipher_order: 'off'
     apache_server_tokens: 'Prod'
     apache_server_signature: 'Off'
     apache_trace_enable: 'Off'
@@ -120,8 +123,9 @@
       - '127.0.0.1'
     # Proxies to the header echo backend from prepare.yml. Unsets
     # X-Forwarded-For (mod_proxy_http then sends the client address alone),
-    # replaces X-Forwarded-Proto and adds a header with quotes in its value;
-    # verify.yml sends a forged X-Forwarded-For through it.
+    # replaces X-Forwarded-Proto, adds a header with quotes in its value and
+    # one with a format specifier, a literal percent sign and an escaped
+    # backslash; verify.yml sends a forged X-Forwarded-For through it.
     apache_reverse_proxies:
       - server_name: 'headers.example.local'
         proxy_pass: 'http://127.0.0.1:8090'
@@ -129,6 +133,7 @@
           X-Forwarded-For: ''
           X-Forwarded-Proto: 'https'
           X-Test-Header: 'per "site"'
+          X-Format: 'at %t, 100%%, back\\slash'
     # Two SSL vhosts exercise the conditional deploy: 'present' has a certificate
     # (deployed), 'pending' does not (skipped until certbot issues it).
     apache_vhosts_ssl:

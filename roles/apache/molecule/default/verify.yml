@@ -64,7 +64,8 @@
           - "'ServerSignature Off' in (__apache_config_content.content | b64decode)"
           - "'TraceEnable Off' in (__apache_config_content.content | b64decode)"
           - (__apache_config_content.content | b64decode) is search('(?m)^\\s+ServerLimit\\s+20$')
-        fail_msg: "Apache config missing expected security settings or ServerLimit 20"
+          - (__apache_config_content.content | b64decode) is search('(?m)^\\s*SSLHonorCipherOrder off$')
+        fail_msg: "Apache config missing expected security settings, ServerLimit 20 or SSLHonorCipherOrder off"
         success_msg: "Apache config contains expected security settings"
 
     #
@@ -398,11 +399,18 @@
         path: '{{ __apache_vhosts_dir }}/pending.example.local-ssl.conf'
       register: __apache_ssl_pending_stat
 
+    - name: Verify | Read the SSL vhost with present certificate
+      ansible.builtin.slurp:
+        src: '{{ __apache_vhosts_dir }}/present.example.local-ssl.conf'
+      register: __apache_ssl_present_conf
+
     - name: Verify | Assert conditional SSL vhost deployment
       ansible.builtin.assert:
         that:
           - __apache_ssl_present_stat.stat.exists
           - not __apache_ssl_pending_stat.stat.exists
+          # apache_ssl_honor_cipher_order: 'off' from converge.yml
+          - (__apache_ssl_present_conf.content | b64decode) is search('(?m)^\\s*SSLHonorCipherOrder off$')
         fail_msg: >-
           Conditional SSL deploy wrong: present={{ __apache_ssl_present_stat.stat.exists }},
           pending={{ __apache_ssl_pending_stat.stat.exists }}
@@ -651,9 +659,11 @@
     # Per-Proxy Request Headers
     #
     # headers.example.local unsets X-Forwarded-For, sets X-Forwarded-Proto
-    # and adds X-Test-Header. The request comes from 127.0.0.2, which
-    # mod_remoteip does not trust, so the forged X-Forwarded-For must not
-    # reach the backend and mod_proxy_http sends 127.0.0.2 alone.
+    # and adds X-Test-Header and X-Format, whose %t mod_headers expands and
+    # whose %% and \\ reach the backend as % and \. The request comes from
+    # 127.0.0.2, which mod_remoteip does not trust, so the forged
+    # X-Forwarded-For must not reach the backend and mod_proxy_http sends
+    # 127.0.0.2 alone.
     #
 
     - name: Verify | Read the reverse proxy vhost
@@ -688,15 +698,26 @@
             == ['https']
           - __verify_proxy_headers_received | selectattr('0', 'eq', 'x-test-header') | map(attribute='1') | list
             == ['per "site"']
+          - __verify_proxy_headers_format | length == 1
+          - __verify_proxy_headers_format[0] is match(__verify_proxy_headers_format_expected)
           - __verify_proxy_headers_lines is contains('RequestHeader unset X-Forwarded-For')
           - __verify_proxy_headers_lines is contains('RequestHeader set X-Forwarded-Proto "https"')
           - __verify_proxy_headers_lines is contains('RequestHeader set X-Test-Header "per \\"site\\""')
+          - __verify_proxy_headers_lines is contains(__verify_proxy_headers_format_line)
         fail_msg: >-
           Backend received: {{ __verify_proxy_headers_received }};
           header lines: {{ __verify_proxy_headers_lines | select('match', 'RequestHeader') | list }}
-        success_msg: 'The reverse proxy sets and unsets headers; the forged X-Forwarded-For is gone'
+        success_msg: >-
+          The reverse proxy sets and unsets headers and expands format specifiers;
+          the forged X-Forwarded-For is gone
       vars:
         __verify_proxy_headers_received: '{{ __verify_proxy_headers.stdout | from_json }}'
+        __verify_proxy_headers_format: >-
+          {{ __verify_proxy_headers_received | selectattr('0', 'eq', 'x-format') | map(attribute='1') | list }}
+        # The value holds two backslashes: the template doubles them for the
+        # configuration parser, mod_headers turns the pair into one.
+        __verify_proxy_headers_format_expected: '^at t=[0-9]+, 100%, back\\slash$'
+        __verify_proxy_headers_format_line: 'RequestHeader set X-Format "at %t, 100%%, back\\\\slash"'
         __verify_proxy_headers_lines: >-
           {{ (__verify_proxy_headers_conf.content | b64decode).splitlines() | map('trim') | list }}
 

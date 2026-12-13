@@ -71,6 +71,50 @@ the `custom_config` of a vhost:
 </Directory>
 ```
 
+### `apache` — on/off keys of the vhost lists accept booleans only; `apache_ssl_honor_cipher_order` is validated
+
+The role now validates the keys that switch a part of a vhost on or off,
+before any change. Until now the templates read them by their truth value,
+so any non-empty string switched the feature on, a quoted `'false'`
+included; `default_vhost` went through the `bool` filter for the file name,
+but the check for a single default vhost counted a quoted `'false'` as set.
+These keys now accept `true` and `false` only, and anything else (a string,
+`~`, a number) fails the run:
+
+| List                     | Keys                                                                             |
+| ------------------------ | -------------------------------------------------------------------------------- |
+| `apache_vhosts`          | `default_vhost`, `redirect_to_https`                                             |
+| `apache_vhosts_ssl`      | `default_vhost`, `ssl_honor_cipher_order` (`http2` was checked already)          |
+| `apache_reverse_proxies` | `default_vhost`, `proxy_preserve_host`, `redirect_to_https`, `websocket_enabled` |
+
+`apache_ssl_honor_cipher_order` keeps accepting strings, like
+`apache_http2_enabled`:
+`true`, `false`, `0`, `1` and the strings `true`, `false`, `yes`, `no`,
+`on`, `off`, `1`, `0` in any case. A quoted `'false'` used to render
+`SSLHonorCipherOrder on`; it now renders `off`. Any other value fails the
+run.
+
+#### Required action
+
+Write these keys as unquoted booleans:
+
+```yaml
+# Before
+apache_reverse_proxies:
+  - server_name: 'app.example.com'
+    proxy_pass: 'http://127.0.0.1:3000'
+    proxy_preserve_host: 'false'   # rendered ProxyPreserveHost On
+
+# After
+apache_reverse_proxies:
+  - server_name: 'app.example.com'
+    proxy_pass: 'http://127.0.0.1:3000'
+    proxy_preserve_host: false
+```
+
+Check an `apache_ssl_honor_cipher_order` given as a string: `'false'`, `'no'`
+or `'off'` now switch the server cipher order off, as intended.
+
 ### `nginx` — the role loads the modules of `nginx_modules`
 
 `nginx.conf` now loads every module of `nginx_modules` with a `load_module`

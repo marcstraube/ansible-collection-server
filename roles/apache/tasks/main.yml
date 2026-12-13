@@ -148,6 +148,27 @@
   tags:
     - always
 
+# Decides SSLHonorCipherOrder of the main configuration and of every SSL
+# vhost without its own ssl_honor_cipher_order. Same values as the HTTP/2
+# server default, since -e passes a string; the templates read it through
+# the bool filter, so a quoted 'false' no longer switches it on. Anything
+# else fails before any change.
+- name: Main | Validate the server cipher order setting
+  ansible.builtin.assert:
+    that:
+      - >-
+        apache_ssl_honor_cipher_order is boolean
+        or (apache_ssl_honor_cipher_order is integer and apache_ssl_honor_cipher_order in [0, 1])
+        or (apache_ssl_honor_cipher_order is string
+            and apache_ssl_honor_cipher_order | lower in ['true', 'false', 'yes', 'no', 'on', 'off', '1', '0'])
+    fail_msg: >-
+      apache_ssl_honor_cipher_order must be true or false, got
+      {{ apache_ssl_honor_cipher_order | type_debug }} '{{ apache_ssl_honor_cipher_order }}'
+    quiet: true
+  when: apache_enabled | bool
+  tags:
+    - always
+
 # The per-vhost value decides the Protocols line of the vhost and whether
 # mod_http2 is loaded, so only true and false are accepted. Fails before any
 # change.
@@ -157,7 +178,7 @@
       - item.http2 is boolean
     fail_msg: >-
       apache_vhosts_ssl: http2 of vhost '{{ item.server_name | default('') }}'
-      must be true or false, got '{{ item.http2 }}'
+      must be true or false (without quotes), got {{ item.http2 | type_debug }} '{{ item.http2 }}'
     quiet: true
   loop: "{{ apache_vhosts_ssl | selectattr('http2', 'defined') | list }}"
   loop_control:
@@ -166,10 +187,63 @@
   tags:
     - always
 
+# The switches of the vhosts and reverse proxies: the templates and the
+# default vhost count read them by their truth value, so a quoted 'false'
+# would switch them on (ProxyPreserveHost On, an HTTPS redirect, the
+# websocket rules, SSLHonorCipherOrder on, a second default vhost); the Host
+# check of the proxy headers below relies on proxy_preserve_host as well.
+# Like http2, only true and false are accepted. Fails before any change.
+- name: Main | Validate the switches of the vhosts and reverse proxies
+  ansible.builtin.assert:
+    that:
+      - __apache_switches_invalid | length == 0
+    fail_msg: >-
+      {{ item.0 }}: {% for switch in __apache_switches_invalid -%}
+      {{ switch.key }} of '{{ item.1.server_name | default('') }}' must be true or false
+      (without quotes), got {{ switch.value | type_debug }} '{{ switch.value }}'{{ '; ' if not loop.last else '' }}
+      {%- endfor %}
+    quiet: true
+  loop: >-
+    {{ ['apache_vhosts'] | product(apache_vhosts) | list
+       + ['apache_vhosts_ssl'] | product(apache_vhosts_ssl) | list
+       + ['apache_reverse_proxies'] | product(apache_reverse_proxies) | list }}
+  loop_control:
+    label: "{{ item.0 }}: {{ item.1.server_name | default('') }}"
+  vars:
+    __apache_switch_keys:
+      apache_vhosts: ['default_vhost', 'redirect_to_https']
+      apache_vhosts_ssl: ['default_vhost', 'ssl_honor_cipher_order']
+      apache_reverse_proxies: ['default_vhost', 'proxy_preserve_host', 'redirect_to_https', 'websocket_enabled']
+    __apache_switches_invalid: >-
+      {{ (item.1 | dict2items | selectattr('key', 'in', __apache_switch_keys[item.0])
+          | rejectattr('value', 'boolean') | list)
+         if item.1 is mapping else [] }}
+  when: apache_enabled | bool
+  tags:
+    - always
+
 # The headers of a reverse proxy become RequestHeader lines. A name is a
 # single token of letters, digits, '-', '_' and '.', a value a string or
-# number on one line; two names that differ only in case would set the
-# header twice. Fails before any change.
+# number on one line. Apache compares header names without case, so of two
+# names that differ only in case the later RequestHeader would silently
+# replace the earlier one. Fails before any change.
+#
+# mod_headers parses a value that does not start with 'expr=' as a format
+# string (parse_format_tag in mod_headers.c, httpd 2.4): '%%' and a '%' at
+# the end are a literal '%', any other '%' must start a format specifier,
+# an optional '{argument}' and one of D, t, e, s, l, i, b; anything else
+# makes Apache refuse the configuration. Outside of the specifiers '\\'
+# becomes '\', '\t' a tab, and '\n' and '\r' a line break, which a header
+# value must not contain; a backslash before any other character stays.
+# 'expr=' values are Apache expressions (util_expr_scan.l): there '\\' is a
+# backslash, '\n', '\r', '\b' and '\f' become control characters and an
+# octal escape such as '\012' any byte, so those are refused ('\t' stays
+# allowed, as above); the rest of the expression is left to the
+# configuration test.
+#
+# Without ProxyPreserveHost, mod_proxy replaces the Host header with the
+# host of proxy_pass (ap_proxy_create_hdrbrgd in proxy_util.c), so a Host
+# entry would never reach the backend.
 - name: Main | Validate the proxy headers of the reverse proxies
   ansible.builtin.assert:
     that:
@@ -195,8 +269,48 @@
         else ('has values that are not a string or number on one line for '
               ~ (__apache_proxy_header_values_invalid | to_json))
         if __apache_proxy_header_values_invalid | length > 0
+        else ('has a % that starts no mod_headers format specifier in '
+              ~ (__apache_proxy_header_values_format | to_json)
+              ~ "; a literal percent sign is written '%%'")
+        if __apache_proxy_header_values_format | length > 0
+        else ("has a '\\n' or '\\r' escape (in an expr= value also '\\b', '\\f' or an octal"
+              ~ ' one), which can put a control character into the header, in '
+              ~ (__apache_proxy_header_values_escape | to_json)
+              ~ "; a literal backslash is written '\\\\'")
+        if __apache_proxy_header_values_escape | length > 0
+        else ('sets or unsets Host, which mod_proxy replaces with the host of proxy_pass;'
+              ~ ' set proxy_preserve_host: true to control it')
+        if __apache_proxy_header_host_ignored | bool
         else ''
       }}
+    # Value grammar of mod_headers: the first pattern checks the '%'
+    # sequences, the second also the backslash escapes (a '\\' pair first,
+    # so '\\n' is a backslash and an n).
+    __apache_proxy_header_format_pattern: '(?:[^%]|%%|%(?:\{[^}]*\}+)?[Dtesilb]|%\Z)*'
+    __apache_proxy_header_escape_pattern: '(?:[^%\\]|\\\\|\\(?![rn\\])|%%|%(?:\{[^}]*\}+)?[Dtesilb]|%\Z)*'
+    # expr= values: a backslash pair first, then no backslash before n, r,
+    # b, f or an octal digit
+    __apache_proxy_header_expr_pattern: 'expr=(?:[^\\]|\\[^nrbf0-7]|\\\Z)*'
+    __apache_proxy_header_values_format: >-
+      {{ (item.proxy_headers | dict2items | selectattr('value', 'string')
+          | rejectattr('value', 'match', 'expr=')
+          | rejectattr('value', 'regex', __apache_proxy_header_format_pattern, match_type='fullmatch')
+          | map(attribute='key') | list)
+         if item.proxy_headers is mapping else [] }}
+    __apache_proxy_header_values_escape: >-
+      {{ (item.proxy_headers | dict2items | selectattr('value', 'string')
+          | rejectattr('value', 'match', 'expr=')
+          | rejectattr('value', 'regex', __apache_proxy_header_escape_pattern, match_type='fullmatch')
+          | map(attribute='key') | list
+          + item.proxy_headers | dict2items | selectattr('value', 'string')
+          | selectattr('value', 'match', 'expr=')
+          | rejectattr('value', 'regex', __apache_proxy_header_expr_pattern, match_type='fullmatch')
+          | map(attribute='key') | list)
+         if item.proxy_headers is mapping else [] }}
+    __apache_proxy_header_host_ignored: >-
+      {{ item.proxy_headers is mapping
+         and 'host' in item.proxy_headers.keys() | select('string') | map('lower') | list
+         and not item.proxy_preserve_host | default(true) }}
     __apache_proxy_header_names_invalid: >-
       {{ (item.proxy_headers.keys() | reject('string') | list
           + item.proxy_headers.keys() | select('string')

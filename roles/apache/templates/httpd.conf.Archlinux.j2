@@ -157,7 +157,7 @@ DocumentRoot "{{ __apache_document_root }}"
 
     SSLProtocol {{ apache_ssl_protocol }}
     SSLCipherSuite {{ apache_ssl_cipher_suite }}
-    SSLHonorCipherOrder {{ 'on' if apache_ssl_honor_cipher_order else 'off' }}
+    SSLHonorCipherOrder {{ 'on' if apache_ssl_honor_cipher_order | bool else 'off' }}
 
     SSLSessionCache {{ apache_ssl_session_cache }}
     SSLSessionCacheTimeout {{ apache_ssl_session_cache_timeout }}
