@@ -74,12 +74,27 @@ __keepalived_script_file_keys:
   - content
   - src
 
-# IPv4 and IPv6 addresses, the latter in a form keepalived and the kernel
-# accept (hexadecimal groups with at most one '::'); keepalived
-# --config-test checks the rest
+# IPv4 and IPv6 addresses as keepalived reads them with inet_pton(3): IPv6
+# as eight groups of 1-4 hexadecimal digits, or fewer groups with one '::'
+# standing for the missing ones (RFC 4291 2.2). inet_pton also takes a
+# trailing IPv4 address (::ffff:192.0.2.1, 64:ff9b::192.0.2.1); the role
+# does not, such an address is written in hexadecimal groups.
 __keepalived_ipv4_octet: '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
 __keepalived_ipv4_regex: '^({{ __keepalived_ipv4_octet }}\.){3}{{ __keepalived_ipv4_octet }}\Z'
-__keepalived_ipv6_regex: '^(?=.*:)(?!.*::.*::)[0-9A-Fa-f:]{2,39}\Z'
+__keepalived_ipv6_group: '[0-9A-Fa-f]{1,4}'
+__keepalived_ipv6_forms:
+  - '(G:){7}G'
+  - '(G:){1,7}:'
+  - '(G:){1,6}:G'
+  - '(G:){1,5}(:G){2}'
+  - '(G:){1,4}(:G){3}'
+  - '(G:){1,3}(:G){4}'
+  - '(G:){1,2}(:G){5}'
+  - 'G:(:G){6}'
+  - ':(:G){1,7}'
+  - '::'
+__keepalived_ipv6_regex: >-
+  {{ '^(' ~ (__keepalived_ipv6_forms | join('|') | replace('G', __keepalived_ipv6_group)) ~ ')\Z' }}
 
 # Instances with auth_hmac and the files of their keys
 # (<instance>_<key id>.key in __keepalived_auth_hmac_dir)

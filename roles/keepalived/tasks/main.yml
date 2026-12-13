@@ -282,14 +282,98 @@
          | map('regex_replace', __keepalived_ipv4_regex, '4')
          | map('regex_replace', __keepalived_ipv6_regex, '6') | list }}
     __keepalived_family: '{{ (__keepalived_vip_families | unique | list + [""]) | first }}'
-    # Virtual addresses without prefix length and the addresses of the nodes,
-    # in lower case for IPv6
-    __keepalived_vip_hosts: >-
-      {{ __keepalived_vips | select('string') | map('regex_replace', '/.*$', '') | map('lower')
-         | reject('equalto', '') | list }}
-    __keepalived_node_addresses: >-
-      {{ __keepalived_peers | union([__keepalived_entry.unicast_src_ip | default('')]) | select('string')
-         | map('lower') | reject('equalto', '') | list }}
+    # [instance name, address as given] of the virtual addresses of the other
+    # instances on the same interface. The same address on two interfaces
+    # stays allowed: an IPv6 instance starts with a link-local address such
+    # as fe80::1, which is valid once per link.
+    __keepalived_other_vips: >-
+      {%- set ns = namespace(pairs=[]) -%}
+      {%- if __keepalived_entry is mapping and __keepalived_entry.interface | default('') is string
+             and __keepalived_entry.interface | default('') | length > 0 -%}
+      {%- for other_index in range(keepalived_instances | length) if other_index != __keepalived_index -%}
+      {%- set other = keepalived_instances[other_index] -%}
+      {%- if other is mapping and other.interface | default('') == __keepalived_entry.interface
+             and other.virtual_ipaddresses | default([]) is sequence
+             and other.virtual_ipaddresses | default([]) is not string -%}
+      {%- for address in other.virtual_ipaddresses | default([]) | select('string') -%}
+      {%- set ns.pairs = ns.pairs + [[other.name | default('(no name)') | string, address]] -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{ ns.pairs }}
+    # Every address as given mapped to one form for the comparisons, so
+    # 2001:db8::1 and 2001:DB8:0::1 count as one address: without prefix
+    # length, IPv6 in lower case with all eight groups and no leading zeros.
+    # An IPv6 address that does not expand to eight groups of 1-4 digits
+    # keeps its spelling; the format checks reject it. The IPv4 pattern
+    # accepts no leading zeros, so IPv4 is unique already. skip_nulls=false
+    # keeps the strings 'None' and 'null', which flatten drops by default.
+    __keepalived_canonical: >-
+      {%- set ns = namespace(addresses={}) -%}
+      {%- for address in [__keepalived_vips, __keepalived_peers, [__keepalived_entry.unicast_src_ip | default('')],
+                          __keepalived_other_vips | map('last') | list]
+                         | flatten(levels=1, skip_nulls=false) if address is string -%}
+      {%- set host = address | regex_replace('/.*$', '') | lower -%}
+      {%- set parts = host | split('::') -%}
+      {%- set head = parts[0] | split(':') if parts[0] | length > 0 else [] -%}
+      {%- set tail = parts[1] | split(':') if parts | length == 2 and parts[1] | length > 0 else [] -%}
+      {%- set groups = (head + ['0'] * (8 - head | length - tail | length) + tail)
+                       if parts | length == 2 else head -%}
+      {%- set ns.addresses = ns.addresses | combine({address: (groups | map('regex_replace', '^0+(?=.)', '')
+                                                               | join(':'))
+                                                              if ':' in host and groups | length == 8
+                                                                 and groups | reject('match', '^[0-9a-f]{1,4}\Z')
+                                                                    | list | length == 0
+                                                              else host}) -%}
+      {%- endfor -%}
+      {{ ns.addresses }}
+    # Pairs of (address as given, canonical form) of the peers and the
+    # virtual addresses
+    __keepalived_peer_pairs: >-
+      {{ __keepalived_peers | select('string')
+         | zip(__keepalived_peers | select('string') | map('extract', __keepalived_canonical)) | list }}
+    __keepalived_vip_pairs: >-
+      {{ __keepalived_vips | select('string')
+         | zip(__keepalived_vips | select('string') | map('extract', __keepalived_canonical)) | list }}
+    __keepalived_canonical_src: >-
+      {{ __keepalived_canonical[__keepalived_entry.unicast_src_ip]
+         if __keepalived_entry.unicast_src_ip | default('') is string
+            and __keepalived_entry.unicast_src_ip | default('') | length > 0 else '' }}
+    # Peers and virtual addresses (prefix length ignored) listed more than
+    # once, every spelling as given
+    __keepalived_duplicate_peers: >-
+      {%- set canonicals = __keepalived_peer_pairs | map(attribute='1') | list -%}
+      {%- set ns = namespace(duplicates=[]) -%}
+      {%- for pair in __keepalived_peer_pairs if canonicals | select('equalto', pair[1]) | list | length > 1 -%}
+      {%- set ns.duplicates = ns.duplicates + [pair[0]] -%}
+      {%- endfor -%}
+      {{ ns.duplicates }}
+    __keepalived_duplicate_vips: >-
+      {%- set canonicals = __keepalived_vip_pairs | map(attribute='1') | list -%}
+      {%- set ns = namespace(duplicates=[]) -%}
+      {%- for pair in __keepalived_vip_pairs if canonicals | select('equalto', pair[1]) | list | length > 1 -%}
+      {%- set ns.duplicates = ns.duplicates + [pair[0]] -%}
+      {%- endfor -%}
+      {{ ns.duplicates }}
+    # Virtual addresses that another instance on the same interface lists as
+    # well, both as given with their instance
+    __keepalived_shared_vips: >-
+      {%- set ns = namespace(found=[]) -%}
+      {%- for pair in __keepalived_vip_pairs if pair[1] | length > 0 -%}
+      {%- for other in __keepalived_other_vips if __keepalived_canonical[other[1]] == pair[1] -%}
+      {%- set ns.found = ns.found + [pair[0] ~ ' in ' ~ __keepalived_entry.name | default('(no name)') ~ ' and '
+                                     ~ other[1] ~ ' in ' ~ other[0]] -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ ns.found }}
+    # Virtual addresses that are also an address of a node, as given; empty
+    # addresses are left to the format checks
+    __keepalived_node_vips: >-
+      {{ __keepalived_vip_pairs | selectattr('1')
+         | selectattr('1', 'in', __keepalived_peer_pairs | map(attribute='1') | select | list
+                                 | union([__keepalived_canonical_src] | select | list))
+         | map('first') | list }}
     __keepalived_bad_vips: >-
       {{ __keepalived_vips | reject('string') | list
          + (__keepalived_vips | select('string')
@@ -376,6 +460,12 @@
              if __keepalived_bad_vips | length > 0 else '',
            'virtual_ipaddresses must all be of one address family; use a second instance for the other.'
              if __keepalived_bad_vips | length == 0 and __keepalived_vip_families | unique | list | length > 1 else '',
+           ('virtual_ipaddresses must not repeat an address of another instance on '
+            ~ __keepalived_entry.interface | default('') ~ ' (got: ' ~ __keepalived_shared_vips | join('; ') ~ ').')
+             if __keepalived_bad_vips | length == 0 and __keepalived_shared_vips | length > 0 else '',
+           ('virtual_ipaddresses lists an address more than once (got: '
+            ~ __keepalived_duplicate_vips | join(', ') ~ ').')
+             if __keepalived_bad_vips | length == 0 and __keepalived_duplicate_vips | length > 0 else '',
            'unicast_peers must be a list of addresses; empty for multicast.'
              if __keepalived_entry.unicast_peers is defined
                 and (__keepalived_entry.unicast_peers is string
@@ -383,8 +473,8 @@
            ('unicast_peers must be addresses of the family of the virtual addresses, without prefix length (got: '
             ~ __keepalived_bad_peers | join(', ') ~ ').')
              if __keepalived_bad_vips | length == 0 and __keepalived_bad_peers | length > 0 else '',
-           'unicast_peers lists an address more than once.'
-             if __keepalived_peers | length != __keepalived_peers | unique | list | length else '',
+           ('unicast_peers lists an address more than once (got: ' ~ __keepalived_duplicate_peers | join(', ') ~ ').')
+             if __keepalived_duplicate_peers | length > 0 else '',
            'unicast_src_ip is required with unicast_peers.'
              if __keepalived_peers | length > 0 and __keepalived_entry.unicast_src_ip is not defined else '',
            'unicast_src_ip is only used with unicast_peers.'
@@ -397,12 +487,12 @@
                              is match(__keepalived_ipv4_regex if __keepalived_family == '4'
                                       else __keepalived_ipv6_regex)) else '',
            'unicast_src_ip must not be one of the unicast_peers.'
-             if __keepalived_entry.unicast_src_ip is defined
-                and __keepalived_entry.unicast_src_ip in __keepalived_peers else '',
+             if __keepalived_canonical_src | length > 0
+                and __keepalived_canonical_src in __keepalived_peer_pairs | map(attribute='1') | list else '',
            ('virtual_ipaddresses must not contain unicast_src_ip or a unicast peer, addresses the nodes '
             ~ 'already use; the address would move away from its node (got: '
-            ~ (__keepalived_vip_hosts | select('in', __keepalived_node_addresses) | join(', ')) ~ ').')
-             if __keepalived_vip_hosts | select('in', __keepalived_node_addresses) | list | length > 0 else '',
+            ~ (__keepalived_node_vips | join(', ')) ~ ').')
+             if __keepalived_node_vips | length > 0 else '',
            'track_interfaces must be a list of interface names.'
              if __keepalived_entry.track_interfaces is defined
                 and (__keepalived_entry.track_interfaces is string
