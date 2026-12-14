@@ -258,7 +258,9 @@
 # grant does not fill) and granted or revoked here; a column taken out of
 # the lists loses the grant. As with the tables, only columns of the same
 # relations are read, and only what the owner granted on names of the
-# validated form is revoked; the rest is reported below.
+# validated form is revoked; the rest is reported below. A dropped column
+# keeps its ACL up to PostgreSQL 16 (it can no longer be revoked and does
+# not hold a role), so every column query skips dropped columns.
 - name: Readers | Read the column privileges (PostgreSQL)
   community.postgresql.postgresql_query:
     login_db: '{{ postfixadmin_db_name }}'
@@ -271,7 +273,7 @@
       CROSS JOIN LATERAL aclexplode(a.attacl) x JOIN pg_roles r ON r.oid = x.grantee
       JOIN pg_roles g ON g.oid = x.grantor
       WHERE n.nspname = 'public' AND c.relname::text = ANY(string_to_array(%(tables)s, ','))
-      AND x.privilege_type IN ('SELECT', 'UPDATE') AND r.rolname = %(role)s
+      AND NOT a.attisdropped AND x.privilege_type IN ('SELECT', 'UPDATE') AND r.rolname = %(role)s
     named_args:
       role: '{{ item.name }}'
       # A list would become a PostgreSQL array string with Python quotes
@@ -389,7 +391,7 @@
       SELECT x.grantee, x.grantor, x.privilege_type, c.relname || '.' || a.attname
       FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
       JOIN pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL aclexplode(a.attacl) x
-      WHERE n.nspname = 'public') p JOIN pg_roles r ON r.oid IN (p.grantee, p.grantor)
+      WHERE n.nspname = 'public' AND NOT a.attisdropped) p JOIN pg_roles r ON r.oid IN (p.grantee, p.grantor)
       LEFT JOIN pg_roles e ON e.oid = p.grantee
       WHERE r.rolname = %(role)s ORDER BY 3, 1, 2
     named_args:
@@ -452,7 +454,7 @@
       g.rolname::text, x.grantee, x.grantor
       FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
       CROSS JOIN LATERAL aclexplode(a.attacl) x LEFT JOIN pg_roles e ON e.oid = x.grantee
-      JOIN pg_roles g ON g.oid = x.grantor WHERE n.nspname = 'public') p
+      JOIN pg_roles g ON g.oid = x.grantor WHERE n.nspname = 'public' AND NOT a.attisdropped) p
       WHERE '"{{ item.item.name }}"'::regrole IN (p.grantee_oid, p.grantor_oid);
       IF left_grants IS NOT NULL THEN RAISE EXCEPTION
       'Privileges of {{ item.item.name }} the REVOKE does not remove, revoke them as their grantor: %', left_grants;

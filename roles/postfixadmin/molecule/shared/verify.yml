@@ -584,7 +584,8 @@
           SELECT c.relname || '.' || a.attname AS col FROM pg_attribute a
           JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
           CROSS JOIN LATERAL aclexplode(a.attacl) x
-          WHERE n.nspname = 'public' AND x.privilege_type = 'UPDATE' AND x.grantee = 'sogo_ro'::regrole
+          WHERE n.nspname = 'public' AND NOT a.attisdropped AND x.privilege_type = 'UPDATE'
+          AND x.grantee = 'sogo_ro'::regrole
           ORDER BY 1
       become: true
       become_user: postgres
@@ -625,7 +626,8 @@
           SELECT c.relname || '.' || a.attname AS col FROM pg_attribute a
           JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
           CROSS JOIN LATERAL aclexplode(a.attacl) x
-          WHERE n.nspname = 'public' AND x.privilege_type = 'SELECT' AND x.grantee = 'postfix_ro'::regrole
+          WHERE n.nspname = 'public' AND NOT a.attisdropped AND x.privilege_type = 'SELECT'
+          AND x.grantee = 'postfix_ro'::regrole
           UNION ALL
           SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
           CROSS JOIN LATERAL aclexplode(c.relacl) x

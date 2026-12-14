@@ -608,7 +608,7 @@
           SELECT c.relname || '.' || a.attname || ':' || g.rolname FROM pg_attribute a
           JOIN pg_class c ON c.oid = a.attrelid CROSS JOIN LATERAL aclexplode(a.attacl) x
           JOIN pg_roles g ON g.oid = x.grantee WHERE c.relname IN ('domain', 'mailbox')
-          AND g.rolname LIKE 'molecule_d%'
+          AND NOT a.attisdropped AND g.rolname LIKE 'molecule_d%'
       become: true
       become_user: postgres
       register: __side_effect_drop_privs
