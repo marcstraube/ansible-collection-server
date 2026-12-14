@@ -11,21 +11,29 @@
 
   vars:
     __test_instance: '{{ __test_instances | first }}'
+    __test_ipv6_instance: >-
+      {{ __test_instance | combine({'virtual_ipaddresses': ['fe80::1/64', '2001:db8::100/128'],
+                                    'unicast_src_ip': '2001:db8::1', 'unicast_peers': ['2001:db8::2']}) }}
     __test_short_keys:
       - id: 1
         secret: 'too-short'  # pragma: allowlist secret
     __test_auth_keys:
       - id: 1
         secret: 'hex:000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'  # pragma: allowlist secret
-    # One case per check: key, settings, expected part of the message
+    # One case per check: key, settings, expected part of the message and
+    # optional parts the message must not contain
     __side_effect_cases:
       - key: 'duplicate_name'
         vars:
-          keepalived_instances: "{{ __test_instances + [__test_instance | combine({'virtual_router_id': 52})] }}"
+          keepalived_instances: >-
+            {{ __test_instances + [__test_instance | combine({'virtual_router_id': 52,
+                                                              'virtual_ipaddresses': ['192.0.2.101/32']})] }}
         message: 'name appears more than once in keepalived_instances'
       - key: 'duplicate_router_id'
         vars:
-          keepalived_instances: "{{ __test_instances + [__test_instance | combine({'name': 'VI_OTHER'})] }}"
+          keepalived_instances: >-
+            {{ __test_instances + [__test_instance | combine({'name': 'VI_OTHER',
+                                                              'virtual_ipaddresses': ['192.0.2.101/32']})] }}
         message: 'virtual_router_id 51 is used more than once on eth0'
       - key: 'priority_owner'
         vars:
@@ -35,6 +43,78 @@
         vars:
           keepalived_instances: "{{ [__test_instance | combine({'virtual_ipaddresses': ['192.0.2.300/24']})] }}"
         message: 'virtual_ipaddresses must be IPv4 or IPv6 addresses'
+      # Groups of more than four digits, more than eight groups, groups that
+      # do not add up to eight, two '::' and the IPv4-mapped form
+      - key: 'invalid_ipv6_forms'
+        vars:
+          keepalived_instances: >-
+            {{ [__test_instance | combine({'virtual_ipaddresses': ['12345::1/128', '1:2:3:4:5:6:7:8:9/128',
+                                                                   '1:2:3/128', '1:2:3:4::5:6:7:8/128',
+                                                                   '1::2::3/128', '::ffff:192.0.2.1/128',
+                                                                   '::1:2:3:4:5:6:7:8/128', '1::12345/128']})] }}
+        message: >-
+          virtual_ipaddresses must be IPv4 or IPv6 addresses with an optional prefix length (got: 12345::1,
+          1:2:3:4:5:6:7:8:9, 1:2:3, 1:2:3:4::5:6:7:8, 1::2::3, ::ffff:192.0.2.1, ::1:2:3:4:5:6:7:8, 1::12345)
+      # Valid IPv6 forms pass the format checks; priority 255 makes the run fail
+      - key: 'valid_ipv6_forms'
+        vars:
+          keepalived_instances: >-
+            {{ [__test_instance | combine({'priority': 255,
+                                           'virtual_ipaddresses': ['fe80::1/64', '2001:db8:1:2:3:4:5:6/128',
+                                                                   '2001:db8::/64', '1::2:3:4:5:6:7/128',
+                                                                   '::1/128', '1:2:3:4:5:6:7::/128',
+                                                                   'a:b::c:d/128', '1:2:3::4:5:6:7/128',
+                                                                   '::/128'],
+                                           'unicast_src_ip': '2001:DB8:0:0:0:0:0:A',
+                                           'unicast_peers': ['2001:db8::b']})] }}
+        message: 'priority must be a number from 1 to 254'
+        absent:
+          - 'must be IPv4 or IPv6 addresses'
+          - 'unicast_peers must be addresses'
+          - 'unicast_src_ip must be an address'
+          - 'more than once'
+      # One virtual address in two instances on the same interface, in two
+      # spellings
+      - key: 'vip_in_other_instance'
+        vars:
+          keepalived_instances: >-
+            {{ [__test_ipv6_instance,
+                __test_ipv6_instance | combine({'name': 'VI_OTHER', 'virtual_router_id': 52,
+                                               'virtual_ipaddresses': ['fe80::2/64', '2001:DB8:0::100/64']})] }}
+        message: >-
+          virtual_ipaddresses must not repeat an address of another instance on eth0
+          (got: 2001:db8::100/128 in VI_TEST and 2001:DB8:0::100/64 in VI_OTHER)
+      # The same link-local address on two interfaces is valid; priority 255
+      # makes the run fail
+      - key: 'link_local_on_two_interfaces'
+        vars:
+          keepalived_instances: >-
+            {{ [__test_ipv6_instance | combine({'priority': 255}),
+                __test_ipv6_instance | combine({'name': 'VI_OTHER', 'interface': 'eth1',
+                                               'virtual_ipaddresses': ['fe80::1/64', '2001:db8::200/128']})] }}
+        message: 'priority must be a number from 1 to 254'
+        absent:
+          - 'another instance'
+          - 'more than once'
+      # The strings 'None' and 'null' and empty addresses end in the format
+      # messages, not in a template error
+      - key: 'null_strings_peers'
+        vars:
+          keepalived_instances: "{{ [__test_instance | combine({'unicast_peers': ['None', 'null']})] }}"
+        message: >-
+          unicast_peers must be addresses of the family of the virtual addresses, without prefix length
+          (got: None, null)
+      - key: 'null_string_source'
+        vars:
+          keepalived_instances: "{{ [__test_instance | combine({'unicast_src_ip': 'null'})] }}"
+        message: "unicast_src_ip must be an address of the family of the virtual addresses (got 'null')"
+      - key: 'empty_addresses'
+        vars:
+          keepalived_instances: >-
+            {{ [__test_instance | combine({'virtual_ipaddresses': ['/24'], 'unicast_peers': ['']})] }}
+        message: 'virtual_ipaddresses must be IPv4 or IPv6 addresses'
+        absent:
+          - 'must not contain unicast_src_ip'
       - key: 'mixed_families'
         vars:
           keepalived_instances: >-
@@ -44,6 +124,35 @@
         vars:
           keepalived_instances: >-
             {{ [__test_instance | combine({'virtual_ipaddresses': [__test_instance.unicast_src_ip ~ '/32']})] }}
+        message: 'virtual_ipaddresses must not contain unicast_src_ip or a unicast peer'
+      # One IPv6 address in two spellings counts as one address
+      - key: 'ipv6_peer_twice'
+        vars:
+          keepalived_instances: >-
+            {{ [__test_instance | combine({'virtual_ipaddresses': ['2001:db8::100/128'],
+                                           'unicast_src_ip': '2001:db8::1',
+                                           'unicast_peers': ['2001:db8::2', '2001:DB8:0::0002']})] }}
+        message: 'unicast_peers lists an address more than once (got: 2001:db8::2, 2001:DB8:0::0002)'
+      - key: 'ipv6_source_among_peers'
+        vars:
+          keepalived_instances: >-
+            {{ [__test_instance | combine({'virtual_ipaddresses': ['2001:db8::100/128'],
+                                           'unicast_src_ip': '2001:DB8:0::1',
+                                           'unicast_peers': ['2001:db8::1', '2001:db8::2']})] }}
+        message: 'unicast_src_ip must not be one of the unicast_peers'
+      - key: 'ipv6_vip_twice'
+        vars:
+          keepalived_instances: >-
+            {{ [__test_instance | combine({'virtual_ipaddresses': ['2001:db8::100/128', '2001:DB8:0::0100/64'],
+                                           'unicast_src_ip': '2001:db8::1',
+                                           'unicast_peers': ['2001:db8::2']})] }}
+        message: 'virtual_ipaddresses lists an address more than once (got: 2001:db8::100/128, 2001:DB8:0::0100/64)'
+      - key: 'ipv6_vip_is_peer'
+        vars:
+          keepalived_instances: >-
+            {{ [__test_instance | combine({'virtual_ipaddresses': ['2001:DB8:0:0::2/128'],
+                                           'unicast_src_ip': '2001:db8::1',
+                                           'unicast_peers': ['2001:db8::2']})] }}
         message: 'virtual_ipaddresses must not contain unicast_src_ip or a unicast peer'
       - key: 'numeric_minimum'
         vars:
@@ -129,8 +238,10 @@
         that:
           - __side_effect_failures[item.key] is defined
           - item.message in __side_effect_failures[item.key]
+          - item.absent | default([])
+            | select('in', __side_effect_failures[item.key] | default('')) | list | length == 0
         fail_msg: >-
-          Case {{ item.key }} did not fail with '{{ item.message }}':
+          Case {{ item.key }} did not fail with '{{ item.message }}' alone:
           {{ __side_effect_failures[item.key] | default('no failure') }}
         quiet: true
       loop: '{{ __side_effect_all_cases }}'

@@ -180,9 +180,15 @@ segment that untrusted hosts cannot send to.
 A floating address must never be an address a node already uses: the role
 rejects `virtual_ipaddresses` that contain `unicast_src_ip` or a peer, and
 the address of an interface must not be one either, or the node loses it
-when it hands the floating address over. The role compares the addresses as
-written (IPv6 regardless of case), so write an IPv6 address in the same
-compressed form everywhere.
+when it hands the floating address over. The role compares IPv6 addresses
+in any spelling: `2001:db8::1` and `2001:DB8:0::1` count as one address, here
+and in the checks for duplicate peers and duplicate virtual addresses (the
+prefix length does not count there either). Two instances on the same
+interface must not share a virtual address; on different interfaces they may,
+for example the link-local `fe80::1` that starts an IPv6 instance on each
+link. IPv6 addresses are written in hexadecimal groups: forms with an
+embedded IPv4 address, such as `::ffff:192.0.2.1` (IPv4-mapped) or
+`64:ff9b::192.0.2.1` (NAT64), are rejected.
 
 IPv6 instances need IPv6 virtual addresses and peers; keepalived switches
 them to VRRP version 3. An instance carries addresses of one family; use a
