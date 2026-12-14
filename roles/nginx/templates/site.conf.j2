@@ -100,7 +100,7 @@ server {
 
 {% if nginx_hsts_enabled | bool %}
     # HSTS
-    add_header Strict-Transport-Security "max-age={{ nginx_hsts_max_age }}{% if nginx_hsts_include_subdomains %}; includeSubDomains{% endif %}{% if nginx_hsts_preload %}; preload{% endif %}" always;
+    add_header Strict-Transport-Security "max-age={{ nginx_hsts_max_age }}{% if nginx_hsts_include_subdomains | bool %}; includeSubDomains{% endif %}{% if nginx_hsts_preload | bool %}; preload{% endif %}" always;
 {% endif %}
 {% else %}
     listen {{ item.listen | default(80) }};
@@ -190,21 +190,14 @@ server {
     }
 {% endif %}
 
-{% if item.type | default('static') == 'proxy' %}
-    # Reverse proxy configuration
-    location / {
-{% if item.rate_limit is defined %}
-        limit_req zone={{ item.rate_limit.zone }} burst={{ item.rate_limit.burst | default(5) }}{% if item.rate_limit.nodelay | default(false) %} nodelay{% endif %};
-{% endif %}
-
-        proxy_pass {{ item.proxy_pass }};
-        proxy_http_version 1.1;
-
-{# proxy_set_header in this location ends the inheritance from the server
-   level, so the headers of the site are merged here. Names compare without
-   case; an empty value drops the header. The values of nginx_proxy_headers
-   are written as they are; the values of the site are written in double
-   quotes with \ and " escaped, where nginx still expands variables. #}
+{# The proxy_set_header lines of a proxy site, for its location / and the
+   locations with proxy_headers: true. proxy_set_header in a location ends
+   the inheritance from the server level, so the headers of the site are
+   merged here. Names compare without case; an empty value drops the
+   header. The values of nginx_proxy_headers are written as they are; the
+   values of the site are written in double quotes with \ and " escaped,
+   where nginx still expands variables. #}
+{% set __nginx_proxy_header_lines %}
 {% set __nginx_site_headers = item.proxy_headers | default({}) %}
 {% set __nginx_site_headers_by_name = dict(__nginx_site_headers.keys() | map('lower') | zip(__nginx_site_headers.items())) %}
 {% set __nginx_global_header_names = nginx_proxy_headers.keys() | map('lower') | list %}
@@ -219,6 +212,18 @@ server {
 {% for header, value in __nginx_site_headers.items() if header | lower not in __nginx_global_header_names %}
         proxy_set_header {{ header }} "{{ value | string | replace('\\', '\\\\') | replace('"', '\\"') }}";
 {% endfor %}
+{% endset %}
+{% if item.type | default('static') == 'proxy' %}
+    # Reverse proxy configuration
+    location / {
+{% if item.rate_limit is defined %}
+        limit_req zone={{ item.rate_limit.zone }} burst={{ item.rate_limit.burst | default(5) }}{% if item.rate_limit.nodelay | default(false) %} nodelay{% endif %};
+{% endif %}
+
+        proxy_pass {{ item.proxy_pass }};
+        proxy_http_version 1.1;
+
+{{ __nginx_proxy_header_lines.rstrip() }}
 
 {% if item.websocket | default(false) %}
         # WebSocket support
@@ -242,30 +247,14 @@ server {
         error_page 401 = @goauthentik_proxy_signin;
 
         # Pass authentik user info to upstream
-        auth_request_set $authentik_username $upstream_http_x_authentik_username;
-        auth_request_set $authentik_groups $upstream_http_x_authentik_groups;
-        auth_request_set $authentik_email $upstream_http_x_authentik_email;
-        auth_request_set $authentik_name $upstream_http_x_authentik_name;
-        auth_request_set $authentik_uid $upstream_http_x_authentik_uid;
-        auth_request_set $authentik_jwt $upstream_http_x_authentik_jwt;
-        auth_request_set $authentik_meta_jwks $upstream_http_x_authentik_meta_jwks;
-        auth_request_set $authentik_meta_outpost $upstream_http_x_authentik_meta_outpost;
-        auth_request_set $authentik_meta_provider $upstream_http_x_authentik_meta_provider;
-        auth_request_set $authentik_meta_app $upstream_http_x_authentik_meta_app;
-        auth_request_set $authentik_meta_version $upstream_http_x_authentik_meta_version;
+{% for header in __nginx_authentik_headers %}
+        auth_request_set $authentik_{{ header | replace('-', '_') }} $upstream_http_x_authentik_{{ header | replace('-', '_') }};
+{% endfor %}
         auth_request_set $auth_cookie $upstream_http_set_cookie;
 
-        proxy_set_header X-authentik-username $authentik_username;
-        proxy_set_header X-authentik-groups $authentik_groups;
-        proxy_set_header X-authentik-email $authentik_email;
-        proxy_set_header X-authentik-name $authentik_name;
-        proxy_set_header X-authentik-uid $authentik_uid;
-        proxy_set_header X-authentik-jwt $authentik_jwt;
-        proxy_set_header X-authentik-meta-jwks $authentik_meta_jwks;
-        proxy_set_header X-authentik-meta-outpost $authentik_meta_outpost;
-        proxy_set_header X-authentik-meta-provider $authentik_meta_provider;
-        proxy_set_header X-authentik-meta-app $authentik_meta_app;
-        proxy_set_header X-authentik-meta-version $authentik_meta_version;
+{% for header in __nginx_authentik_headers %}
+        proxy_set_header X-authentik-{{ header }} $authentik_{{ header | replace('-', '_') }};
+{% endfor %}
 {% endif %}
     }
 {% if item.authentik is defined and item.authentik.enabled | default(false) %}
@@ -306,6 +295,10 @@ server {
     # Additional locations
 {% for location in item.locations %}
     location {{ location.path }} {
+{% if item.type | default('static') == 'proxy' and location.proxy_headers | default(false) %}
+{{ __nginx_proxy_header_lines.rstrip() }}
+
+{% endif %}
 {{ location.config | indent(8, first=True) }}
     }
 {% endfor %}

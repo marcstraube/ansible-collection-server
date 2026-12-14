@@ -1639,6 +1639,45 @@
                 proxy_headers:
                   X-Bool: true
                   X-Lines: "one\ntwo"
+              - name: 'test-headers-host'
+                server_names:
+                  - 'headers-host.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                proxy_headers:
+                  host: ''
+              # Connection and Upgrade are the role's on a websocket site;
+              # the empty Upgrade only drops a global one and passes
+              - name: 'test-headers-websocket'
+                server_names:
+                  - 'headers-websocket.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                websocket: true
+                proxy_headers:
+                  connection: 'keep-alive'
+                  Upgrade: ''
+                  X-Other: 'value'
+              - name: 'test-headers-authentik'
+                server_names:
+                  - 'headers-authentik.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                authentik:
+                  enabled: true
+                  url: 'https://authentik.example.com'
+                proxy_headers:
+                  X-Authentik-Uid: 'forged'
+                  X-Authentik-Other: 'value'
+              # Without websocket and authentik the names are free
+              - name: 'test-headers-plain'
+                server_names:
+                  - 'headers-plain.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                proxy_headers:
+                  Connection: ''
+                  X-authentik-uid: 'value'
       rescue:
         - name: Side Effect | Record the proxy header validation failures
           ansible.builtin.set_fact:
@@ -1650,7 +1689,7 @@
     - name: Side Effect | Assert invalid proxy headers failed the validation
       ansible.builtin.assert:
         that:
-          - __side_effect_proxy_headers_errors | default([]) | length == 4
+          - __side_effect_proxy_headers_errors | default([]) | length == 7
           - __side_effect_proxy_headers_errors[0] is search("site 'test-headers-list' must be a mapping")
           - __side_effect_proxy_headers_errors[0] is search('got a list')
           - __side_effect_proxy_headers_errors[0] is not search('X-Forwarded-For')
@@ -1663,10 +1702,277 @@
           - __side_effect_proxy_headers_errors[3] is search("site 'test-headers-value' has values that are not")
           - __side_effect_proxy_headers_errors[3] is search('X-Bool')
           - __side_effect_proxy_headers_errors[3] is search('X-Lines')
+          - __side_effect_proxy_headers_errors[4] is search("site 'test-headers-host' sets Host to ''")
+          - __side_effect_proxy_headers_errors[5] is search("site 'test-headers-websocket' names headers")
+          - >-
+            'the role sets itself for websocket: ["connection"]'
+            in __side_effect_proxy_headers_errors[5]
+          - __side_effect_proxy_headers_errors[6] is search("site 'test-headers-authentik' names headers")
+          - >-
+            'the role sets itself for authentik: ["X-Authentik-Uid"]'
+            in __side_effect_proxy_headers_errors[6]
         fail_msg: >-
           Invalid proxy headers did not fail as expected
           (errors: {{ __side_effect_proxy_headers_errors | default('none') }})
-        success_msg: 'A proxy_headers that is no mapping, a bad name or value, or a name given twice fails the run'
+        success_msg: >-
+          A proxy_headers that is no mapping, a bad name or value, a name given twice, an empty Host
+          or a header of websocket or authentik fails the run
+
+    - name: Side Effect | Run with invalid global proxy headers
+      ansible.builtin.include_tasks:
+        file: tasks/proxy_headers_global.yml
+      loop:
+        - headers:
+            Host: '$host'
+            X-Real-IP: '$remote_addr'
+            x-real-ip: '$remote_addr'
+          error: >-
+            nginx_proxy_headers names a header more than once (names compare without case):
+            ["X-Real-IP", "x-real-ip"]
+        - headers:
+            Host: '$host'
+            X-Null: null
+            X-Bool: false
+            X-Port: 8080
+          error: 'nginx_proxy_headers has values that are not a string or number on one line for ["X-Null", "X-Bool"]'
+        - headers:
+            HOST: ''
+            X-Real-IP: '$remote_addr'
+          error: "nginx_proxy_headers sets Host to ''"
+        - headers:
+            Host: '""'
+          error: "nginx_proxy_headers sets Host to ''"
+        - headers:
+            - 'Host'
+          error: 'nginx_proxy_headers must be a mapping of header name to value, got a list'
+      loop_control:
+        loop_var: __side_effect_global_case
+        label: '{{ __side_effect_global_case.error }}'
+
+    - name: Side Effect | Run with an invalid proxy_headers switch of a location
+      block:
+        - name: Side Effect | Include nginx role with an invalid proxy_headers switch  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_sites:
+              - name: 'test-location-string'
+                server_names:
+                  - 'location-string.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                locations:
+                  - path: '/api/'
+                    proxy_headers: 'yes'
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+                  - path: '/other/'
+                    proxy_headers: true
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+              - name: 'test-location-static'
+                server_names:
+                  - 'location-static.example.com'
+                root: '/var/www/html'
+                locations:
+                  - path: '/api/'
+                    proxy_headers: true
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+                  - path: '/off/'
+                    proxy_headers: false
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+      rescue:
+        - name: Side Effect | Record the proxy_headers switch validation failures
+          ansible.builtin.set_fact:
+            __side_effect_location_headers_errors: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | list }}
+
+    - name: Side Effect | Assert an invalid proxy_headers switch failed the validation
+      ansible.builtin.assert:
+        that:
+          - __side_effect_location_headers_errors | default([]) | length == 2
+          - __side_effect_location_headers_errors[0] is search("site 'test-location-string'")
+          - >-
+            'other than true or false: ["/api/"]' in __side_effect_location_headers_errors[0]
+          - __side_effect_location_headers_errors[1] is search("site 'test-location-static'")
+          - >-
+            'which needs a site of type proxy: ["/api/"]' in __side_effect_location_headers_errors[1]
+        fail_msg: >-
+          An invalid proxy_headers switch did not fail as expected
+          (errors: {{ __side_effect_location_headers_errors | default('none') }})
+        success_msg: 'A proxy_headers switch that is no boolean, or true on a site of another type, fails the run'
+
+# Switches: the global ones take the bool strings ('off' renders off,
+# 'build' for server_tokens), the per-entry ones booleans only; anything
+# else fails before any change.
+- name: Side Effect | Switch validation
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    - name: Side Effect | Run with invalid global switches
+      block:
+        - name: Side Effect | Include nginx role with invalid global switches  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_sendfile: 'maybe'
+            nginx_hsts_preload: 2
+            nginx_server_tokens: 'build'
+      rescue:
+        - name: Side Effect | Record the global switch validation failure
+          ansible.builtin.set_fact:
+            __side_effect_global_switch_error: '{{ ansible_failed_result.msg | default("") }}'
+
+    - name: Side Effect | Run with invalid switches of the sites
+      block:
+        - name: Side Effect | Include nginx role with invalid site switches  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_sites:
+              - name: 'test-switch-strings'
+                server_names:
+                  - 'switch-strings.example.com'
+                root: '/var/www/html'
+                http_redirect: 'false'
+                www_redirect: 'nonwww'
+                ssl:
+                  enabled: 'yes'
+                  certificate: '/etc/nginx/ssl/test.crt'
+                  certificate_key: '/etc/nginx/ssl/test.key'
+              - name: 'test-switch-booleans'
+                server_names:
+                  - 'switch-booleans.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                enabled: true
+                websocket: false
+                www_redirect: 'non-www'
+                rate_limit:
+                  zone: 'general'
+                  nodelay: true
+      rescue:
+        - name: Side Effect | Record the site switch validation failures
+          ansible.builtin.set_fact:
+            __side_effect_site_switch_errors: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | list }}
+
+    - name: Side Effect | Run with invalid switches of upstream and stream servers
+      block:
+        - name: Side Effect | Include nginx role with invalid server switches  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_upstreams:
+              - name: 'switch_backend'
+                servers:
+                  - address: '127.0.0.1:18001'
+                    backup: 'no'
+                  - address: '127.0.0.1:18002'
+                    down: false
+            nginx_stream_enabled: true
+            nginx_stream_servers:
+              - listen: 18053
+                udp: 'true'
+                proxy_pass: '127.0.0.1:53'
+      rescue:
+        - name: Side Effect | Record the server switch validation failures
+          ansible.builtin.set_fact:
+            __side_effect_server_switch_errors: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | list }}
+
+    - name: Side Effect | Run with 'on' as access log
+      block:
+        - name: Side Effect | Include nginx role with 'on' as access log  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_access_log: 'on'
+      rescue:
+        - name: Side Effect | Record the access log validation failure
+          ansible.builtin.set_fact:
+            __side_effect_access_log_error: '{{ ansible_failed_result.msg | default("") }}'
+
+    - name: Side Effect | Assert invalid switches failed the validation
+      ansible.builtin.assert:
+        that:
+          - >-
+            "nginx_sendfile must be true or false, got str 'maybe'"
+            in __side_effect_global_switch_error | default('')
+          - >-
+            "nginx_hsts_preload must be true or false, got int '2'"
+            in __side_effect_global_switch_error | default('')
+          - __side_effect_global_switch_error | default('') is not search('nginx_server_tokens')
+          - __side_effect_site_switch_errors | default([]) | length == 1
+          - >-
+            "http_redirect of site 'test-switch-strings' must be true or false (without quotes), got str 'false'"
+            in __side_effect_site_switch_errors[0]
+          - __side_effect_site_switch_errors[0] is search("ssl.enabled of site 'test-switch-strings'")
+          - >-
+            "www_redirect of site 'test-switch-strings' must be true, false, 'www' or 'non-www', got str 'nonwww'"
+            in __side_effect_site_switch_errors[0]
+          - >-
+            "nginx_access_log must be an absolute path, a syslog: destination or false, got str 'on'"
+            == __side_effect_access_log_error | default('')
+          - __side_effect_server_switch_errors | default([]) | length == 2
+          - >-
+            __side_effect_server_switch_errors[0]
+            is search("nginx_upstreams: backup of server '127.0.0.1:18001' of upstream 'switch_backend' must be")
+          - __side_effect_server_switch_errors[0] is not search('18002')
+          - >-
+            "nginx_stream_servers: udp of stream server '18053' must be true or false (without quotes), got str 'true'"
+            in __side_effect_server_switch_errors[1]
+        fail_msg: >-
+          Invalid switches did not fail as expected
+          (global: {{ __side_effect_global_switch_error | default('none') }};
+          sites: {{ __side_effect_site_switch_errors | default('none') }};
+          servers: {{ __side_effect_server_switch_errors | default('none') }};
+          access log: {{ __side_effect_access_log_error | default('none') }})
+        success_msg: 'Global switches with a typo and quoted per-entry switches fail the run'
+
+    # -e passes strings; 'off', 'no' and 'false' must switch the directives
+    # and the access log off, 'Build' renders server_tokens build
+    - name: Side Effect | Include nginx role with strings as global switches  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        nginx_enabled: true
+        nginx_sendfile: 'off'
+        nginx_tcp_nodelay: 'no'
+        nginx_gzip_vary: 'false'
+        nginx_ssl_stapling_verify: '0'
+        nginx_server_tokens: 'Build'
+        nginx_access_log: 'Off'
+
+    - name: Side Effect | Read nginx.conf rendered with strings as switches
+      ansible.builtin.slurp:
+        src: /etc/nginx/nginx.conf
+      register: __side_effect_switch_conf
+
+    - name: Side Effect | Assert the strings switched the directives off
+      ansible.builtin.assert:
+        that:
+          - (__side_effect_switch_conf.content | b64decode) is search('(?m)^\s*sendfile off;$')
+          - (__side_effect_switch_conf.content | b64decode) is search('(?m)^\s*tcp_nodelay off;$')
+          - (__side_effect_switch_conf.content | b64decode) is search('(?m)^\s*gzip_vary off;$')
+          - (__side_effect_switch_conf.content | b64decode) is search('(?m)^\s*ssl_stapling_verify off;$')
+          - (__side_effect_switch_conf.content | b64decode) is search('(?m)^\s*server_tokens build;$')
+          - (__side_effect_switch_conf.content | b64decode) is search('(?m)^\s*tcp_nopush on;$')
+          - (__side_effect_switch_conf.content | b64decode) is search('(?m)^\s*access_log off;$')
+        fail_msg: "nginx.conf with strings as switches: {{ __side_effect_switch_conf.content | b64decode }}"
+        success_msg: >-
+          'off', 'no', 'false' and '0' switch a directive or the access log off;
+          'Build' renders server_tokens build
 
 # A site with http2: false on port 443, which the default site and
 # test-redirect-default share with HTTP/2 on. From nginx 1.25.1 the

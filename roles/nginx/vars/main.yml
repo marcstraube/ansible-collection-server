@@ -127,3 +127,27 @@ __nginx_user_groups_missing: >-
   {{ nginx_user_groups | reject('in', __nginx_user_groups_lookup.results | default([])
      | selectattr('ansible_facts', 'defined') | map(attribute='ansible_facts.getent_group')
      | map('dict2items') | flatten | selectattr('value') | map(attribute='key') | list) | list }}
+
+# Headers X-authentik-<name> the authentik forward auth of a proxy site
+# passes to the backend (auth_request_set from the outpost answer, then
+# proxy_set_header); the validation of proxy_headers rejects them too
+__nginx_authentik_headers:
+  - 'username'
+  - 'groups'
+  - 'email'
+  - 'name'
+  - 'uid'
+  - 'jwt'
+  - 'meta-jwks'
+  - 'meta-outpost'
+  - 'meta-provider'
+  - 'meta-app'
+  - 'meta-version'
+
+# Whether nginx_access_log switches the access log off: false, null, 0, ''
+# or a string the bool filter maps to false
+__nginx_access_log_off: >-
+  {{ nginx_access_log is none
+     or (nginx_access_log is boolean and not nginx_access_log)
+     or (nginx_access_log is integer and nginx_access_log == 0)
+     or (nginx_access_log is string and nginx_access_log | lower in ['', 'false', 'no', 'off', '0']) }}

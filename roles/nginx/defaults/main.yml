@@ -122,7 +122,7 @@ nginx_send_timeout: 60
 # Logging
 #
 
-# Access log path (false to disable)
+# Access log path or syslog: destination (false to disable)
 nginx_access_log: '/var/log/nginx/access.log'
 
 # Error log path
@@ -469,7 +469,12 @@ nginx_acme_webroot: "{{ certbot_webroot_path | default('/var/www/letsencrypt') }
 #       zone: 'general'
 #       burst: 20
 #       nodelay: true
-#     locations: []  # Additional location blocks
+#     locations:  # Additional location blocks
+#       - path: '/api/'
+#         # Proxy sites: send the headers of the site from here too
+#         proxy_headers: false  # default: false
+#         config: |
+#           proxy_pass http://127.0.0.1:4000;
 #     extra_config: ''  # Raw config to add
 nginx_sites: []
 
@@ -615,8 +620,10 @@ nginx_proxy_buffer_size: '4k'
 nginx_proxy_buffers: '4 32k'
 nginx_proxy_busy_buffers_size: '64k'
 
-# Headers to pass to backend. A proxy site overrides single headers with its
-# proxy_headers key; an empty value drops a header.
+# Headers to pass to backend, written as they are (nginx syntax). A proxy
+# site overrides single headers with its proxy_headers key; an empty value
+# drops a header (not allowed for Host). Applies to the location / of a
+# proxy site and to its locations with proxy_headers: true.
 nginx_proxy_headers:
   Host: '$host'
   X-Real-IP: '$remote_addr'
