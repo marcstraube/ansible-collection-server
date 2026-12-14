@@ -403,7 +403,8 @@ nginx_sites:
 | ------------- | ------- | ------------------------ |
 | `nginx_sites` | `[]`    | Site (virtual host) list |
 
-Site types: `static`, `proxy`, `php`, `custom`. See defaults/main.yml for
+Site types: `static`, `proxy`, `php`, `custom` (default `static`); any other
+`type` fails the run before any change. See defaults/main.yml for
 full site definition schema with SSL, basic auth, rate limiting, and locations.
 
 The switches of a site (`enabled`, `http_redirect`, `websocket`,
@@ -504,12 +505,11 @@ the top of the location, before its `config`. A `proxy_set_header` in that
 `proxy_set_header` from the server level only into a location that sets
 none of its own, such a location no longer gets the `proxy_set_header`
 lines of the server level (from `extra_config`). The switch covers these
-request headers only: `rate_limit`, the `websocket` headers (`Upgrade`,
-`Connection`) and authentik (the forward auth and the `X-authentik-*`
-headers) stay on `location /`. On a site with authentik, a location in
-`locations` is not protected by the forward auth and passes `X-authentik-*`
-headers the client sends to its backend, with or without the switch. The
-key is `true` or `false`; `true` is accepted on sites of type `proxy` only.
+request headers only: `rate_limit` and the `websocket` headers (`Upgrade`,
+`Connection`) stay on `location /`. The forward auth of a site with
+authentik covers every entry of `locations` on its own, with or without the
+switch (see [Authentik Forward Auth](#authentik-forward-auth)). The key is
+`true` or `false`; `true` is accepted on sites of type `proxy` only.
 Anything else fails the run before any change.
 
 Without the switch (the default), a location in `locations` (or in
@@ -517,6 +517,11 @@ Without the switch (the default), a location in `locations` (or in
 sends what its `config` sets with `proxy_set_header`, or, if it sets none,
 the `proxy_set_header` lines of the server level (from `extra_config`), or
 else the nginx defaults (`Host $proxy_host`, `Connection close`).
+On a site with authentik, the role writes `proxy_set_header` lines for the
+`X-authentik-*` headers into every entry of `locations`, so these locations
+do not get the lines of the server level or of the `http` level (a
+`conf.d` file or an include) either; on a site of another type than `proxy`
+such a location sets the headers it needs in its `config`.
 
 ```yaml
 nginx_sites:
@@ -564,6 +569,141 @@ pass a header with an empty value, so the request would reach the backend
 without a `Host` header. To send the host of
 `proxy_pass` instead of the one the client asked for, set `Host:
 '$proxy_host'`.
+
+### Authentik Forward Auth
+
+| Variable / site key            | Default                     | Description                                  |
+| ------------------------------ | --------------------------- | -------------------------------------------- |
+| `nginx_authentik_default_url`  | `''`                        | URL of the authentik outpost                 |
+| `nginx_authentik_outpost_path` | `'/outpost.goauthentik.io'` | Path of the outpost endpoints                |
+| `authentik` (site)             | –                           | `enabled`, `url`, `outpost_path` of the site |
+| `authentik` (`locations`)      | `true`                      | `false` leaves the location without login    |
+
+A site with `authentik.enabled` asks the authentik outpost before every
+request (nginx `auth_request`), following the
+[nginx setup of authentik](https://docs.goauthentik.io/add-secure-apps/providers/proxy/server_nginx/).
+A request without a valid session is sent to the sign-in of authentik, and
+after login the backend receives the user in the `X-authentik-*` headers
+(`username`, `groups`, `entitlements`, `email`, `name`, `uid`, `jwt` and
+the `meta-*` headers of the outpost). The outpost location
+(`outpost_path`, default `nginx_authentik_outpost_path`) proxies to `url`
+(default `nginx_authentik_default_url`) and stays reachable without login,
+as do the ACME challenge location and `nginx_global_locations`. The outpost
+location is a `^~` prefix, so no regex location takes its requests.
+
+The forward auth applies to every location the role builds for the site
+type (`location /` of `static`, `php` and `proxy` sites, the PHP location of
+`php` sites and the static asset location of `static` sites) and to every
+entry of `locations`. A `custom` site builds no location of its own: there
+the forward auth is set on the server level, so it also covers a request
+no location matches and the locations of `extra_config` (see below). The
+role passes the `X-authentik-*` headers with
+`proxy_set_header` in `location /` of a proxy site and in every entry of
+`locations`, and as `HTTP_X_AUTHENTIK_*` with `fastcgi_param` in the PHP
+location. Both replace a header of the same name the client sent, so the
+backend sees the values of authentik only. A location that needs no login,
+such as a health check or an API with a token of its own, sets
+`authentik: false`; the role then drops the `X-authentik-*` headers the
+client sent with `proxy_set_header` instead, so a backend behind
+`proxy_pass` cannot be given a forged user:
+
+```yaml
+nginx_sites:
+  - name: 'app.example.com'
+    server_names:
+      - 'app.example.com'
+    type: 'proxy'
+    proxy_pass: 'http://127.0.0.1:3000'
+    authentik:
+      enabled: true
+      url: 'http://127.0.0.1:9000'
+    locations:
+      # Requires login, like location /
+      - path: '/admin/'
+        proxy_headers: true
+        config: |
+          proxy_pass http://127.0.0.1:3001;
+      # Reachable without login
+      - path: '= /health'
+        authentik: false
+        config: |
+          proxy_pass http://127.0.0.1:3000;
+```
+
+The key `authentik` of a location is `true` or `false` and is accepted on
+sites with `authentik.enabled` only; anything else fails the run before any
+change.
+
+A request goes to the location nginx selects: a regex location wins over a
+prefix location without `^~`. On a `static` or `php` site a request below
+an opted-out prefix location for an asset (`.css`, `.png`, ...) or a `.php`
+file therefore still needs the login. The other way round, an opted-out
+regex location (`~* \.json$`) opens the matching requests below every
+protected prefix location as well. Open a static path with `^~` or `=`, as
+`^~ /open/` below; on a `php` site a `^~` location is not passed to the PHP
+location, so it needs a nested `location ~ \.php$` with its own
+`fastcgi_pass`, or else nginx sends the PHP files as they are:
+
+```yaml
+nginx_sites:
+  - name: 'www.example.com'
+    server_names:
+      - 'www.example.com'
+    root: '/var/www/example'
+    authentik:
+      enabled: true
+      url: 'http://127.0.0.1:9000'
+    locations:
+      - path: '^~ /open/'
+        authentik: false
+        config: |
+          try_files $uri =404;
+```
+
+nginx checks the login after the rewrite phase, so a `return` in the
+`config` of a location answers before the login is checked. The role writes
+`error_page 401` into each protected location, which ends the inheritance
+of the `error_page` lines of the server level (from `extra_config`) there;
+such a location sets its own error pages in its `config`. On a `php` site a
+request that `location /` passes on to `/index.php` is checked again in the
+PHP location, so the outpost gets two requests for it. Static assets of a
+site with authentik are sent with `Cache-Control: private`, so a shared
+cache does not hand them to clients without login. A nested
+location in the `config` inherits the forward auth and the `X-authentik-*`
+headers, but `proxy_set_header` lines of its own end the inheritance of
+the headers: there the `X-authentik-*` headers the client sent reach the
+backend. On a site of another type than `custom`, a location in
+`extra_config` gets no forward auth. In an entry of
+`locations` the role writes `proxy_set_header` only, so a `config` that
+passes the request with `fastcgi_pass`, `uwsgi_pass`, `scgi_pass` or
+`grpc_pass` sets the `X-authentik-*` headers for its backend itself
+(`fastcgi_param HTTP_X_AUTHENTIK_USERNAME $authentik_username;` and so on,
+or an empty value in an opted-out location); otherwise the headers the
+client sent reach that backend. `basic_auth` and authentik do not combine
+on one site: the 401 of the basic auth goes to the sign-in of authentik.
+
+On a `custom` site the role writes the forward auth (`auth_request`,
+`error_page 401`, `auth_request_set`) and `proxy_set_header` lines for the
+`X-authentik-*` headers on the server level, and `auth_request off;` into
+the outpost, the ACME challenge, the `deny_patterns` and the
+`nginx_global_locations` locations and into the entries of `locations` with
+`authentik: false`. The locations of `extra_config` inherit these lines
+with the nginx rules of inheritance, so each of them needs a look:
+
+- A location with `proxy_set_header` lines of its own does not inherit the
+  `X-authentik-*` lines; it repeats them
+  (`proxy_set_header X-authentik-username $authentik_username;` and so on
+  for every header listed above), or else the headers the client sent
+  reach its backend. The same holds for `fastcgi_pass`, `uwsgi_pass`,
+  `scgi_pass` and `grpc_pass`, which need the matching parameter lines.
+- A location with an `error_page` of its own does not inherit the
+  redirect to the sign-in and answers a request without login with a bare
+  401; it adds `error_page 401 = @goauthentik_proxy_signin;`.
+- A location that must stay open, such as an own ACME challenge location
+  (with which the role leaves its own out), sets `auth_request off;`.
+- The server-level `proxy_set_header` lines end the inheritance of the
+  `proxy_set_header` lines of the `http` level (a `conf.d` file or an
+  include); a location that relies on them repeats them.
 
 ### ACME / Let's Encrypt
 

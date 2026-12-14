@@ -7,6 +7,53 @@
 {% set __nginx_http2_listen = ' http2' if not (__nginx_http2_directive | bool) and __nginx_site_http2 else '' %}
 {% set __nginx_http2_server = __nginx_http2_directive | bool and __nginx_site_http2 %}
 {% set __nginx_site_pending = item.name in __nginx_sites_pending %}
+{# The forward auth of a site with authentik, for the locations the role
+   builds (location /, the PHP and the static asset location) and every
+   entry of locations without authentik: false. The X-authentik-* headers of
+   the outpost answer go to the backend with proxy_set_header (proxy_pass)
+   or fastcgi_param (the PHP location). Both replace a header of the same
+   name the client sent, so the backend gets the value of the outpost only;
+   an empty value sends none. A custom site builds no location /, so its
+   server level runs the forward auth too: a request no location matches
+   and the locations of extra_config need the login as well, and the
+   locations that stay open (outpost, ACME challenge,
+   nginx_global_locations, the opted-out locations) or deny every request
+   (deny_patterns) switch it off. #}
+{% set __nginx_authentik = item.authentik is defined and item.authentik.enabled | default(false) %}
+{% set __nginx_authentik_server = __nginx_authentik and item.type | default('static') == 'custom' %}
+{% set __nginx_authentik_outpost = item.authentik.outpost_path | default(nginx_authentik_outpost_path) if __nginx_authentik else '' %}
+{% set __nginx_authentik_lines %}
+        # Authentik forward auth
+        auth_request {{ __nginx_authentik_outpost }}/auth/nginx;
+        error_page 401 = @goauthentik_proxy_signin;
+        auth_request_set $auth_cookie $upstream_http_set_cookie;
+
+        # User info of authentik for the backend
+{% for header in __nginx_authentik_headers %}
+        auth_request_set $authentik_{{ header | replace('-', '_') }} $upstream_http_x_authentik_{{ header | replace('-', '_') }};
+{% endfor %}
+{% endset %}
+{% set __nginx_authentik_proxy_lines %}
+{% for header in __nginx_authentik_headers %}
+        proxy_set_header X-authentik-{{ header }} $authentik_{{ header | replace('-', '_') }};
+{% endfor %}
+{% endset %}
+{% set __nginx_authentik_fastcgi_lines %}
+{% for header in __nginx_authentik_headers %}
+        fastcgi_param HTTP_X_AUTHENTIK_{{ header | upper | replace('-', '_') }} $authentik_{{ header | replace('-', '_') }} if_not_empty;
+{% endfor %}
+{% endset %}
+{# A location with authentik: false is reachable without login; the
+   X-authentik-* headers the client sent are dropped, not passed on #}
+{% set __nginx_authentik_clear_lines %}
+        # Not protected by authentik: drop the X-authentik-* headers of the client
+{% if __nginx_authentik_server %}
+        auth_request off;
+{% endif %}
+{% for header in __nginx_authentik_headers %}
+        proxy_set_header X-authentik-{{ header }} "";
+{% endfor %}
+{% endset %}
 {# A challenge location of the site or of nginx_global_locations stays the only
    one: nginx refuses a duplicate prefix, and the prefix of the role would win
    over a regex. #}
@@ -162,11 +209,27 @@ server {
 {% endfor %}
 {% endif %}
 
+{% if __nginx_authentik_server %}
+    # Authentik forward auth for every request of the site
+    auth_request {{ __nginx_authentik_outpost }}/auth/nginx;
+    error_page 401 = @goauthentik_proxy_signin;
+    auth_request_set $auth_cookie $upstream_http_set_cookie;
+{% for header in __nginx_authentik_headers %}
+    auth_request_set $authentik_{{ header | replace('-', '_') }} $upstream_http_x_authentik_{{ header | replace('-', '_') }};
+{% endfor %}
+{% for header in __nginx_authentik_headers %}
+    proxy_set_header X-authentik-{{ header }} $authentik_{{ header | replace('-', '_') }};
+{% endfor %}
+
+{% endif %}
 {% if __nginx_acme %}
 {% include 'acme-challenge.conf.j2' %}
 {% endif %}
 {% for location in nginx_global_locations %}
     location {{ location.path }} {
+{% if __nginx_authentik_server %}
+        auth_request off;
+{% endif %}
 {{ location.config | indent(8, first=True) }}
     }
 {% endfor %}
@@ -174,14 +237,19 @@ server {
 {% if item.deny_patterns | default(nginx_deny_patterns) | length > 0 %}
     # Sensitive files and directories -- applies to every site type
     location ~ /({{ item.deny_patterns | default(nginx_deny_patterns) | join('|') }})(/|$) {
+{% if __nginx_authentik_server %}
+        auth_request off;
+{% endif %}
         deny all;
     }
 {% endif %}
 
-{% if item.authentik is defined and item.authentik.enabled | default(false) %}
-    # Authentik outpost
-    location {{ item.authentik.outpost_path | default(nginx_authentik_outpost_path) }} {
-        proxy_pass {{ item.authentik.url | default(nginx_authentik_default_url) }}{{ item.authentik.outpost_path | default(nginx_authentik_outpost_path) }};
+{% if __nginx_authentik %}
+    # Authentik outpost, reachable without login. ^~ keeps regex locations
+    # from taking its requests, the auth subrequest included.
+    location ^~ {{ __nginx_authentik_outpost }} {
+        auth_request off;
+        proxy_pass {{ item.authentik.url | default(nginx_authentik_default_url) }}{{ __nginx_authentik_outpost }};
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Original-URL $scheme://$http_host$request_uri;
@@ -241,53 +309,64 @@ server {
         proxy_buffers {{ nginx_proxy_buffers }};
         proxy_busy_buffers_size {{ nginx_proxy_busy_buffers_size }};
 
-{% if item.authentik is defined and item.authentik.enabled | default(false) %}
-        # Authentik forward auth
-        auth_request {{ item.authentik.outpost_path | default(nginx_authentik_outpost_path) }}/auth/nginx;
-        error_page 401 = @goauthentik_proxy_signin;
+{% if __nginx_authentik %}
+{{ __nginx_authentik_lines.rstrip() }}
 
-        # Pass authentik user info to upstream
-{% for header in __nginx_authentik_headers %}
-        auth_request_set $authentik_{{ header | replace('-', '_') }} $upstream_http_x_authentik_{{ header | replace('-', '_') }};
-{% endfor %}
-        auth_request_set $auth_cookie $upstream_http_set_cookie;
-
-{% for header in __nginx_authentik_headers %}
-        proxy_set_header X-authentik-{{ header }} $authentik_{{ header | replace('-', '_') }};
-{% endfor %}
+{{ __nginx_authentik_proxy_lines.rstrip() }}
 {% endif %}
     }
-{% if item.authentik is defined and item.authentik.enabled | default(false) %}
-
-    # Authentik sign-in redirect
-    location @goauthentik_proxy_signin {
-        internal;
-        add_header Set-Cookie $auth_cookie;
-        return 302 {{ item.authentik.outpost_path | default(nginx_authentik_outpost_path) }}/start?rd=$request_uri;
-    }
-{% endif %}
 {% elif item.type | default('static') == 'php' %}
     # PHP configuration
     location / {
+{% if __nginx_authentik %}
+{{ __nginx_authentik_lines.rstrip() }}
+
+{% endif %}
         try_files $uri $uri/ /index.php?$query_string;
     }
 
     location ~ \.php$ {
+{% if __nginx_authentik %}
+{{ __nginx_authentik_lines.rstrip() }}
+
+{% endif %}
         fastcgi_pass {{ item.php.socket | default('unix:/run/php-fpm/www.sock') }};
         fastcgi_index index.php;
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
         include fastcgi_params;
+{% if __nginx_authentik %}
+
+{{ __nginx_authentik_fastcgi_lines.rstrip() }}
+{% endif %}
     }
 {% elif item.type | default('static') == 'static' %}
     # Static file serving
     location / {
+{% if __nginx_authentik %}
+{{ __nginx_authentik_lines.rstrip() }}
+
+{% endif %}
         try_files $uri $uri/ =404;
     }
 
     # Cache static assets
     location ~* \.(jpg|jpeg|png|gif|ico|css|js|woff|woff2|ttf|svg)$ {
+{% if __nginx_authentik %}
+{{ __nginx_authentik_lines.rstrip() }}
+
+{% endif %}
         expires 30d;
-        add_header Cache-Control "public, immutable";
+{# Content behind the login must not be stored by a shared cache #}
+        add_header Cache-Control "{{ 'private' if __nginx_authentik else 'public' }}, immutable";
+    }
+{% endif %}
+{% if __nginx_authentik %}
+
+    # Authentik sign-in redirect
+    location @goauthentik_proxy_signin {
+        internal;
+        add_header Set-Cookie $auth_cookie;
+        return 302 {{ __nginx_authentik_outpost }}/start?rd=$request_uri;
     }
 {% endif %}
 
@@ -295,6 +374,15 @@ server {
     # Additional locations
 {% for location in item.locations %}
     location {{ location.path }} {
+{% if __nginx_authentik and location.authentik | default(true) %}
+{{ __nginx_authentik_lines.rstrip() }}
+
+{{ __nginx_authentik_proxy_lines.rstrip() }}
+
+{% elif __nginx_authentik %}
+{{ __nginx_authentik_clear_lines.rstrip() }}
+
+{% endif %}
 {% if item.type | default('static') == 'proxy' and location.proxy_headers | default(false) %}
 {{ __nginx_proxy_header_lines.rstrip() }}
 

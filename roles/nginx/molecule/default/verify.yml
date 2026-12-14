@@ -308,6 +308,201 @@
         fail_msg: "Authentik forward auth directives missing"
         success_msg: "Authentik forward auth directives present"
 
+    # test-authentik-locations asks the stub outpost on port 8008: without
+    # its cookie location / and /protected/ redirect to the sign-in, with it
+    # the backend gets the user of the outpost, not the forged one, and no
+    # X-authentik-entitlements, which the outpost does not set. = /open
+    # (authentik: false) answers without login and drops the forged headers.
+    - name: Verify | Request the authentik locations without login
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1{{ __verify_authentik_path }}'
+        headers:
+          Host: 'authentik-locations.example.com'
+          X-authentik-username: 'mallory'
+          X-authentik-entitlements: 'admin'
+        follow_redirects: none
+        status_code: [200, 302, 401, 500]
+        return_content: true
+      loop:
+        - '/'
+        - '/protected/'
+        - '/open'
+      loop_control:
+        loop_var: __verify_authentik_path
+      register: __verify_authentik_anonymous
+
+    - name: Verify | Request the authentik locations signed in
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1{{ __verify_authentik_path }}'
+        headers:
+          Host: 'authentik-locations.example.com'
+          Cookie: 'authentik_test=ok'
+          X-authentik-username: 'mallory'
+          X-authentik-entitlements: 'admin'
+        follow_redirects: none
+        status_code: [200, 302, 401, 500]
+        return_content: true
+      loop:
+        - '/'
+        - '/protected/'
+      loop_control:
+        loop_var: __verify_authentik_path
+      register: __verify_authentik_signed_in
+
+    - name: Verify | Assert every location but the opted-out one needs the login
+      ansible.builtin.assert:
+        that:
+          - __verify_authentik_anonymous.results[0].status == 302
+          - __verify_authentik_anonymous.results[0].location | default('')
+            is search('/outpost\\.goauthentik\\.io/start\\?rd=/$')
+          - __verify_authentik_anonymous.results[1].status == 302
+          - __verify_authentik_anonymous.results[1].location | default('')
+            is search('/outpost\\.goauthentik\\.io/start\\?rd=/protected/$')
+          - __verify_authentik_anonymous.results[2].status == 200
+          - __verify_authentik_anonymous.results[2].content == 'u=|e='
+          - __verify_authentik_signed_in.results | map(attribute='status') | list == [200, 200]
+          - __verify_authentik_signed_in.results | map(attribute='content') | list == ['u=alice|e=', 'u=alice|e=']
+        fail_msg: >-
+          Without login: {{ __verify_authentik_anonymous.results
+          | map(attribute='status') | list }}
+          {{ __verify_authentik_anonymous.results | map(attribute='location', default='') | list }}
+          {{ __verify_authentik_anonymous.results | map(attribute='content', default='') | list }};
+          signed in: {{ __verify_authentik_signed_in.results | map(attribute='status') | list }}
+          {{ __verify_authentik_signed_in.results | map(attribute='content', default='') | list }}
+        success_msg: >-
+          location / and /protected/ need the login and pass the user of authentik only;
+          = /open answers without login and drops the forged X-authentik-* headers
+
+    # test-authentik-static, test-authentik-php and test-authentik-custom:
+    # every location the role builds, /files/, the server level of the
+    # custom site and its extra_config location redirect to the sign-in
+    # without login, a sensitive path is denied with 403 before the login;
+    # ^~ /open/ (authentik: false), the ACME challenge and,
+    # signed in, the static locations serve the file. The PHP location
+    # passes the user with fastcgi_param, the asset location of an authentik
+    # site sends Cache-Control: private.
+    - name: Verify | Request the static and PHP authentik sites
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1{{ __verify_authentik_request.path }}'
+        headers: >-
+          {{ {'Host': __verify_authentik_request.host}
+             | combine({'Cookie': 'authentik_test=ok'} if __verify_authentik_request.login else {}) }}
+        follow_redirects: none
+        status_code: [200, 302, 401, 403, 404, 500, 502]
+      loop:
+        - host: 'authentik-static.example.com'
+          path: '/allowed.txt'
+          login: false
+          status: 302
+        - host: 'authentik-static.example.com'
+          path: '/style.css'
+          login: false
+          status: 302
+        - host: 'authentik-static.example.com'
+          path: '/files/allowed.txt'
+          login: false
+          status: 302
+        - host: 'authentik-static.example.com'
+          path: '/open/allowed.txt'
+          login: false
+          status: 200
+        - host: 'authentik-static.example.com'
+          path: '/allowed.txt'
+          login: true
+          status: 200
+        - host: 'authentik-static.example.com'
+          path: '/files/allowed.txt'
+          login: true
+          status: 200
+        - host: 'authentik-php.example.com'
+          path: '/'
+          login: false
+          status: 302
+        - host: 'authentik-php.example.com'
+          path: '/index.php'
+          login: false
+          status: 302
+        - host: 'authentik-custom.example.com'
+          path: '/allowed.txt'
+          login: false
+          status: 302
+        - host: 'authentik-custom.example.com'
+          path: '/extra/allowed.txt'
+          login: false
+          status: 302
+        - host: 'authentik-custom.example.com'
+          path: '/open/allowed.txt'
+          login: false
+          status: 200
+        - host: 'authentik-custom.example.com'
+          path: '/.well-known/acme-challenge/molecule'
+          login: false
+          status: 200
+        - host: 'authentik-custom.example.com'
+          path: '/.git/config'
+          login: false
+          status: 403
+        - host: 'authentik-custom.example.com'
+          path: '/allowed.txt'
+          login: true
+          status: 200
+        - host: 'authentik-custom.example.com'
+          path: '/extra/allowed.txt'
+          login: true
+          status: 200
+        # The outpost location (^~) wins over the asset location: the stub
+        # outpost answers 404 for an unknown file, without login
+        - host: 'authentik-static.example.com'
+          path: '/outpost.goauthentik.io/x.css'
+          login: false
+          status: 404
+      loop_control:
+        loop_var: __verify_authentik_request
+        label: >-
+          {{ __verify_authentik_request.host }}{{ __verify_authentik_request.path }}
+          login={{ __verify_authentik_request.login }}
+      register: __verify_authentik_types
+
+    - name: Verify | Read test-authentik-php.conf
+      ansible.builtin.slurp:
+        src: '{{ __nginx_sites_dir }}/test-authentik-php.conf'
+      register: __verify_authentik_php_conf
+
+    - name: Verify | Read test-authentik-static.conf
+      ansible.builtin.slurp:
+        src: '{{ __nginx_sites_dir }}/test-authentik-static.conf'
+      register: __verify_authentik_static_conf
+
+    - name: Verify | Assert the static and PHP sites need the login
+      ansible.builtin.assert:
+        that:
+          - __verify_authentik_types.results | map(attribute='status') | list
+            == __verify_authentik_types.results | map(attribute='__verify_authentik_request.status') | list
+          - __verify_authentik_types.results | selectattr('status', 'equalto', 302)
+            | map(attribute='location') | reject('search', '/outpost\\.goauthentik\\.io/start\\?rd=/') | list
+            == []
+          - __verify_authentik_php_lines | select('match', 'auth_request /outpost') | list | length == 2
+          - >-
+            'fastcgi_param HTTP_X_AUTHENTIK_USERNAME $authentik_username if_not_empty;'
+            in __verify_authentik_php_lines
+          - >-
+            'fastcgi_param HTTP_X_AUTHENTIK_META_JWKS $authentik_meta_jwks if_not_empty;'
+            in __verify_authentik_php_lines
+          - >-
+            'add_header Cache-Control "private, immutable";'
+            in (__verify_authentik_static_conf.content | b64decode).splitlines() | map('trim') | list
+        fail_msg: >-
+          Answers: {{ __verify_authentik_types.results | map(attribute='status') | list }}
+          {{ __verify_authentik_types.results | map(attribute='location', default='') | list }};
+          PHP lines: {{ __verify_authentik_php_lines | select('search', 'auth_request |fastcgi_param') | list }}
+        success_msg: >-
+          The static, PHP and custom sites ask authentik in every location they build, in /files/
+          and on the server level of the custom site; ^~ /open/, the ACME challenge and the
+          outpost answer without login
+      vars:
+        __verify_authentik_php_lines: >-
+          {{ (__verify_authentik_php_conf.content | b64decode).splitlines() | map('trim') | list }}
+
     #
     # Configuration Validation
     #

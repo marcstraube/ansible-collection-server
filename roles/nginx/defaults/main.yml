@@ -469,10 +469,15 @@ nginx_acme_webroot: "{{ certbot_webroot_path | default('/var/www/letsencrypt') }
 #       zone: 'general'
 #       burst: 20
 #       nodelay: true
+#     authentik:  # Forward auth for location / and the locations
+#       enabled: true
+#       url: 'http://127.0.0.1:9000'  # default: nginx_authentik_default_url
 #     locations:  # Additional location blocks
 #       - path: '/api/'
 #         # Proxy sites: send the headers of the site from here too
 #         proxy_headers: false  # default: false
+#         # Sites with authentik: false leaves the location without login
+#         authentik: true  # default: true
 #         config: |
 #           proxy_pass http://127.0.0.1:4000;
 #     extra_config: ''  # Raw config to add

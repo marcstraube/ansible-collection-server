@@ -1803,6 +1803,136 @@
           (errors: {{ __side_effect_location_headers_errors | default('none') }})
         success_msg: 'A proxy_headers switch that is no boolean, or true on a site of another type, fails the run'
 
+    - name: Side Effect | Run with an invalid authentik switch of a location
+      block:
+        - name: Side Effect | Include nginx role with an invalid authentik switch  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_sites:
+              - name: 'test-location-authentik-string'
+                server_names:
+                  - 'location-authentik-string.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                authentik:
+                  enabled: true
+                  url: 'http://127.0.0.1:9000'
+                locations:
+                  - path: '/health'
+                    authentik: 'false'
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+                  - path: '/count'
+                    authentik: 0
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+                  - path: '/other/'
+                    authentik: false
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+              - name: 'test-location-authentik-off'
+                server_names:
+                  - 'location-authentik-off.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                authentik:
+                  enabled: false
+                locations:
+                  - path: '/health'
+                    authentik: false
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+              - name: 'test-location-authentik-none'
+                server_names:
+                  - 'location-authentik-none.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                locations:
+                  - path: '/health'
+                    authentik: true
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+                  - path: '/plain/'
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+              # Valid: the key on a static site with authentik
+              - name: 'test-location-authentik-static'
+                server_names:
+                  - 'location-authentik-static.example.com'
+                root: '/var/www/html'
+                authentik:
+                  enabled: true
+                  url: 'http://127.0.0.1:9000'
+                locations:
+                  - path: '^~ /open/'
+                    authentik: false
+                    config: 'alias /var/www/html/;'
+      rescue:
+        - name: Side Effect | Record the authentik switch validation failures
+          ansible.builtin.set_fact:
+            __side_effect_location_authentik_errors: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | list }}
+
+    - name: Side Effect | Assert an invalid authentik switch failed the validation
+      ansible.builtin.assert:
+        that:
+          - __side_effect_location_authentik_errors | default([]) | length == 3
+          - __side_effect_location_authentik_errors[0] is search("site 'test-location-authentik-string'")
+          - >-
+            "other than true or false: '/health' (str 'false'), '/count' (int '0')"
+            in __side_effect_location_authentik_errors[0]
+          - __side_effect_location_authentik_errors[0] is not search('/other/')
+          - __side_effect_location_authentik_errors[1] is search("site 'test-location-authentik-off'")
+          - >-
+            'needs a site with authentik.enabled: ["/health"]'
+            in __side_effect_location_authentik_errors[1]
+          - __side_effect_location_authentik_errors[2] is search("site 'test-location-authentik-none'")
+          - >-
+            'needs a site with authentik.enabled: ["/health"]'
+            in __side_effect_location_authentik_errors[2]
+        fail_msg: >-
+          An invalid authentik switch did not fail as expected
+          (errors: {{ __side_effect_location_authentik_errors | default('none') }})
+        success_msg: >-
+          An authentik switch of a location that is no boolean, or on a site without
+          authentik.enabled, fails the run
+
+    - name: Side Effect | Run with an unknown site type
+      block:
+        - name: Side Effect | Include nginx role with an unknown site type  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_sites:
+              - name: 'test-type-typo'
+                server_names:
+                  - 'type-typo.example.com'
+                root: '/var/www/html'
+                type: 'Proxy'
+              - name: 'test-type-custom'
+                server_names:
+                  - 'type-custom.example.com'
+                type: 'custom'
+                extra_config: 'return 204;'
+      rescue:
+        - name: Side Effect | Record the site type validation failures
+          ansible.builtin.set_fact:
+            __side_effect_site_type_errors: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | list }}
+
+    - name: Side Effect | Assert an unknown site type failed the validation
+      ansible.builtin.assert:
+        that:
+          - __side_effect_site_type_errors | default([]) | length == 1
+          - >-
+            "type of site 'test-type-typo' must be 'static', 'proxy', 'php' or 'custom', got str 'Proxy'"
+            in __side_effect_site_type_errors[0]
+        fail_msg: >-
+          An unknown site type did not fail as expected
+          (errors: {{ __side_effect_site_type_errors | default('none') }})
+        success_msg: 'A site type other than static, proxy, php or custom fails the run'
+
 # Switches: the global ones take the bool strings ('off' renders off,
 # 'build' for server_tokens), the per-entry ones booleans only; anything
 # else fails before any change.

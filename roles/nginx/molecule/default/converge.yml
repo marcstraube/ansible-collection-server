@@ -69,6 +69,101 @@
               default_type text/plain;
               set $echo "f=$http_x_forwarded_for|r=$http_x_real_ip|p=$http_x_forwarded_port";
               return 200 "$echo|h=$host|t=$http_x_test_header";
+          # The X-authentik-* headers test-authentik-locations passes on
+          - path: '= /authentik'
+            config: |
+              default_type text/plain;
+              return 200 "u=$http_x_authentik_username|e=$http_x_authentik_entitlements";
+      # Stub of the authentik outpost for test-authentik-locations: a
+      # request with the cookie authentik_test=ok is signed in as alice,
+      # any other gets 401. It sets no X-authentik-entitlements, so a
+      # forged one must not reach the backend.
+      - name: 'test-authentik-outpost'
+        server_names:
+          - 'outpost.example.com'
+        root: '/var/www/html'
+        listen: 8008
+        locations:
+          - path: '= /outpost.goauthentik.io/auth/nginx'
+            config: |
+              if ($http_cookie ~ "authentik_test=ok") {
+                  add_header X-authentik-username "alice" always;
+                  return 200;
+              }
+              return 401;
+      # Forward auth with the stub outpost: location / and /protected/ need
+      # the login, = /open opts out; verify.yml sends forged X-authentik-*
+      # headers to all three
+      - name: 'test-authentik-locations'
+        server_names:
+          - 'authentik-locations.example.com'
+        type: 'proxy'
+        proxy_pass: 'http://127.0.0.1:8082/authentik'
+        proxy_headers:
+          Host: 'echo.example.com'
+        authentik:
+          enabled: true
+          url: 'http://127.0.0.1:8008'
+        locations:
+          - path: '/protected/'
+            proxy_headers: true
+            config: |
+              proxy_pass http://127.0.0.1:8082/authentik;
+          - path: '= /open'
+            authentik: false
+            config: |
+              proxy_set_header Host echo.example.com;
+              proxy_pass http://127.0.0.1:8082/authentik;
+      # Forward auth of a static site: location /, the asset location and
+      # /files/ need the login, ^~ /open/ opts out
+      - name: 'test-authentik-static'
+        server_names:
+          - 'authentik-static.example.com'
+        root: '/var/www/html'
+        authentik:
+          enabled: true
+          url: 'http://127.0.0.1:8008'
+        locations:
+          - path: '/files/'
+            config: |
+              alias /var/www/html/;
+          - path: '^~ /open/'
+            authentik: false
+            config: |
+              alias /var/www/html/;
+      # Forward auth of a PHP site: location / and the PHP location need the
+      # login, which nginx checks before it passes a request to PHP-FPM (not
+      # installed here)
+      - name: 'test-authentik-php'
+        server_names:
+          - 'authentik-php.example.com'
+        root: '/var/www/html'
+        type: 'php'
+        php:
+          socket: 'unix:/run/php-fpm/authentik-test.sock'
+        authentik:
+          enabled: true
+          url: 'http://127.0.0.1:8008'
+      # Forward auth of a custom site on the server level: a request no
+      # location matches and the location of extra_config need the login,
+      # ^~ /open/ opts out, the ACME challenge stays open
+      - name: 'test-authentik-custom'
+        server_names:
+          - 'authentik-custom.example.com'
+        root: '/var/www/html'
+        type: 'custom'
+        authentik:
+          enabled: true
+          url: 'http://127.0.0.1:8008'
+        locations:
+          - path: '^~ /open/'
+            authentik: false
+            config: |
+              alias /var/www/html/;
+        extra_config: |
+          location /extra/ {
+              alias /var/www/html/;
+          }
       # Overrides X-Forwarded-For and Host (in other case than the global
       # name), drops X-Forwarded-Port and adds a header of its own whose
       # value holds a space, ';', '"' and '\'; verify.yml sends a forged

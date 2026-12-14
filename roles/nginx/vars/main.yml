@@ -128,12 +128,15 @@ __nginx_user_groups_missing: >-
      | selectattr('ansible_facts', 'defined') | map(attribute='ansible_facts.getent_group')
      | map('dict2items') | flatten | selectattr('value') | map(attribute='key') | list) | list }}
 
-# Headers X-authentik-<name> the authentik forward auth of a proxy site
-# passes to the backend (auth_request_set from the outpost answer, then
-# proxy_set_header); the validation of proxy_headers rejects them too
+# Headers X-authentik-<name> the authentik forward auth of a site passes to
+# the backend (auth_request_set from the outpost answer, then
+# proxy_set_header or fastcgi_param), all the outpost sets; a location with
+# authentik: false drops them. The validation of proxy_headers rejects them
+# too.
 __nginx_authentik_headers:
   - 'username'
   - 'groups'
+  - 'entitlements'
   - 'email'
   - 'name'
   - 'uid'
