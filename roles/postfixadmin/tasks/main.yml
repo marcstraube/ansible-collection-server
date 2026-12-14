@@ -100,18 +100,18 @@
 - name: Main | Validate the read-only database users
   ansible.builtin.assert:
     that:
-      - item.name is match('^[A-Za-z0-9_]+$')
+      - item.name is match('^[A-Za-z0-9_]+\Z')
       - item.state in ['present', 'absent']
       - item.state == 'absent' or item.password_set
-      - item.tables | select('match', '^[a-z_][a-z0-9_]*$') | list | length == item.tables | length
+      - item.tables | select('match', __postfixadmin_sql_name_pattern) | list | length == item.tables | length
       - item.update_columns is not string and item.update_columns is not mapping
       - >-
-        item.update_columns | select('match', '^[a-z_][a-z0-9_]*[.][a-z_][a-z0-9_]*$')
+        item.update_columns | select('match', __postfixadmin_sql_column_pattern)
         | map('regex_replace', '[.].*$', '') | select('in', item.tables) | list | length
         == item.update_columns | length
       - item.select_columns is not string and item.select_columns is not mapping
       - >-
-        item.select_columns | select('match', '^[a-z_][a-z0-9_]*[.][a-z_][a-z0-9_]*$')
+        item.select_columns | select('match', __postfixadmin_sql_column_pattern)
         | map('regex_replace', '[.].*$', '') | select('in', item.tables) | list | length
         == item.select_columns | length
     fail_msg: >-
@@ -136,6 +136,27 @@
   tags:
     - always
 
+# A reader entry changes the password, the attributes and the privileges
+# of its account and removes it with state: absent; an account of the
+# database server or the owner of the tables must never be one
+- name: Main | Validate the names of the read-only database users
+  ansible.builtin.assert:
+    that:
+      - __postfixadmin_reserved_readers | length == 0
+    fail_msg: >-
+      postfixadmin_db_readers must not name postfixadmin_db_user or an account
+      or reserved name of the database server ({{ postfixadmin_db_type }}:
+      {{ (__postfixadmin_reserved_reader_names[postfixadmin_db_type].names
+          + __postfixadmin_reserved_reader_names[postfixadmin_db_type].keywords
+          + __postfixadmin_reserved_reader_names[postfixadmin_db_type].prefixes | map('regex_replace', '$', '*') | list)
+         | join(', ') }}): {{ __postfixadmin_reserved_readers | join(', ') }}
+    quiet: true
+  when:
+    - postfixadmin_enabled | bool
+    - postfixadmin_db_type in __postfixadmin_reserved_reader_names
+  tags:
+    - always
+
 - name: Main | Validate the password scheme and the configuration
   ansible.builtin.assert:
     that:
@@ -150,7 +171,7 @@
         postfixadmin_password_validation.values() | select('string')
         | select('match', '^[A-Za-z0-9_]+( .+)?$') | list | length
         == postfixadmin_password_validation | length
-      - postfixadmin_sogo_view_name is match('^[a-z_][a-z0-9_]*$')
+      - postfixadmin_sogo_view_name is match(__postfixadmin_sql_name_pattern)
     fail_msg: |
       postfixadmin_password_scheme must be one of {{ __postfixadmin_password_schemes | join(', ') }},
       postfixadmin_account_mode one of {{ __postfixadmin_account_modes | join(', ') }}.

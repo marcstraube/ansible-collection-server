@@ -61,6 +61,12 @@
     __verify_reader_passwords:
       postfix_ro: 'postfix-Reader-42'
       sogo_ro: 'sogo-Reader-42'
+    # psql as a reader over TCP (as postgresql_query); the user name follows
+    __verify_psql: ['psql', '-X', '-w', '-h', '127.0.0.1', '-d', 'postfixadmin', '-v', 'VERBOSITY=verbose', '-U']
+    # A denied query: SQLSTATE 42501 in the psql output, MariaDB error 1142
+    # (table) or 1143 (column) in the driver error ('(<errno>, "<message>")')
+    __verify_pg_denied: '\b42501:'
+    __verify_mariadb_denied: '\(114[23],'
     # Message of a failed task, also of a failed loop item
     __verify_failure: >-
       {{ ansible_failed_result.msg | default('') }}
@@ -653,18 +659,22 @@
           {{ __verify_postfix_privs_pg.query_result if postfixadmin_db_type == 'postgresql'
              else __verify_postfix_privs_mariadb.query_result | first }}
 
+    # A denied query must fail on the privilege, not on another error: psql
+    # prints the SQLSTATE (42501 insufficient_privilege) with VERBOSITY
+    # verbose, postgresql_query only the message text of the server locale
     - name: Verify | Try reads and writes as the read-only users (PostgreSQL)
-      community.postgresql.postgresql_query:
-        login_host: '127.0.0.1'
-        login_user: '{{ item.user }}'
-        login_password: '{{ __verify_reader_passwords[item.user] }}'
-        login_db: 'postfixadmin'
-        query: '{{ item.query }}'
+      ansible.builtin.command:
+        argv: '{{ __verify_psql + [item.user, "-c", item.query] }}'
+      environment:
+        PGPASSWORD: '{{ __verify_reader_passwords[item.user] }}'
       loop: '{{ __verify_reader_checks }}'
       loop_control:
         label: '{{ item.user }}: {{ item.query }}'
       register: __verify_reader_pg
-      failed_when: (__verify_reader_pg is failed) == item.allowed
+      changed_when: false
+      failed_when: >-
+        __verify_reader_pg.rc != 0 if item.allowed
+        else __verify_reader_pg.rc == 0 or __verify_reader_pg.stderr is not search(__verify_pg_denied)
       when: postfixadmin_db_type == 'postgresql'
 
     - name: Verify | Try reads and writes as the read-only users (MariaDB)
@@ -678,7 +688,10 @@
       loop_control:
         label: '{{ item.user }}: {{ item.query }}'
       register: __verify_reader_mariadb
-      failed_when: (__verify_reader_mariadb is failed) == item.allowed
+      failed_when: >-
+        (__verify_reader_mariadb is failed) if item.allowed
+        else (__verify_reader_mariadb is succeeded
+              or __verify_reader_mariadb.msg is not search(__verify_mariadb_denied))
       when: postfixadmin_db_type == 'mariadb'
 
     #
@@ -834,6 +847,171 @@
             that:
               - __verify_failure is search("'select_columns' and\s+'update_columns' list")
             fail_msg: '{{ __verify_failure }}'
+
+    # A column the table does not have: the check runs before mariadb_user
+    # replaces the grants, so postfix_ro keeps reading the table
+    - name: Verify | Run the role with an unknown column in select_columns (MariaDB)
+      when: postfixadmin_db_type == 'mariadb'
+      block:
+        - name: Verify | Include postfixadmin role  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            postfixadmin_db_readers:
+              - name: 'postfix_ro'
+                password: 'postfix-Reader-42'
+                select_columns: ['mailbox.username', 'mailbox.molecule_missing']
+
+        - name: Verify | Fail when the unknown column was accepted
+          ansible.builtin.fail:
+            msg: 'The role accepted an unknown column in select_columns'
+      rescue:
+        - name: Verify | Assert the unknown column was reported
+          ansible.builtin.assert:
+            that:
+              - __verify_failure is search('has no table or column\s+mailbox[.]molecule_missing ')
+            fail_msg: '{{ __verify_failure }}'
+
+        - name: Verify | Read the mailboxes as postfix_ro after the failed run (MariaDB)
+          ansible.mariadb.mariadb_query:
+            login_unix_socket: '{{ __verify_mariadb_sockets[ansible_facts["os_family"]] }}'
+            login_user: 'postfix_ro'
+            login_password: 'postfix-Reader-42'
+            login_db: 'postfixadmin'
+            query: '{{ __verify_postfix_lookup }}'
+          changed_when: false
+
+    # Accounts of the database server and the owner of the tables
+    - name: Verify | Run the role with reserved names of read-only users
+      block:
+        - name: Verify | Include postfixadmin role  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            postfixadmin_db_readers:
+              - name: '{{ "postgres" if postfixadmin_db_type == "postgresql" else "root" }}'
+                state: 'absent'
+              - name: '{{ "Public" if postfixadmin_db_type == "postgresql" else "mysql" }}'
+                state: 'absent'
+              - name: 'postfixadmin'
+                state: 'absent'
+
+        - name: Verify | Fail when the names were accepted
+          ansible.builtin.fail:
+            msg: 'The role accepted reserved names of read-only users'
+      rescue:
+        - name: Verify | Assert the reserved names were reported
+          ansible.builtin.assert:
+            that:
+              - >-
+                __verify_failure is search(
+                ('postgres, Public, postfixadmin' if postfixadmin_db_type == 'postgresql'
+                 else 'root, mysql, postfixadmin') ~ '\\s*$')
+            fail_msg: '{{ __verify_failure }}'
+
+    # Existing accounts with administrative rights (of their own, through a
+    # role or a membership): the role neither changes nor removes them
+    - name: Verify | Create accounts with administrative rights (PostgreSQL)
+      community.postgresql.postgresql_query:
+        login_db: 'postfixadmin'
+        query:
+          - 'CREATE ROLE molecule_admin_db CREATEDB'
+          - 'CREATE ROLE molecule_admin_member IN ROLE pg_write_all_data'
+          - 'CREATE ROLE molecule_admin_group'
+          - 'CREATE ROLE molecule_admin_opt'
+          - 'GRANT molecule_admin_group TO molecule_admin_opt WITH ADMIN OPTION'
+          - 'CREATE ROLE molecule_admin_rls BYPASSRLS'
+      become: true
+      become_user: postgres
+      changed_when: true
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Verify | Create accounts with administrative rights (MariaDB)
+      ansible.mariadb.mariadb_query:
+        login_unix_socket: '{{ __verify_mariadb_sockets[ansible_facts["os_family"]] }}'
+        query:
+          - "CREATE USER 'molecule_admin_grant'@'localhost'"
+          - "GRANT USAGE ON *.* TO 'molecule_admin_grant'@'localhost' WITH GRANT OPTION"
+          - "CREATE USER 'molecule_admin_user'@'localhost'"
+          - "GRANT CREATE USER ON *.* TO 'molecule_admin_user'@'localhost'"
+          - "CREATE USER 'molecule_admin_mysql'@'localhost'"
+          # a database pattern that covers the mysql schema
+          - "GRANT SELECT ON `my%`.* TO 'molecule_admin_mysql'@'localhost'"
+          - 'CREATE ROLE molecule_admin_role'
+          - "CREATE USER 'molecule_admin_member'@'localhost'"
+          - "GRANT molecule_admin_role TO 'molecule_admin_member'@'localhost'"
+      changed_when: true
+      when: postfixadmin_db_type == 'mariadb'
+
+    - name: Verify | Run the role with accounts with administrative rights
+      vars:
+        __verify_admin_accounts: >-
+          {{ ['molecule_admin_db', 'molecule_admin_member', 'molecule_admin_opt', 'molecule_admin_rls']
+             if postfixadmin_db_type == 'postgresql'
+             else ['molecule_admin_grant', 'molecule_admin_user', 'molecule_admin_mysql', 'molecule_admin_member'] }}
+        __verify_admin_report: >-
+          {{ ('molecule_admin_db (CREATEDB); molecule_admin_member (member of pg_write_all_data); '
+              ~ 'molecule_admin_opt (ADMIN OPTION on molecule_admin_group, member of molecule_admin_group); '
+              ~ 'molecule_admin_rls (BYPASSRLS)')
+             if postfixadmin_db_type == 'postgresql'
+             else ("'molecule_admin_grant'@'localhost' (GRANT OPTION); "
+                   ~ "'molecule_admin_user'@'localhost' (CREATE USER); "
+                   ~ "'molecule_admin_mysql'@'localhost' (SELECT ON my%); "
+                   ~ "'molecule_admin_member'@'localhost' (role molecule_admin_role)") }}
+      block:
+        - name: Verify | Include postfixadmin role  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            postfixadmin_db_readers: '{{ __verify_admin_accounts | map("community.general.dict_kv", "name")
+                                         | map("combine", {"state": "absent"}) | list }}'
+
+        - name: Verify | Fail when the accounts were accepted
+          ansible.builtin.fail:
+            msg: 'The role accepted accounts with administrative rights as read-only users'
+      rescue:
+        - name: Verify | Assert the accounts were reported
+          ansible.builtin.assert:
+            that:
+              - (__verify_failure | trim).endswith(__verify_admin_report)
+            fail_msg: '{{ __verify_failure }}'
+
+    - name: Verify | Read and drop the accounts with administrative rights (PostgreSQL)
+      community.postgresql.postgresql_query:
+        login_db: 'postfixadmin'
+        query:
+          - "SELECT count(*) AS n FROM pg_roles WHERE rolname LIKE 'molecule\\_admin\\_%'"
+          - >-
+            DROP ROLE molecule_admin_db, molecule_admin_member, molecule_admin_opt,
+            molecule_admin_group, molecule_admin_rls
+      become: true
+      become_user: postgres
+      register: __verify_admin_pg
+      changed_when: true
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Verify | Read and drop the accounts with administrative rights (MariaDB)
+      ansible.mariadb.mariadb_query:
+        login_unix_socket: '{{ __verify_mariadb_sockets[ansible_facts["os_family"]] }}'
+        query:
+          - "SELECT count(*) AS n FROM mysql.user WHERE user LIKE 'molecule\\_admin\\_%'"
+          - >-
+            DROP USER 'molecule_admin_grant'@'localhost', 'molecule_admin_user'@'localhost',
+            'molecule_admin_mysql'@'localhost', 'molecule_admin_member'@'localhost'
+          - 'DROP ROLE molecule_admin_role'
+      register: __verify_admin_mariadb
+      changed_when: true
+      when: postfixadmin_db_type == 'mariadb'
+
+    # PostgreSQL: four readers and the group; MariaDB: four accounts and the
+    # role (a row of mysql.user)
+    - name: Verify | Assert the accounts with administrative rights were left alone
+      ansible.builtin.assert:
+        that:
+          - >-
+            ((__verify_admin_pg.query_all_results | first | first).n
+            if postfixadmin_db_type == 'postgresql'
+            else (__verify_admin_mariadb.query_result | first | first).n) | int == 5
 
     # config.local.php is written after these checks: it stays as it is
     - name: Verify | Stat config.local.php before the rejected settings

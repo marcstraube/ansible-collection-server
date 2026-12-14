@@ -264,14 +264,65 @@ postfixadmin_db_readers:
 `update_columns` grants `UPDATE` on single columns only, never on a whole table, and
 takes a column out of the list away again on both database types.
 
-On MariaDB the grants of a user are replaced by `tables`, so a table taken
-out of the list loses its grant; on PostgreSQL the role only grants, a
-removed table keeps its table-level `SELECT` until it is revoked by hand
-(its column privileges are revoked). `state: absent`
+A PostfixAdmin table taken out of `tables` loses its grant on both
+database types: on MariaDB the grants of a user are replaced by `tables`,
+on PostgreSQL the role revokes `SELECT` (and the column privileges) on the
+tables of PostfixAdmin and the SOGo view outside the list. Other tables and
+views in the schema of the database are left alone on PostgreSQL, also one
+an earlier `tables` list named: revoke its grants by hand. On PostgreSQL the
+role reconciles `SELECT` and the column privileges of `update_columns`
+only; another table privilege granted by hand (such as `UPDATE` on a whole
+table) stays, MariaDB replaces it. `state: absent`
 revokes every privilege of the user on the tables and views of the
 PostfixAdmin database before it drops the user. A client on
 another host needs a `host` entry (MariaDB) or a `pg_hba.conf` entry and
 the address the server listens on.
+
+On PostgreSQL the role revokes what the owner of a table granted: its own
+grants and those of a superuser or a member of the owner role. A privilege
+the reader should not have that another role granted (one with `GRANT
+OPTION`) or that the reader holds `WITH GRANT OPTION` (it may have passed
+it on, so a `REVOKE` needs `CASCADE`), and a privilege on a column whose
+name is not a lowercase SQL name are left in place; the role prints a
+warning that lists them. The grant option on a privilege the entry asks
+for is kept without a warning. Revoke
+such a grant as the role that granted it (`SET ROLE <grantor>; REVOKE
+...`).
+
+`state: absent` revokes the privileges of the user on the tables, views
+and sequences in schema `public` of the PostfixAdmin database on
+PostgreSQL with `CASCADE`: grants the user passed on `WITH GRANT OPTION`
+there are revoked as well, so other roles lose them (nothing outside this
+schema is touched). A privilege the `REVOKE` does not reach (granted to the
+user by another role, or a column privilege the user granted on the
+strength of its table privilege) rolls back the `REVOKE` of that user and
+fails the run with a list of these grants, before the user is dropped;
+users earlier in the list may already have lost their privileges. Revoke
+the listed grants as their grantor and run the role again. The run lists
+the privileges other roles lose this way (`<user>: <role> loses <privilege>
+on <table>`; grants these roles passed on in turn go with them), unless
+the `REVOKE` fails and rolls back.
+
+A reader cannot be named like `postfixadmin_db_user` (the owner of the
+tables) or like an account or reserved name of the database server:
+`postgres`, `public`, `none`, `current_user`, `session_user`,
+`current_role` (in any case) and names starting with `pg_` on PostgreSQL,
+`root`, `mysql` and `mariadb.sys` on MariaDB (case-sensitive; a name
+with a dot such as `mariadb.sys` already fails the name check).
+An existing account with administrative rights fails the run before any
+change as well: on PostgreSQL a role with `SUPERUSER`, `CREATEROLE`,
+`CREATEDB`, `REPLICATION` or `BYPASSRLS`, a member of any other role
+(directly or not, including predefined roles such as `pg_write_all_data`
+and `pg_database_owner` for the owner of the database; a reader the role
+created is a member of none), or a role with `ADMIN OPTION` on another
+role; on MariaDB an account with a global privilege other than `USAGE`,
+with `GRANT OPTION`, with a privilege on the `mysql` schema (also through
+a database pattern such as `%`, or on a table or column), with a granted
+role or with a `PROXY` grant.
+
+On MariaDB the role checks `tables`, `select_columns` and
+`update_columns` against the database before it changes a grant and fails
+with the names it does not find.
 
 #### Column Privileges
 
@@ -669,7 +720,15 @@ changes accounts in the database behind the role's back (including a hash
 of another scheme, which the role rehashes), applies changed accounts
 (admin, domain, mailbox and alias domain updates, a new password, removals,
 `disabled` on an existing entry), removes a read-only user and the SOGo
-view, restores them and runs the role once more without changes; the
+view, restores them and runs the role once more without changes. On
+PostgreSQL it then grants `SELECT` on a PostfixAdmin table outside
+`tables` (also one `WITH GRANT OPTION`), table-level `SELECT` on a table of
+`select_columns` from the owner and from another role, a privilege on a
+column name outside the validated
+form and `SELECT` on a table that is not PostfixAdmin's: the role revokes
+the owner's grants on the PostfixAdmin tables (the move to the columns
+once), warns about the rest, leaves the other table alone and changes
+nothing on the next run. The
 helper's check mode with changed accounts then reports the changes and
 leaves the database as it is. Verify checks the release, the file
 permissions, that the dedicated pool serves PostfixAdmin (its own socket,
@@ -677,13 +736,15 @@ workers running as the pool user, the login page through a FastCGI request
 to the socket, the compiled templates owned by the pool user), the schema
 version, every account type in both modes, the
 stored hashes with the `{ARGON2ID}` prefix, the passwords against them, the
-read-only grants, the SOGo view, the password rules and `totp` in
+read-only grants (a denied query by its SQLSTATE 42501 or MariaDB error
+1142/1143), the SOGo view, the password rules and `totp` in
 `config.local.php` (on in the `mariadb` scenario, off in `postgresql`), and
 that the role fails before any change for a mailbox without password,
 managed keys in `postfixadmin_extra_config` (`config.local.php` stays as it
 is), `ARGON2ID` on PHP without Argon2 (a stub PHP binary, since every test
 platform has Argon2), `postfixadmin_totp` on PHP without `gd` (a stub as
-well), `postfixadmin_db_create` with a remote server and TLS
+well), an unknown column in `select_columns` on MariaDB (the reader keeps
+its grants), `postfixadmin_db_create` with a remote server and TLS
 through a unix socket, and that an entry PostfixAdmin rejects (a mailbox of
 an unknown domain, a password shorter than 12 characters) fails the run
 without its password in the output.
