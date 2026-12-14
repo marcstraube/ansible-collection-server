@@ -100,6 +100,114 @@ nginx_proxy_headers:
   X-Real-IP: '$remote_addr'
 ```
 
+### `nginx` — authentik protects every location of a site
+
+On a site with `authentik.enabled`, the forward auth covered `location /`
+of a proxy site only: the entries of `locations` were reachable without
+login, and `X-authentik-*` headers the client sent reached their backend
+unchanged. A site of type `static`, `php` or `custom` got the outpost
+location but no forward auth at all. Now every location the role builds
+(`location /`, the PHP location and the static asset location) and every
+entry of `locations` requires the login, on every site type; a `custom`
+site runs the forward auth on the server level, so its `extra_config`
+locations and requests no location matches need the login too; the
+server-level `proxy_set_header` lines there end the inheritance of those of
+the `http` level. The
+`X-authentik-*` headers of authentik go to the backend with
+`proxy_set_header` (`location /` of a proxy site and the entries of
+`locations`) and as `HTTP_X_AUTHENTIK_*` with `fastcgi_param` (the PHP
+location). A new location key `authentik: false` leaves a location reachable
+without login; the role then drops the `X-authentik-*` headers the client
+sent. The key accepts `true` and `false` only, on sites with
+`authentik.enabled`; anything else fails the run before any change.
+
+The role now writes `proxy_set_header` and `error_page 401` lines into the
+protected locations of these sites, so they no longer inherit the
+`proxy_set_header` lines of the server level (from `extra_config`) or of
+the `http` level (a `conf.d` file or an include), nor the `error_page`
+lines of the server level. On a proxy site set `proxy_headers: true` on the
+location for the headers of the site; on other sites set the headers and
+error pages in the `config` of the location. `X-authentik-entitlements` is
+now passed from authentik as well, also on `location /`, and no longer
+taken from the client. Static assets of a site with authentik are sent with
+`Cache-Control: private` instead of `public`.
+
+The `type` of a site now accepts `static`, `proxy`, `php` and `custom`
+only. A site of another type got no `location /`; it now fails the run
+before any change.
+
+#### Required action
+
+Remove the authentik forward auth lines of your own: an `auth_request` to
+the outpost and its `auth_request_set`, `error_page 401` and
+`proxy_set_header X-authentik-*` lines in the `config` of the entries of
+`locations`, and a `location @goauthentik_proxy_signin` in `extra_config`.
+nginx refuses a second `auth_request` in a location, so the configuration
+test fails the run until it is gone; a second named location of the same
+name is ignored, and a second `proxy_set_header` line sends the header
+twice.
+
+Such lines on the server level of `extra_config` go as well. On a `custom`
+site the role writes them there itself (nginx refuses a second server-level
+`auth_request`). On the other site types the role sets no forward auth on
+the server level, and the locations it leaves open (`authentik: false`,
+the ACME challenge, `nginx_global_locations`) get no `auth_request off;`,
+so a server-level `auth_request` would put them behind the login. Before
+you remove the server-level lines there, move every other location of
+`extra_config` (also one from an included file) into `locations`, without
+the forward auth lines of its own listed above: one that needs the login
+as it is, one that stays open with `authentik: false`. The role then
+writes the forward auth into the first, and with `proxy_pass` it replaces
+the `X-authentik-*` headers of the client in both; a moved location with
+`fastcgi_pass`, `uwsgi_pass`, `scgi_pass` or `grpc_pass` sets these
+headers for its backend itself, as the README of the role describes.
+Otherwise such a location is reachable without login or passes forged
+headers to its backend. The role writes
+`proxy_set_header` and, for the login, `error_page 401` lines into a moved
+location, so it repeats the other server-level `proxy_set_header` and
+`error_page` lines of `extra_config` in its `config`.
+
+On a `custom` site with authentik, check each location of `extra_config`
+against the list in the README of the role: a location with
+`proxy_set_header` lines or a `fastcgi_pass` of its own repeats the
+`X-authentik-*` lines, one with an `error_page` of its own adds
+`error_page 401 = @goauthentik_proxy_signin;`, and one that must stay
+open, such as an own ACME challenge location, sets `auth_request off;`.
+
+Give each location that must stay reachable without login, such as a
+health check or an API with a token of its own, `authentik: false`. On a
+`static` site whose content must stay public, switch `authentik.enabled`
+off or open the public paths with `^~` locations and `authentik: false`; on
+a `php` site such a location needs a nested `location ~ \.php$` with its
+own `fastcgi_pass` (see the README of the role):
+
+```yaml
+# Before
+nginx_sites:
+  - name: 'app.example.com'
+    type: 'proxy'
+    proxy_pass: 'http://127.0.0.1:3000'
+    authentik:
+      enabled: true
+    locations:
+      - path: '= /health'
+        config: |
+          proxy_pass http://127.0.0.1:3000;
+
+# After
+nginx_sites:
+  - name: 'app.example.com'
+    type: 'proxy'
+    proxy_pass: 'http://127.0.0.1:3000'
+    authentik:
+      enabled: true
+    locations:
+      - path: '= /health'
+        authentik: false
+        config: |
+          proxy_pass http://127.0.0.1:3000;
+```
+
 ### `apache` — `autoindex` loads the module only on EL and Arch Linux
 
 On EL and Arch Linux `autoindex` in `apache_modules_enabled` loads the module

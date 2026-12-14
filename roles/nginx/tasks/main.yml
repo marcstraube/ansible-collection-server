@@ -266,6 +266,25 @@
   tags:
     - always
 
+# The type decides which locations the template builds; a site of any other
+# type would get no location / and, with authentik, no forward auth for the
+# requests its locations do not match. Fails before any change.
+- name: Main | Validate the type of the sites
+  ansible.builtin.assert:
+    that:
+      - item.type is string
+      - item.type in ['static', 'proxy', 'php', 'custom']
+    fail_msg: >-
+      nginx_sites: type of site '{{ item.name | default('') }}' must be
+      'static', 'proxy', 'php' or 'custom', got {{ item.type | type_debug }} '{{ item.type }}'
+    quiet: true
+  loop: "{{ nginx_sites | selectattr('type', 'defined') | list }}"
+  loop_control:
+    label: '{{ item.name | default(item) }}'
+  when: nginx_enabled | bool
+  tags:
+    - always
+
 # The switches of the upstream servers (backup, down) and of the stream
 # servers (udp) are read by their truth value as well, so only true and
 # false are accepted. Fails before any change.
@@ -437,6 +456,45 @@
       {{ (__nginx_location_headers | selectattr('proxy_headers', 'boolean') | selectattr('proxy_headers')
           | map(attribute='path', default='') | list)
          if item.type | default('static') != 'proxy' else [] }}
+  when: nginx_enabled | bool
+  tags:
+    - always
+
+# On a site with authentik.enabled every location of locations gets the
+# forward auth; authentik: false opts a location out, which then drops the
+# X-authentik-* headers of the client. The key is true or false, read by its
+# truth value, and has no effect on a site without authentik, so it is
+# refused there. Fails before any change.
+- name: Main | Validate the authentik switch of the locations
+  ansible.builtin.assert:
+    that:
+      - __nginx_location_authentik_not_boolean | length == 0
+      - __nginx_location_authentik_not_site | length == 0
+    fail_msg: >-
+      nginx_sites: locations of site '{{ item.name | default('') }}'
+      {{ ('set authentik to a value other than true or false: '
+          ~ (__nginx_location_authentik_not_boolean | join(', ')))
+         if __nginx_location_authentik_not_boolean | length > 0
+         else ('set authentik, which needs a site with authentik.enabled: '
+               ~ (__nginx_location_authentik_not_site | to_json)) }}
+    quiet: true
+  loop: "{{ nginx_sites | selectattr('locations', 'defined') | list }}"
+  loop_control:
+    label: '{{ item.name | default(item) }}'
+  vars:
+    __nginx_location_authentik: "{{ item.locations | default([], true) | selectattr('authentik', 'defined') | list }}"
+    __nginx_location_authentik_not_boolean: >-
+      {%- set invalid = [] -%}
+      {%- for location in __nginx_location_authentik if location.authentik is not boolean -%}
+        {%- set _ = invalid.append("'" ~ location.path | default('') ~ "' ("
+                                   ~ location.authentik | type_debug ~ " '" ~ location.authentik ~ "')") -%}
+      {%- endfor -%}
+      {{ invalid }}
+    # Mirrors the condition of the forward auth in templates/site.conf.j2
+    __nginx_location_authentik_not_site: >-
+      {{ (__nginx_location_authentik | map(attribute='path', default='') | list)
+         if not (item.authentik is defined and item.authentik.enabled | default(false))
+         else [] }}
   when: nginx_enabled | bool
   tags:
     - always
