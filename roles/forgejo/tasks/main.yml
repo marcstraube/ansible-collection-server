@@ -309,7 +309,7 @@
             ~ 'runner.')
              if __forgejo_entry.secret | default('') is string
                 and __forgejo_entry.secret | default('') | length >= 16
-                and __forgejo_secrets | map('regex_replace', '^(.{16}).*$', '\\1')
+                and __forgejo_secrets | map('regex_replace', '^(.{16}).*$', '\1')
                     | select('equalto', (__forgejo_entry.secret | lower)[:16]) | list | length > 1 else '',
            ("scope must be '', an owner or owner/repository (got '" ~ __forgejo_entry.scope | default('') ~ "').")
              if not (__forgejo_entry.scope | default('') is string
@@ -497,11 +497,10 @@
     - forgejo
     - forgejo:accounts
 
+# Also without runners: the state files of removed runners raise a warning
 - name: Main | Import actions tasks
   ansible.builtin.import_tasks: actions.yml
-  when:
-    - forgejo_enabled | bool
-    - forgejo_actions_runners | length > 0
+  when: forgejo_enabled | bool
   tags:
     - forgejo
     - forgejo:actions

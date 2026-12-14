@@ -474,6 +474,257 @@
           - __molecule_ssh_git.stdout_lines[-1] == 'ssh'
 
     #
+    # Runner registration: rename, secret change, error output, deletion
+    #
+
+    # The runner cases run only the Actions tasks of the role; they need the
+    # platform variables its main tasks load first
+    - name: Verify | Load the platform variables of the role
+      ansible.builtin.include_vars: "{{ playbook_dir }}/../../vars/{{ ansible_facts['os_family'] }}.yml"
+
+    - name: Verify | Rename the runner and back
+      vars:
+        __molecule_by_uuid: >-
+          {{ (__molecule_runners.json.runners | default(__molecule_runners.json))
+             | selectattr('uuid', 'equalto', __molecule_runner_uuid) | list }}
+      block:
+        - name: Verify | Include forgejo role with the runner renamed  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+            tasks_from: actions
+          vars:
+            forgejo_actions_runners:
+              - name: 'molecule-runner-renamed'
+                secret: '6d6f6c6563756c65000000000000000000000001'  # pragma: allowlist secret
+                labels: ['docker']
+
+        - name: Verify | List the runners after the rename
+          ansible.builtin.uri:
+            url: '{{ __molecule_api }}/admin/actions/runners'
+            unix_socket: '{{ __molecule_socket }}'
+            url_username: '{{ __molecule_admin }}'
+            url_password: '{{ __molecule_password }}'
+            force_basic_auth: true
+          register: __molecule_runners
+
+        - name: Verify | Assert Forgejo shows the new name
+          ansible.builtin.assert:
+            that:
+              - __molecule_by_uuid | map(attribute='name') | list == ['molecule-runner-renamed']
+
+        - name: Verify | Include forgejo role with the first name again  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+            tasks_from: actions
+
+        - name: Verify | List the runners after the rename back
+          ansible.builtin.uri:
+            url: '{{ __molecule_api }}/admin/actions/runners'
+            unix_socket: '{{ __molecule_socket }}'
+            url_username: '{{ __molecule_admin }}'
+            url_password: '{{ __molecule_password }}'
+            force_basic_auth: true
+          register: __molecule_runners
+
+        - name: Verify | Assert Forgejo shows the first name again
+          ansible.builtin.assert:
+            that:
+              - __molecule_by_uuid | map(attribute='name') | list == ['molecule-runner']
+
+    - name: Verify | Change the secret but its first 16 characters
+      vars:
+        __molecule_by_prefix: >-
+          {{ (__molecule_runners.json.runners | default(__molecule_runners.json))
+             | selectattr('uuid', 'search', '^3664') | list }}
+      block:
+        - name: Verify | Include forgejo role with the changed secret  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+            tasks_from: actions
+          vars:
+            forgejo_actions_runners:
+              - name: 'molecule-runner'
+                secret: '6d6f6c6563756c65ffffffffffffffffffffff02'  # pragma: allowlist secret
+                labels: ['docker']
+
+        - name: Verify | List the runners after the secret change
+          ansible.builtin.uri:
+            url: '{{ __molecule_api }}/admin/actions/runners'
+            unix_socket: '{{ __molecule_socket }}'
+            url_username: '{{ __molecule_admin }}'
+            url_password: '{{ __molecule_password }}'
+            force_basic_auth: true
+          register: __molecule_runners
+
+        - name: Verify | Assert the runner kept its UUID and no second one showed up
+          ansible.builtin.assert:
+            that:
+              - __molecule_by_prefix | map(attribute='uuid') | list == [__molecule_runner_uuid]
+
+        - name: Verify | Connect as the runner with the replaced secret
+          ansible.builtin.uri:
+            url: "{{ __molecule_api | regex_replace('/api/v1$', '') }}/api/actions/runner.v1.RunnerService/Declare"
+            unix_socket: '{{ __molecule_socket }}'
+            method: POST
+            headers:
+              x-runner-uuid: '{{ __molecule_runner_uuid }}'
+              x-runner-token: '6d6f6c6563756c65000000000000000000000001'  # pragma: allowlist secret
+            body_format: json
+            body:
+              version: 'molecule'
+              labels: []
+            status_code: 401
+
+        - name: Verify | Include forgejo role with the first secret again  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+            tasks_from: actions
+
+    - name: Verify | Run the role with other first 16 characters of the secret
+      block:
+        - name: Verify | Include forgejo role for the failure case  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+            tasks_from: actions
+          vars:
+            forgejo_actions_runners:
+              - name: 'molecule-runner'
+                secret: '6e6f6c6563756c65000000000000000000000001'  # pragma: allowlist secret
+                labels: ['docker']
+
+        - name: Verify | Fail when the role passed
+          ansible.builtin.fail:
+            msg: 'The role passed: Run the role with other first 16 characters of the secret'
+      rescue:
+        - name: Verify | Assert the role failed for the expected reason
+          ansible.builtin.assert:
+            that:
+              - "'the first 16 characters of its secret changed' in __molecule_failure"
+              - "'\"name\": \"molecule-runner\"' in __molecule_failure"
+              # Neither the old nor the new UUID: each is part of a secret
+              - "'36643666' not in ansible_failed_result | to_json"
+              - "'36653666' not in ansible_failed_result | to_json"
+            fail_msg: '{{ __molecule_failure }}'
+          vars:
+            __molecule_failure: >-
+              {{ ansible_failed_result.msg | default('') }}
+              {{ ansible_failed_result.results | default([]) | map(attribute='msg', default='') | join(' ') }}
+
+    - name: Verify | List the runners after the refused secret
+      ansible.builtin.uri:
+        url: '{{ __molecule_api }}/admin/actions/runners'
+        unix_socket: '{{ __molecule_socket }}'
+        url_username: '{{ __molecule_admin }}'
+        url_password: '{{ __molecule_password }}'
+        force_basic_auth: true
+      register: __molecule_runners
+
+    - name: Verify | Assert no second runner showed up
+      ansible.builtin.assert:
+        that:
+          - __molecule_new | length == 0
+      vars:
+        # UUID of 6e6f6c6563756c65
+        __molecule_new: >-
+          {{ (__molecule_runners.json.runners | default(__molecule_runners.json))
+             | selectattr('uuid', 'equalto', '36653666-3663-3635-3633-373536633635') | list }}
+
+    - name: Verify | Warn about a runner no entry lists any more
+      block:
+        # The whole role: its main tasks run the Actions tasks without
+        # runners too
+        - name: Verify | Include forgejo role without the runner  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            forgejo_actions_runners: []
+
+        - name: Verify | Assert the role warned about the runner
+          ansible.builtin.assert:
+            that:
+              - __forgejo_runner_orphan_warning is not skipped
+              - "'molecule-runner' in __forgejo_runner_orphan_warning.msg"
+              - "'36643666' not in __forgejo_runner_orphan_warning | to_json"
+
+    - name: Verify | Run the role with a registration Forgejo refuses
+      block:
+        - name: Verify | Include forgejo role for the failure case  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+            tasks_from: actions
+          vars:
+            forgejo_actions_runners:
+              - name: 'molecule-runner'
+                secret: '6d6f6c6563756c65000000000000000000000001'  # pragma: allowlist secret
+                scope: 'no-such-owner'
+                labels: ['docker']
+
+        - name: Verify | Fail when the role passed
+          ansible.builtin.fail:
+            msg: 'The role passed: Run the role with a registration Forgejo refuses'
+      rescue:
+        - name: Verify | Assert the role failed with the error of Forgejo and without the secret
+          ansible.builtin.assert:
+            that:
+              - "'Registering the Forgejo runners failed' in __molecule_failure"
+              - "'molecule-runner: ' in __molecule_failure"
+              - "'no-such-owner' in __molecule_failure"
+              - "'6d6f6c6563756c65' not in __molecule_failure"
+              - "__molecule_runner_uuid not in __molecule_failure"
+            fail_msg: '{{ __molecule_failure }}'
+          vars:
+            __molecule_failure: '{{ ansible_failed_result.msg | default("") }}'
+
+    - name: Verify | Register a runner deleted in Forgejo again
+      vars:
+        __molecule_by_uuid: >-
+          {{ (__molecule_runners.json.runners | default(__molecule_runners.json))
+             | selectattr('uuid', 'equalto', __molecule_runner_uuid) | list }}
+      block:
+        - name: Verify | List the runners before the deletion
+          ansible.builtin.uri:
+            url: '{{ __molecule_api }}/admin/actions/runners'
+            unix_socket: '{{ __molecule_socket }}'
+            url_username: '{{ __molecule_admin }}'
+            url_password: '{{ __molecule_password }}'
+            force_basic_auth: true
+          register: __molecule_runners
+
+        - name: Verify | Delete the runner in Forgejo
+          ansible.builtin.uri:
+            url: '{{ __molecule_api }}/admin/actions/runners/{{ __molecule_by_uuid[0].id }}'
+            unix_socket: '{{ __molecule_socket }}'
+            method: DELETE
+            url_username: '{{ __molecule_admin }}'
+            url_password: '{{ __molecule_password }}'
+            force_basic_auth: true
+            status_code: 204
+
+        - name: Verify | Remove the state file of the runner
+          ansible.builtin.file:
+            path: '/var/lib/forgejo-ansible/runners/{{ __molecule_runner_uuid }}'
+            state: absent
+
+        - name: Verify | Include forgejo role after the deletion  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+            tasks_from: actions
+
+        - name: Verify | List the runners after the deletion
+          ansible.builtin.uri:
+            url: '{{ __molecule_api }}/admin/actions/runners'
+            unix_socket: '{{ __molecule_socket }}'
+            url_username: '{{ __molecule_admin }}'
+            url_password: '{{ __molecule_password }}'
+            force_basic_auth: true
+          register: __molecule_runners
+
+        - name: Verify | Assert the runner is registered again
+          ansible.builtin.assert:
+            that:
+              - __molecule_by_uuid | map(attribute='name') | list == ['molecule-runner']
+
+    #
     # Failure cases: nothing changes, Forgejo keeps running
     #
 
@@ -524,6 +775,33 @@
           ansible.builtin.assert:
             that:
               - "'secret must be 40 hexadecimal characters' in __molecule_failure"
+            fail_msg: '{{ __molecule_failure }}'
+          vars:
+            # A failed loop reports its reasons per item
+            __molecule_failure: >-
+              {{ ansible_failed_result.msg | default('') }}
+              {{ ansible_failed_result.results | default([]) | map(attribute='msg', default='') | join(' ') }}
+
+    - name: Verify | Run the role with two runners of the same first 16 secret characters
+      block:
+        - name: Verify | Include forgejo role for the failure case  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            forgejo_actions_runners:
+              - name: 'twin-runner-1'
+                secret: '6d6f6c6563756c65000000000000000000000011'  # pragma: allowlist secret
+              - name: 'twin-runner-2'
+                secret: '6D6F6C6563756C65000000000000000000000012'  # pragma: allowlist secret
+
+        - name: Verify | Fail when the role passed
+          ansible.builtin.fail:
+            msg: 'The role passed: Run the role with two runners of the same first 16 secret characters'
+      rescue:
+        - name: Verify | Assert the role failed for the expected reason
+          ansible.builtin.assert:
+            that:
+              - "'the first 16 characters of secret identify the runner' in __molecule_failure"
             fail_msg: '{{ __molecule_failure }}'
           vars:
             # A failed loop reports its reasons per item
