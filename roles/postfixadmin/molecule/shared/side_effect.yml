@@ -4,7 +4,8 @@
 # password, a rehash, removals). Further runs remove a read-only user and
 # the SOGo view and restore both; the last run must change nothing. Then
 # column privileges are taken away and given back (UPDATE of the SOGo
-# view, a reader moved from table-level to column SELECT). The
+# view, a reader moved from table-level to column SELECT); on PostgreSQL
+# grants outside the role follow (revoked or reported). The
 # helper's check mode follows: it reports changed accounts and leaves the
 # database as it is. A role run under the check_mode keyword closes; it
 # must not write either (the scenario's check steps cover --check).
@@ -24,6 +25,8 @@
     __side_effect_dir: '{{ __side_effect_dirs[ansible_facts["os_family"]] }}'
     __side_effect_config: '/etc/postfixadmin/config.local.php'
     __side_effect_query: '/root/molecule-query.php'
+    # psql as a reader over TCP; the user name follows
+    __side_effect_psql: ['psql', '-X', '-w', '-h', '127.0.0.1', '-d', 'postfixadmin', '-v', 'VERBOSITY=verbose', '-U']
     __side_effect_mariadb_sockets:
       Archlinux: '/run/mysqld/mysqld.sock'
       Debian: '/run/mysqld/mysqld.sock'
@@ -344,17 +347,19 @@
           - postfixadmin_db_type != 'postgresql' or __postfixadmin_readers_columns is not changed
           - postfixadmin_db_type != 'mariadb' or __postfixadmin_readers_mariadb is changed
 
+    # Denied with SQLSTATE 42501 (insufficient_privilege), which psql
+    # prints with VERBOSITY verbose; postgresql_query returns only the
+    # message text of the server locale
     - name: Side Effect | Read the password column as postfix_ro with column SELECT (PostgreSQL)
-      community.postgresql.postgresql_query:
-        login_host: '127.0.0.1'
-        login_user: 'postfix_ro'
-        login_password: 'postfix-Reader-42'
-        login_db: 'postfixadmin'
-        query: 'SELECT password FROM mailbox'
+      ansible.builtin.command:
+        argv: '{{ __side_effect_psql + ["postfix_ro", "-c", "SELECT password FROM mailbox"] }}'
+      environment:
+        PGPASSWORD: 'postfix-Reader-42'
       register: __side_effect_column_pg
+      changed_when: false
       failed_when: >-
-        __side_effect_column_pg is succeeded
-        or __side_effect_column_pg.msg is not search('permission denied')
+        __side_effect_column_pg.rc == 0
+        or __side_effect_column_pg.stderr is not search('\\b42501:')
       when: postfixadmin_db_type == 'postgresql'
 
     - name: Side Effect | Read the password column as postfix_ro with column SELECT (MariaDB)
@@ -367,7 +372,7 @@
       register: __side_effect_column_mariadb
       failed_when: >-
         __side_effect_column_mariadb is succeeded
-        or __side_effect_column_mariadb.msg is not search('command denied')
+        or __side_effect_column_mariadb.msg is not search('\\(1143,')
       when: postfixadmin_db_type == 'mariadb'
 
     - name: Side Effect | Include postfixadmin role with select_columns once more  # noqa: role-name[path]
@@ -381,6 +386,304 @@
           - __postfixadmin_readers_table_revokes is not changed
           - __postfixadmin_readers_columns is not changed
           - __postfixadmin_readers_mariadb is not changed
+
+    #
+    # Table-level SELECT the reader should not have (PostgreSQL): on a
+    # PostfixAdmin table outside 'tables' and, from two grantors, on a table
+    # of 'select_columns'; grants of another role or WITH GRANT OPTION and a
+    # column name outside the validated form, which the role reports and
+    # leaves in place; a table of the schema that is not PostfixAdmin's,
+    # which it leaves alone
+    #
+
+    - name: Side Effect | Grant privileges outside the role (PostgreSQL)
+      community.postgresql.postgresql_query:
+        login_db: 'postfixadmin'
+        query: >-
+          GRANT SELECT ON admin TO postfix_ro;
+          GRANT SELECT ON domain_admins TO postfix_ro WITH GRANT OPTION;
+          GRANT SELECT (alias_domain) ON alias_domain TO postfix_ro WITH GRANT OPTION;
+          GRANT SELECT ON mailbox TO postfix_ro;
+          CREATE ROLE molecule_grantor NOLOGIN;
+          GRANT SELECT ON mailbox TO molecule_grantor WITH GRANT OPTION;
+          SET LOCAL ROLE molecule_grantor;
+          GRANT SELECT ON mailbox TO postfix_ro;
+          GRANT SELECT (password) ON mailbox TO postfix_ro;
+          RESET ROLE;
+          ALTER TABLE mailbox ADD COLUMN "Odd" integer;
+          GRANT UPDATE ("Odd") ON mailbox TO postfix_ro;
+          CREATE TABLE molecule_extra (id integer);
+          GRANT SELECT ON molecule_extra TO postfix_ro
+      become: true
+      become_user: postgres
+      changed_when: true
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Include postfixadmin role with grants outside the role  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Read the privileges of postfix_ro after the run (PostgreSQL)
+      community.postgresql.postgresql_query:
+        login_db: 'postfixadmin'
+        query: >-
+          SELECT c.relname AS obj, g.rolname AS grantor FROM pg_class c
+          CROSS JOIN LATERAL aclexplode(c.relacl) x JOIN pg_roles g ON g.oid = x.grantor
+          WHERE c.relname IN ('admin', 'domain_admins', 'mailbox', 'molecule_extra')
+          AND x.grantee = 'postfix_ro'::regrole
+          UNION ALL
+          SELECT c.relname || '.' || a.attname, g.rolname FROM pg_attribute a
+          JOIN pg_class c ON c.oid = a.attrelid CROSS JOIN LATERAL aclexplode(a.attacl) x
+          JOIN pg_roles g ON g.oid = x.grantor
+          WHERE c.relname = 'mailbox' AND a.attname = 'password' AND x.grantee = 'postfix_ro'::regrole
+      become: true
+      become_user: postgres
+      register: __side_effect_foreign_privs
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Assert the role revoked the owner's grants and reported the others
+      ansible.builtin.assert:
+        that:
+          # admin revoked, mailbox moved to its columns once, whatever
+          # grantors it has
+          - __postfixadmin_readers_table_revokes is changed
+          - __postfixadmin_readers_table_revokes.results | map(attribute='item.table') | list == ['admin', 'mailbox']
+          - __postfixadmin_readers_columns is not changed
+          # Left: the grants of molecule_grantor on mailbox, the grant WITH
+          # GRANT OPTION and the grant on the table outside PostfixAdmin
+          - >-
+            __side_effect_foreign_privs.query_result | map(attribute='obj') | sort
+            == ['domain_admins', 'mailbox', 'mailbox.password', 'molecule_extra']
+          - >-
+            __side_effect_foreign_privs.query_result | selectattr('obj', 'match', 'mailbox')
+            | map(attribute='grantor') | unique == ['molecule_grantor']
+          # The wanted column held WITH GRANT OPTION is neither granted
+          # again nor reported
+          - >-
+            __postfixadmin_readers_columns.results | default([]) | map(attribute='item.1.column')
+            | select('eq', 'alias_domain.alias_domain') | list == []
+          # The header and one line per privilege
+          - __postfixadmin_readers_unmanaged_warning.msg | length == 5
+          - __side_effect_warning_lines | reject('in', __postfixadmin_readers_unmanaged_warning.msg) | list == []
+        fail_msg: >-
+          {{ __postfixadmin_readers_table_revokes.results | map(attribute='item') | list | to_json }}
+          {{ __side_effect_foreign_privs.query_result | to_json }}
+          {{ __postfixadmin_readers_unmanaged_warning.msg | default([]) | to_json }}
+      vars:
+        __side_effect_warning_lines:
+          - 'postfix_ro: SELECT on table mailbox granted by "molecule_grantor"'
+          - 'postfix_ro: SELECT on column mailbox.password granted by "molecule_grantor"'
+          - 'postfix_ro: UPDATE on column "mailbox.Odd" (name outside the form the role manages)'
+          - 'postfix_ro: SELECT on table domain_admins granted by "postfixadmin" WITH GRANT OPTION'
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Include postfixadmin role with the grants of another role left  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Assert the grants of another role change nothing
+      ansible.builtin.assert:
+        that:
+          - __postfixadmin_readers_tables is not changed
+          - __postfixadmin_readers_table_revokes is not changed
+          - __postfixadmin_readers_columns is not changed
+          - __postfixadmin_readers_unmanaged_warning is not skipped
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Remove the privileges outside the role (PostgreSQL)
+      community.postgresql.postgresql_query:
+        login_db: 'postfixadmin'
+        query: >-
+          SET LOCAL ROLE molecule_grantor;
+          REVOKE SELECT ON mailbox FROM postfix_ro;
+          REVOKE SELECT (password) ON mailbox FROM postfix_ro;
+          RESET ROLE;
+          REVOKE ALL ON mailbox FROM molecule_grantor;
+          REVOKE SELECT ON domain_admins FROM postfix_ro;
+          REVOKE GRANT OPTION FOR SELECT (alias_domain) ON alias_domain FROM postfix_ro;
+          DROP ROLE molecule_grantor;
+          ALTER TABLE mailbox DROP COLUMN "Odd";
+          DROP TABLE molecule_extra
+      become: true
+      become_user: postgres
+      changed_when: true
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Include postfixadmin role without the privileges outside the role  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Assert no warning and no change is left
+      ansible.builtin.assert:
+        that:
+          - __postfixadmin_readers_table_revokes is not changed
+          - __postfixadmin_readers_columns is not changed
+          - __postfixadmin_readers_unmanaged_warning is skipped
+      when: postfixadmin_db_type == 'postgresql'
+
+    #
+    # A read-only user to remove that passed its privileges on (PostgreSQL):
+    # the REVOKE cascades to the grants of the user; a column grant it made
+    # on the strength of its table privilege fails the run with a list
+    #
+
+    - name: Side Effect | Create users with privileges passed on (PostgreSQL)
+      community.postgresql.postgresql_query:
+        login_db: 'postfixadmin'
+        query: >-
+          CREATE ROLE molecule_drop LOGIN;
+          CREATE ROLE molecule_drop_column LOGIN;
+          CREATE ROLE molecule_dependent NOLOGIN;
+          GRANT SELECT ON domain TO molecule_drop WITH GRANT OPTION;
+          GRANT SELECT (domain) ON domain TO molecule_drop WITH GRANT OPTION;
+          GRANT SELECT ON mailbox TO molecule_drop_column WITH GRANT OPTION;
+          SET LOCAL ROLE molecule_drop;
+          GRANT SELECT ON domain TO molecule_dependent;
+          GRANT SELECT (domain) ON domain TO molecule_dependent;
+          SET LOCAL ROLE molecule_drop_column;
+          GRANT SELECT (username) ON mailbox TO molecule_dependent;
+          RESET ROLE
+      become: true
+      become_user: postgres
+      changed_when: true
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Include postfixadmin role to remove a user that passed grants on  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        postfixadmin_db_readers:
+          - name: 'molecule_drop'
+            state: 'absent'
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Assert the run listed the privileges other roles lost
+      ansible.builtin.assert:
+        that:
+          - >-
+            __postfixadmin_readers_cascade_notice.msg[1:]
+            == ['molecule_drop: molecule_dependent loses SELECT on domain',
+                'molecule_drop: molecule_dependent loses SELECT on domain.domain']
+        fail_msg: '{{ __postfixadmin_readers_cascade_notice | to_json }}'
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Run the role to remove the user that passed a column privilege on
+      when: postfixadmin_db_type == 'postgresql'
+      block:
+        - name: Side Effect | Include postfixadmin role  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            postfixadmin_db_readers:
+              - name: 'molecule_drop_column'
+                state: 'absent'
+
+        - name: Side Effect | Fail when the user was removed
+          ansible.builtin.fail:
+            msg: 'The role removed a user whose column grant the REVOKE does not cascade to'
+      rescue:
+        - name: Side Effect | Assert the grant left was reported
+          ansible.builtin.assert:
+            that:
+              - >-
+                ansible_failed_result.results | default([]) | map(attribute='msg', default='') | join(' ')
+                is search('Privileges of molecule_drop_column the REVOKE does not remove, '
+                          ~ 'revoke them as their grantor: SELECT ON mailbox.username TO molecule_dependent '
+                          ~ '\\(granted by molecule_drop_column\\)')
+            fail_msg: '{{ ansible_failed_result | to_json }}'
+
+    - name: Side Effect | Read the users and privileges after the removals (PostgreSQL)
+      community.postgresql.postgresql_query:
+        login_db: 'postfixadmin'
+        query: >-
+          SELECT rolname AS obj FROM pg_roles WHERE rolname LIKE 'molecule_drop%'
+          UNION ALL
+          SELECT c.relname || ':' || g.rolname FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) x
+          JOIN pg_roles g ON g.oid = x.grantee WHERE c.relname IN ('domain', 'mailbox')
+          AND g.rolname LIKE 'molecule_d%'
+          UNION ALL
+          SELECT c.relname || '.' || a.attname || ':' || g.rolname FROM pg_attribute a
+          JOIN pg_class c ON c.oid = a.attrelid CROSS JOIN LATERAL aclexplode(a.attacl) x
+          JOIN pg_roles g ON g.oid = x.grantee WHERE c.relname IN ('domain', 'mailbox')
+          AND NOT a.attisdropped AND g.rolname LIKE 'molecule_d%'
+      become: true
+      become_user: postgres
+      register: __side_effect_drop_privs
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Assert the removal and the rollback of the failed one
+      ansible.builtin.assert:
+        that:
+          # molecule_drop is gone with the grants it passed on; the failed
+          # removal changed nothing
+          - >-
+            __side_effect_drop_privs.query_result | map(attribute='obj') | sort
+            == ['mailbox.username:molecule_dependent', 'mailbox:molecule_drop_column', 'molecule_drop_column']
+        fail_msg: '{{ __side_effect_drop_privs.query_result | to_json }}'
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Revoke the column grant as its grantor (PostgreSQL)
+      community.postgresql.postgresql_query:
+        login_db: 'postfixadmin'
+        query: >-
+          SET LOCAL ROLE molecule_drop_column;
+          REVOKE SELECT (username) ON mailbox FROM molecule_dependent;
+          RESET ROLE
+      become: true
+      become_user: postgres
+      changed_when: true
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Include postfixadmin role to remove the user again  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        postfixadmin_db_readers:
+          - name: 'molecule_drop'
+            state: 'absent'
+          - name: 'molecule_drop_column'
+            state: 'absent'
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Include postfixadmin role with the users removed  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        postfixadmin_db_readers:
+          - name: 'molecule_drop'
+            state: 'absent'
+          - name: 'molecule_drop_column'
+            state: 'absent'
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Read the users to remove (PostgreSQL)
+      community.postgresql.postgresql_query:
+        login_db: 'postfixadmin'
+        query: "SELECT rolname FROM pg_roles WHERE rolname LIKE 'molecule_d%'"
+      become: true
+      become_user: postgres
+      register: __side_effect_drop_roles
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Assert both users are gone and the last run changed nothing
+      ansible.builtin.assert:
+        that:
+          - __side_effect_drop_roles.query_result | map(attribute='rolname') | list == ['molecule_dependent']
+          - __postfixadmin_readers_absent_revokes is not changed
+        fail_msg: '{{ __side_effect_drop_roles.query_result | to_json }}'
+      when: postfixadmin_db_type == 'postgresql'
+
+    - name: Side Effect | Drop the role the users passed their privileges to (PostgreSQL)
+      community.postgresql.postgresql_query:
+        login_db: 'postfixadmin'
+        query: 'DROP ROLE molecule_dependent'
+      become: true
+      become_user: postgres
+      changed_when: true
+      when: postfixadmin_db_type == 'postgresql'
 
     #
     # Check mode of the helper on the configured host

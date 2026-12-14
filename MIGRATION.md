@@ -236,6 +236,36 @@ nginx_modules:
   - 'stream'
 ```
 
+### `postfixadmin` — PostgreSQL readers lose `SELECT` on tables outside `tables`
+
+On PostgreSQL the role now revokes the table-level `SELECT` of an entry of
+`postfixadmin_db_readers` on every PostfixAdmin table and the SOGo view
+that is not in its `tables` (MariaDB always did). Up to v1.2.0 such a grant
+stayed, whether an earlier `tables` list or an administrator had given it.
+The role revokes what the owner of the table granted, which includes grants
+of `postgres` or another superuser; grants of other roles and privileges
+`WITH GRANT OPTION` stay and are listed in a warning. Other tables of the
+schema are left alone and not reported.
+
+#### Required action
+
+Before the upgrade, add every PostfixAdmin table a reader still needs to its
+`tables`:
+
+```yaml
+# Before: SELECT on vacation was granted by hand
+postfixadmin_db_readers:
+  - name: 'dovecot'
+    password: '{{ vault_postfixadmin_db_dovecot_password }}'
+    tables: ['domain', 'mailbox']
+
+# After
+postfixadmin_db_readers:
+  - name: 'dovecot'
+    password: '{{ vault_postfixadmin_db_dovecot_password }}'
+    tables: ['domain', 'mailbox', 'vacation']
+```
+
 ## v1.2.0 - 2026-12-04
 
 ### `nginx` — the role serves the ACME challenge on hosts with certbot

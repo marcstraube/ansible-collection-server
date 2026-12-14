@@ -3,6 +3,119 @@
 # with SELECT on the tables (and the SOGo view) they read. The schema tasks
 # ran before, so the tables exist.
 
+# The tasks below set the attributes, the password and the privileges of
+# an existing account of a reader name, or drop it: an account with
+# administrative rights fails the run before any change. On PostgreSQL
+# these are the attributes of the role and the membership in any other
+# role, directly or not (a group, the owner of the tables, a predefined
+# role such as pg_write_all_data or pg_database_owner for the owner of
+# the database; a reader the role created is a member of none), and ADMIN
+# OPTION on a role. A superuser, a member of every role, is reported with
+# its attributes only. The names are validated in main.yml (no comma).
+- name: Readers | Read the reader accounts with administrative rights (PostgreSQL)
+  community.postgresql.postgresql_query:
+    login_db: '{{ postfixadmin_db_name }}'
+    login_unix_socket: '{{ __postfixadmin_pg_socket_dir | default(omit, true) }}'
+    login_port: '{{ postfixadmin_db_port | int }}'
+    query: >-
+      SELECT r.rolname AS name, string_agg(a.label, ', ' ORDER BY a.sortkey, a.label) AS attrs
+      FROM pg_roles r CROSS JOIN LATERAL (
+      SELECT m.rolname AS sortkey, CASE WHEN m.oid = r.oid THEN x.attrs
+      ELSE concat_ws(': ', 'member of ' || m.rolname, nullif(x.attrs, '')) END AS label,
+      CASE WHEN m.oid = r.oid THEN x.attrs <> '' ELSE NOT r.rolsuper END AS admin
+      FROM pg_roles m CROSS JOIN LATERAL (SELECT concat_ws(' ',
+      CASE WHEN m.rolsuper THEN 'SUPERUSER' END, CASE WHEN m.rolcreaterole THEN 'CREATEROLE' END,
+      CASE WHEN m.rolcreatedb THEN 'CREATEDB' END, CASE WHEN m.rolreplication THEN 'REPLICATION' END,
+      CASE WHEN m.rolbypassrls THEN 'BYPASSRLS' END) AS attrs) x
+      WHERE pg_has_role(r.oid, m.oid, 'MEMBER')
+      UNION ALL
+      SELECT g.rolname, 'ADMIN OPTION on ' || g.rolname, true FROM pg_auth_members am
+      JOIN pg_roles g ON g.oid = am.roleid WHERE am.member = r.oid AND am.admin_option) a
+      WHERE r.rolname = ANY(string_to_array(%(names)s, ',')) AND a.admin
+      GROUP BY r.rolname ORDER BY r.rolname
+    named_args:
+      names: "{{ postfixadmin_db_readers | map(attribute='name') | join(',') }}"
+  become: true
+  become_user: postgres
+  register: __postfixadmin_admin_readers
+  changed_when: false
+  check_mode: false
+  when: postfixadmin_db_type == 'postgresql'
+
+# On MariaDB: global privileges beyond USAGE (SUPER, CREATE USER, ALL, ...
+# or GRANT OPTION), privileges on the mysql schema (also through a
+# database pattern such as `%` or `my%`, on a table or on a column),
+# granted roles (the role
+# does not manage them) and PROXY grants of an existing account. One query
+# per catalog, as their collations differ. The queries read the accounts
+# of the reader names only (in any case, the names have no comma); the
+# assert compares user names as they are, host names in lower case.
+- name: Readers | Read the reader accounts with administrative rights (MariaDB)
+  ansible.mariadb.mariadb_query:
+    login_unix_socket: '{{ __postfixadmin_mariadb_login_socket }}'
+    query:
+      - >-
+        SELECT grantee AS name, IF(privilege_type = 'USAGE', 'GRANT OPTION',
+        CONCAT(privilege_type, IF(is_grantable = 'YES', ' WITH GRANT OPTION', ''))) AS priv
+        FROM information_schema.user_privileges WHERE (privilege_type <> 'USAGE' OR is_grantable = 'YES')
+        AND FIND_IN_SET(SUBSTRING_INDEX(SUBSTRING(grantee, 2), '''@''', 1), %(names)s)
+      - >-
+        SELECT grantee AS name, CONCAT(privilege_type, ' ON ', table_schema) AS priv
+        FROM information_schema.schema_privileges WHERE 'mysql' LIKE table_schema
+        AND FIND_IN_SET(SUBSTRING_INDEX(SUBSTRING(grantee, 2), '''@''', 1), %(names)s)
+      - >-
+        SELECT grantee AS name, CONCAT(privilege_type, ' ON mysql.', table_name) AS priv
+        FROM information_schema.table_privileges WHERE table_schema = 'mysql'
+        AND FIND_IN_SET(SUBSTRING_INDEX(SUBSTRING(grantee, 2), '''@''', 1), %(names)s)
+      - >-
+        SELECT grantee AS name, CONCAT(privilege_type, ' ON mysql.', table_name, '.', column_name) AS priv
+        FROM information_schema.column_privileges WHERE table_schema = 'mysql'
+        AND FIND_IN_SET(SUBSTRING_INDEX(SUBSTRING(grantee, 2), '''@''', 1), %(names)s)
+      - >-
+        SELECT CONCAT('''', user, '''@''', host, '''') AS name, CONCAT('role ', role) AS priv
+        FROM mysql.roles_mapping WHERE FIND_IN_SET(user, %(names)s)
+      - >-
+        SELECT CONCAT('''', user, '''@''', host, '''') AS name,
+        CONCAT('PROXY ON ''', proxied_user, '''@''', proxied_host, '''') AS priv FROM mysql.proxies_priv
+        WHERE FIND_IN_SET(user, %(names)s)
+    named_args:
+      names: "{{ postfixadmin_db_readers | map(attribute='name') | join(',') }}"
+  register: __postfixadmin_admin_readers_mariadb
+  changed_when: false
+  check_mode: false
+  when: postfixadmin_db_type == 'mariadb'
+
+- name: Readers | Assert the reader accounts have no administrative rights
+  ansible.builtin.assert:
+    that:
+      - __postfixadmin_admin_found | length == 0
+    fail_msg: >-
+      postfixadmin_db_readers names accounts with administrative rights; the
+      role neither changes nor removes them: {{ __postfixadmin_admin_found | join('; ') }}
+    quiet: true
+  vars:
+    __postfixadmin_admin_found: >-
+      {%- set ns = namespace(found=[]) -%}
+      {%- if postfixadmin_db_type == 'postgresql' -%}
+      {%- for row in __postfixadmin_admin_readers.query_result -%}
+      {%- set ns.found = ns.found + [row.name ~ ' (' ~ row.attrs ~ ')'] -%}
+      {%- endfor -%}
+      {%- else -%}
+      {%- set rows = __postfixadmin_admin_readers_mariadb.query_result | flatten(levels=1) -%}
+      {%- for reader in postfixadmin_db_readers -%}
+      {%- set account = "'" ~ reader.name ~ "'@'" ~ reader.host | default('localhost') | lower ~ "'" -%}
+      {%- set acc = namespace(privs=[]) -%}
+      {%- for row in rows if row.name | lower == account | lower and row.name.startswith("'" ~ reader.name ~ "'@'") -%}
+      {%- set acc.privs = acc.privs + [row.priv] -%}
+      {%- endfor -%}
+      {%- if acc.privs | length > 0 -%}
+      {%- set ns.found = ns.found + [account ~ ' (' ~ acc.privs | join(', ') ~ ')'] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{ ns.found }}
+  when: postfixadmin_db_type in ['postgresql', 'mariadb']
+
 - name: Readers | Create the PostgreSQL users
   community.postgresql.postgresql_user:
     name: '{{ item.name }}'
@@ -21,10 +134,8 @@
   no_log: true
   when: postfixadmin_db_type == 'postgresql'
 
-# A user to remove loses every privilege on the tables and views of the
-# schema, not only on the tables its entry lists now: a grant left from an
-# earlier 'tables' list would block DROP ROLE. A table with columns in
-# 'select_columns' gets SELECT on those columns below instead.
+# A table with columns in 'select_columns' gets SELECT on those columns
+# below instead.
 - name: Readers | Grant SELECT on the PostfixAdmin tables (PostgreSQL)
   community.postgresql.postgresql_privs:
     login_db: '{{ postfixadmin_db_name }}'
@@ -33,18 +144,15 @@
     roles: '{{ item.name }}'
     type: table
     schema: public
-    objs: "{{ 'ALL_IN_SCHEMA' if __postfixadmin_absent | bool else __postfixadmin_select_tables | join(',') }}"
-    privs: "{{ 'ALL' if __postfixadmin_absent | bool else 'SELECT' }}"
-    state: "{{ 'absent' if __postfixadmin_absent | bool else 'present' }}"
-    # A user removed by an earlier run has nothing left to revoke
-    fail_on_role: '{{ item.state | default("present") == "present" }}'
+    objs: "{{ __postfixadmin_select_tables | join(',') }}"
+    privs: 'SELECT'
+    state: present
   become: true
   become_user: postgres
-  loop: '{{ __postfixadmin_db_readers_public }}'
+  loop: '{{ __postfixadmin_db_readers_present }}'
   loop_control:
     label: '{{ item.name }}'
   vars:
-    __postfixadmin_absent: "{{ item.state | default('present') == 'absent' }}"
     __postfixadmin_select_tables: >-
       {{ item.tables | default(__postfixadmin_reader_tables)
          | reject('in', item.select_columns | default([]) | map('regex_replace', '[.].*$', '') | list)
@@ -52,26 +160,45 @@
   register: __postfixadmin_readers_tables
   when:
     - postfixadmin_db_type == 'postgresql'
-    - __postfixadmin_absent | bool or __postfixadmin_select_tables | length > 0
+    - __postfixadmin_select_tables | length > 0
 
 # A table-level SELECT covers every column, and revoking SELECT from single
-# columns leaves it in place. A table that moves to 'select_columns' loses
-# its table-level SELECT here, only where the table ACL (pg_class.relacl)
-# holds one, since a REVOKE also clears the column SELECT. The REVOKE and
-# the GRANT of the columns run in one transaction: the reader keeps reading
-# the table during the move, and a failing GRANT (an unknown column) leaves
-# the table-level SELECT in place.
-- name: Readers | Read the table privileges of the column readers (PostgreSQL)
+# columns leaves it in place. The table ACLs (pg_class.relacl) tell which
+# table-level SELECT a reader holds on the PostfixAdmin tables, the SOGo
+# view and the tables of its entry (__postfixadmin_reader_scope); other
+# relations of the schema are left alone. SELECT on a table outside
+# 'tables' is revoked, a table that moves to 'select_columns' gets SELECT
+# on its columns instead
+# (a REVOKE also clears the column SELECT). The REVOKE, the GRANT of the
+# columns and a check that the table grant is gone run in one transaction:
+# the reader keeps reading the table during the move, and a failing GRANT
+# (an unknown column) leaves the table-level SELECT in place.
+#
+# A REVOKE of the postgres user acts as the owner of the table, so it only
+# removes what the owner granted (the role, a superuser or a member of the
+# owner role). A grant of another role (one with GRANT OPTION) is not
+# revoked but reported below, nor is a grant WITH GRANT OPTION: the reader
+# may have passed it on, and a REVOKE without CASCADE then fails. A name
+# read from the database could carry SQL: only names of the validated form
+# go into a statement.
+- name: Readers | Read the table privileges of the readers (PostgreSQL)
   community.postgresql.postgresql_query:
     login_db: '{{ postfixadmin_db_name }}'
     login_unix_socket: '{{ __postfixadmin_pg_socket_dir | default(omit, true) }}'
     login_port: '{{ postfixadmin_db_port | int }}'
     query: >-
-      SELECT c.relname AS tbl FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      SELECT c.relname AS tbl, g.rolname AS grantor, x.grantor = c.relowner AS owner,
+      x.is_grantable AS grantable FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       CROSS JOIN LATERAL aclexplode(c.relacl) x JOIN pg_roles r ON r.oid = x.grantee
-      WHERE n.nspname = 'public' AND x.privilege_type = 'SELECT' AND r.rolname = %(role)s
+      JOIN pg_roles g ON g.oid = x.grantor
+      WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND c.relname::text = ANY(string_to_array(%(tables)s, ','))
+      AND x.privilege_type = 'SELECT' AND r.rolname = %(role)s
     named_args:
       role: '{{ item.name }}'
+      # A list would become a PostgreSQL array string with Python quotes
+      # (list_to_pg_array); the names hold no comma
+      tables: "{{ __postfixadmin_reader_scope | join(',') }}"
   become: true
   become_user: postgres
   loop: '{{ __postfixadmin_db_readers_present }}'
@@ -80,34 +207,47 @@
   register: __postfixadmin_table_privs
   changed_when: false
   check_mode: false
-  when:
-    - postfixadmin_db_type == 'postgresql'
-    - item.select_columns | default([]) | length > 0
+  when: postfixadmin_db_type == 'postgresql'
 
-# Identifiers are validated in main.yml (lowercase SQL names)
-- name: Readers | Move SELECT on the tables of 'select_columns' to the columns (PostgreSQL)
+# Identifiers are validated in main.yml (lowercase SQL names) or by the
+# pattern above
+- name: Readers | Revoke SELECT on tables outside 'tables' or move it to the columns (PostgreSQL)
   community.postgresql.postgresql_query:
     login_db: '{{ postfixadmin_db_name }}'
     login_unix_socket: '{{ __postfixadmin_pg_socket_dir | default(omit, true) }}'
     login_port: '{{ postfixadmin_db_port | int }}'
     query: >-
-      REVOKE SELECT ON public."{{ item.1 }}" FROM "{{ item.0.item.name }}";
-      GRANT SELECT ("{{ item.0.item.select_columns | select('match', '^' ~ item.1 ~ '[.]')
-      | map('regex_replace', '^[^.]*[.]', '') | unique | sort | join('", "') }}")
-      ON public."{{ item.1 }}" TO "{{ item.0.item.name }}"
+      REVOKE SELECT ON public."{{ item.table }}" FROM "{{ item.reader }}";
+      {% if item.columns | length > 0 %}
+      GRANT SELECT ("{{ item.columns | join('", "') }}") ON public."{{ item.table }}" TO "{{ item.reader }}";
+      {% endif %}
+      DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) x
+      WHERE c.oid = 'public."{{ item.table }}"'::regclass AND x.privilege_type = 'SELECT'
+      AND x.grantee = '"{{ item.reader }}"'::regrole AND x.grantor = c.relowner)
+      THEN RAISE EXCEPTION 'SELECT on table {{ item.table }} is still granted to {{ item.reader }}';
+      END IF; END $$
   become: true
   become_user: postgres
+  # One item per reader and table, whatever grantors the ACL lists
   loop: >-
-    {%- set ns = namespace(pairs=[]) -%}
+    {%- set ns = namespace(items=[]) -%}
     {%- for result in __postfixadmin_table_privs.results | default([]) | selectattr('query_result', 'defined') -%}
-    {%- set wanted = result.item.select_columns | map('regex_replace', '[.].*$', '') | unique | list -%}
-    {%- for table in result.query_result | map(attribute='tbl') | select('in', wanted) -%}
-    {%- set ns.pairs = ns.pairs + [[result, table]] -%}
+    {%- set columns = result.item.select_columns | default([]) -%}
+    {%- set keep = result.item.tables | default(__postfixadmin_reader_tables)
+                   | reject('in', columns | map('regex_replace', '[.].*$', '') | list) | list -%}
+    {%- for table in result.query_result | selectattr('owner') | rejectattr('grantable')
+                     | map(attribute='tbl') | select('match', __postfixadmin_sql_name_pattern)
+                     | reject('in', keep) | unique | sort -%}
+    {%- set ns.items = ns.items + [{'reader': result.item.name, 'table': table,
+          'columns': columns | select('match', '^' ~ table ~ '[.]')
+                     | map('regex_replace', '^[^.]*[.]', '') | unique | sort | list}] -%}
     {%- endfor -%}
     {%- endfor -%}
-    {{ ns.pairs }}
+    {{ ns.items }}
   loop_control:
-    label: '{{ item.0.item.name }}: SELECT {{ item.1 }} to columns'
+    label: >-
+      {{ item.reader }}: {{ 'SELECT to the columns of' if item.columns | length > 0 else 'REVOKE SELECT ON' }}
+      {{ item.table }}
   register: __postfixadmin_readers_table_revokes
   when: postfixadmin_db_type == 'postgresql'
 
@@ -116,21 +256,29 @@
 # postgresql_privs grants on whole tables only, so the column privileges
 # are read from the column ACLs (pg_attribute.attacl, which a table-level
 # grant does not fill) and granted or revoked here; a column taken out of
-# the lists loses the grant. Only names of the validated form are revoked:
-# a column name read from the database could carry SQL.
+# the lists loses the grant. As with the tables, only columns of the same
+# relations are read, and only what the owner granted on names of the
+# validated form is revoked; the rest is reported below. A dropped column
+# keeps its ACL up to PostgreSQL 16 (it can no longer be revoked and does
+# not hold a role), so every column query skips dropped columns.
 - name: Readers | Read the column privileges (PostgreSQL)
   community.postgresql.postgresql_query:
     login_db: '{{ postfixadmin_db_name }}'
     login_unix_socket: '{{ __postfixadmin_pg_socket_dir | default(omit, true) }}'
     login_port: '{{ postfixadmin_db_port | int }}'
     query: >-
-      SELECT c.relname || '.' || a.attname AS col, x.privilege_type AS priv FROM pg_attribute a
+      SELECT c.relname || '.' || a.attname AS col, x.privilege_type AS priv, g.rolname AS grantor,
+      x.grantor = c.relowner AS owner, x.is_grantable AS grantable FROM pg_attribute a
       JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
       CROSS JOIN LATERAL aclexplode(a.attacl) x JOIN pg_roles r ON r.oid = x.grantee
-      WHERE n.nspname = 'public' AND x.privilege_type IN ('SELECT', 'UPDATE')
-      AND r.rolname = %(role)s
+      JOIN pg_roles g ON g.oid = x.grantor
+      WHERE n.nspname = 'public' AND c.relname::text = ANY(string_to_array(%(tables)s, ','))
+      AND NOT a.attisdropped AND x.privilege_type IN ('SELECT', 'UPDATE') AND r.rolname = %(role)s
     named_args:
       role: '{{ item.name }}'
+      # A list would become a PostgreSQL array string with Python quotes
+      # (list_to_pg_array); the names hold no comma
+      tables: "{{ __postfixadmin_reader_scope | join(',') }}"
   become: true
   become_user: postgres
   loop: '{{ __postfixadmin_db_readers_present }}'
@@ -141,7 +289,8 @@
   check_mode: false
   when: postfixadmin_db_type == 'postgresql'
 
-# Identifiers are validated in main.yml (lowercase SQL names)
+# Identifiers are validated in main.yml (lowercase SQL names) or by the
+# pattern above
 - name: Readers | Grant and revoke SELECT and UPDATE on columns (PostgreSQL)
   community.postgresql.postgresql_query:
     login_db: '{{ postfixadmin_db_name }}'
@@ -157,13 +306,14 @@
     {%- set ns = namespace(pairs=[]) -%}
     {%- for result in __postfixadmin_column_privs.results | default([]) | selectattr('query_result', 'defined') -%}
     {%- for priv in ['SELECT', 'UPDATE'] -%}
-    {%- set current = result.query_result | selectattr('priv', 'eq', priv) | map(attribute='col')
-                      | select('match', '^[a-z_][a-z0-9_]*[.][a-z_][a-z0-9_]*$') | list -%}
+    {%- set owned = result.query_result | selectattr('priv', 'eq', priv) | selectattr('owner') | list -%}
     {%- set wanted = result.item[priv | lower ~ '_columns'] | default([]) | unique | list -%}
-    {%- for column in wanted | reject('in', current) -%}
+    {#- A grant WITH GRANT OPTION counts as held, but is not revoked -#}
+    {%- for column in wanted | reject('in', owned | map(attribute='col') | list) -%}
     {%- set ns.pairs = ns.pairs + [[result, {'priv': priv, 'column': column, 'grant': true}]] -%}
     {%- endfor -%}
-    {%- for column in current | reject('in', wanted) -%}
+    {%- for column in owned | rejectattr('grantable') | map(attribute='col')
+                      | select('match', __postfixadmin_sql_column_pattern) | unique | reject('in', wanted) -%}
     {%- set ns.pairs = ns.pairs + [[result, {'priv': priv, 'column': column, 'grant': false}]] -%}
     {%- endfor -%}
     {%- endfor -%}
@@ -175,8 +325,152 @@
   register: __postfixadmin_readers_columns
   when: postfixadmin_db_type == 'postgresql'
 
-# The grants were revoked above; a user that still holds privileges in
-# another database is not dropped and fails the task.
+# Privileges of a reader on the relations above the role leaves alone: a
+# grant of another role than the owner or WITH GRANT OPTION where the
+# reader should not have it, and a column privilege on a name outside the
+# validated form. Revoke them by hand (as the grantor, with CASCADE).
+- name: Readers | Warn about reader privileges the role does not manage (PostgreSQL)
+  ansible.builtin.debug:
+    msg: >-
+      {{ ['Privileges of postfixadmin_db_readers the role does not revoke; revoke them by hand '
+          ~ '(a grant of another role as that role, WITH GRANT OPTION with CASCADE):']
+         + __postfixadmin_readers_unmanaged }}
+  vars:
+    __postfixadmin_readers_unmanaged: >-
+      {%- set ns = namespace(lines=[]) -%}
+      {%- for result in __postfixadmin_table_privs.results | default([]) | selectattr('query_result', 'defined') -%}
+      {%- set keep = result.item.tables | default(__postfixadmin_reader_tables)
+                     | reject('in', result.item.select_columns | default([])
+                                     | map('regex_replace', '[.].*$', '') | list)
+                     | list -%}
+      {%- for row in result.query_result -%}
+      {%- if (not row.owner or row.grantable) and row.tbl not in keep -%}
+      {%- set ns.lines = ns.lines + [result.item.name ~ ': SELECT on table ' ~ row.tbl
+                                      ~ ' granted by ' ~ row.grantor | to_json
+                                      ~ (' WITH GRANT OPTION' if row.grantable else '')] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- for result in __postfixadmin_column_privs.results | default([]) | selectattr('query_result', 'defined') -%}
+      {%- for row in result.query_result -%}
+      {%- if row.col is not match(__postfixadmin_sql_column_pattern) -%}
+      {%- set ns.lines = ns.lines + [result.item.name ~ ': ' ~ row.priv ~ ' on column ' ~ row.col | to_json
+                                      ~ ' (name outside the form the role manages)'] -%}
+      {%- elif (not row.owner or row.grantable)
+               and row.col not in result.item[row.priv | lower ~ '_columns'] | default([]) -%}
+      {%- set ns.lines = ns.lines + [result.item.name ~ ': ' ~ row.priv ~ ' on column ' ~ row.col
+                                      ~ ' granted by ' ~ row.grantor | to_json
+                                      ~ (' WITH GRANT OPTION' if row.grantable else '')] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ ns.lines }}
+  register: __postfixadmin_readers_unmanaged_warning
+  when:
+    - postfixadmin_db_type == 'postgresql'
+    - __postfixadmin_readers_unmanaged | length > 0
+
+# A user to remove loses every privilege on the tables, views and sequences
+# of the schema, not only on the tables its entry lists now: a grant left from an
+# earlier 'tables' list would block DROP ROLE. So would a privilege the
+# user passed on WITH GRANT OPTION: the REVOKE cascades to these grants of
+# the user in schema public of the PostfixAdmin database, nothing else. A
+# user removed by an earlier run has no privileges left (no rows).
+- name: Readers | Read the privileges of the users to remove (PostgreSQL)
+  community.postgresql.postgresql_query:
+    login_db: '{{ postfixadmin_db_name }}'
+    login_unix_socket: '{{ __postfixadmin_pg_socket_dir | default(omit, true) }}'
+    login_port: '{{ postfixadmin_db_port | int }}'
+    query: >-
+      SELECT DISTINCT coalesce(e.rolname::text, 'PUBLIC') AS grantee, p.priv, p.obj,
+      p.grantor = r.oid AND p.grantee <> r.oid AS onward FROM (
+      SELECT x.grantee, x.grantor, x.privilege_type AS priv, c.relname::text AS obj
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      CROSS JOIN LATERAL aclexplode(c.relacl) x WHERE n.nspname = 'public'
+      UNION ALL
+      SELECT x.grantee, x.grantor, x.privilege_type, c.relname || '.' || a.attname
+      FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+      JOIN pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL aclexplode(a.attacl) x
+      WHERE n.nspname = 'public' AND NOT a.attisdropped) p JOIN pg_roles r ON r.oid IN (p.grantee, p.grantor)
+      LEFT JOIN pg_roles e ON e.oid = p.grantee
+      WHERE r.rolname = %(role)s ORDER BY 3, 1, 2
+    named_args:
+      role: '{{ item.name }}'
+  become: true
+  become_user: postgres
+  loop: '{{ __postfixadmin_db_readers_absent }}'
+  loop_control:
+    label: '{{ item.name }}'
+  register: __postfixadmin_absent_privs
+  changed_when: false
+  check_mode: false
+  when: postfixadmin_db_type == 'postgresql'
+
+# The CASCADE below also takes these grants (and what their grantees
+# passed on in turn) from other roles: the run lists them.
+- name: Readers | Show the privileges other roles lose with the users to remove (PostgreSQL)
+  ansible.builtin.debug:
+    msg: >-
+      {{ ['REVOKE ... CASCADE of the users to remove takes these privileges they passed on
+      (and the grants made on their strength) from other roles, unless the REVOKE fails
+      below and rolls back:'] + __postfixadmin_onward }}
+  vars:
+    __postfixadmin_onward: >-
+      {%- set ns = namespace(lines=[]) -%}
+      {%- for result in __postfixadmin_absent_privs.results | default([]) if result.query_result is defined -%}
+      {%- for row in result.query_result if row.onward -%}
+      {%- set ns.lines = ns.lines
+            + [result.item.name ~ ': ' ~ row.grantee ~ ' loses ' ~ row.priv ~ ' on ' ~ row.obj] -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ ns.lines }}
+  register: __postfixadmin_readers_cascade_notice
+  when:
+    - postfixadmin_db_type == 'postgresql'
+    - __postfixadmin_onward | length > 0
+
+# Identifiers are validated in main.yml. A privilege the REVOKE does not
+# remove (granted to the user by another role than the owner, or a column
+# privilege the user granted on the strength of its table privilege) fails
+# the transaction with a list of these grants; revoke them by hand as their
+# grantor.
+- name: Readers | Revoke the privileges of the users to remove (PostgreSQL)
+  community.postgresql.postgresql_query:
+    login_db: '{{ postfixadmin_db_name }}'
+    login_unix_socket: '{{ __postfixadmin_pg_socket_dir | default(omit, true) }}'
+    login_port: '{{ postfixadmin_db_port | int }}'
+    query: >-
+      REVOKE ALL ON ALL TABLES IN SCHEMA public FROM "{{ item.item.name }}" CASCADE;
+      REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM "{{ item.item.name }}" CASCADE;
+      DO $$ DECLARE left_grants text; BEGIN
+      SELECT string_agg(format('%s ON %s TO %s (granted by %s)', p.priv, p.obj, p.grantee, p.grantor), ', '
+      ORDER BY p.obj, p.grantee) INTO left_grants FROM (
+      SELECT x.privilege_type AS priv, c.relname::text AS obj, coalesce(e.rolname::text, 'PUBLIC') AS grantee,
+      g.rolname::text AS grantor, x.grantee AS grantee_oid, x.grantor AS grantor_oid
+      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace CROSS JOIN LATERAL aclexplode(c.relacl) x
+      LEFT JOIN pg_roles e ON e.oid = x.grantee JOIN pg_roles g ON g.oid = x.grantor WHERE n.nspname = 'public'
+      UNION ALL
+      SELECT x.privilege_type, c.relname || '.' || a.attname, coalesce(e.rolname::text, 'PUBLIC'),
+      g.rolname::text, x.grantee, x.grantor
+      FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+      CROSS JOIN LATERAL aclexplode(a.attacl) x LEFT JOIN pg_roles e ON e.oid = x.grantee
+      JOIN pg_roles g ON g.oid = x.grantor WHERE n.nspname = 'public' AND NOT a.attisdropped) p
+      WHERE '"{{ item.item.name }}"'::regrole IN (p.grantee_oid, p.grantor_oid);
+      IF left_grants IS NOT NULL THEN RAISE EXCEPTION
+      'Privileges of {{ item.item.name }} the REVOKE does not remove, revoke them as their grantor: %', left_grants;
+      END IF; END $$
+  become: true
+  become_user: postgres
+  loop: '{{ __postfixadmin_absent_privs.results | default([]) | selectattr("query_result", "defined") }}'
+  loop_control:
+    label: '{{ item.item.name }}'
+  register: __postfixadmin_readers_absent_revokes
+  when:
+    - postfixadmin_db_type == 'postgresql'
+    - item.query_result | length > 0
+
+# A user that still holds privileges in another database is not dropped
+# and fails the task.
 - name: Readers | Remove the PostgreSQL users
   community.postgresql.postgresql_user:
     name: '{{ item.name }}'
@@ -185,11 +479,45 @@
     login_port: '{{ postfixadmin_db_port | int }}'
   become: true
   become_user: postgres
-  loop: >-
-    {{ __postfixadmin_db_readers_public | selectattr('state', 'defined') | selectattr('state', 'eq', 'absent') | list }}
+  loop: '{{ __postfixadmin_db_readers_absent }}'
   loop_control:
     label: '{{ item.name }}'
   when: postfixadmin_db_type == 'postgresql'
+
+# An unknown table or column fails the GRANT of mariadb_user after it
+# revoked the privileges it replaces, which leaves the reader without
+# SELECT: the tables and columns are checked before any change
+# (information_schema.columns also lists the columns of the views).
+- name: Readers | Read the columns of the PostfixAdmin database (MariaDB)
+  ansible.mariadb.mariadb_query:
+    login_unix_socket: '{{ __postfixadmin_mariadb_login_socket }}'
+    query: >-
+      SELECT table_name AS tbl, CONCAT(table_name, '.', column_name) AS col
+      FROM information_schema.columns WHERE table_schema = %(db)s
+    named_args:
+      db: '{{ postfixadmin_db_name }}'
+  register: __postfixadmin_db_columns
+  changed_when: false
+  check_mode: false
+  when: postfixadmin_db_type == 'mariadb'
+
+- name: Readers | Assert the tables and columns of the readers exist (MariaDB)
+  ansible.builtin.assert:
+    that:
+      - __postfixadmin_unknown | length == 0
+    fail_msg: >-
+      postfixadmin_db_readers: the database {{ postfixadmin_db_name }} has no table or column
+      {{ __postfixadmin_unknown | join(', ') }} ('tables', 'select_columns', 'update_columns').
+    quiet: true
+  vars:
+    __postfixadmin_db_relations: '{{ __postfixadmin_db_columns.query_result | first }}'
+    __postfixadmin_unknown: >-
+      {{ __postfixadmin_db_readers_present | map(attribute='tables', default=__postfixadmin_reader_tables)
+         | flatten | unique | sort
+         | reject('in', __postfixadmin_db_relations | map(attribute='tbl') | list) | list
+         + __postfixadmin_reader_columns
+           | reject('in', __postfixadmin_db_relations | map(attribute='col') | list) | list }}
+  when: postfixadmin_db_type == 'mariadb'
 
 # priv replaces the privileges of the account, so a table removed from
 # 'tables' loses its grant as well.

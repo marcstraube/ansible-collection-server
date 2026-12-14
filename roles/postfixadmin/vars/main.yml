@@ -174,6 +174,46 @@ __postfixadmin_reader_tables:
   - 'alias'
   - 'alias_domain'
 
+# Names of tables and columns the role takes in 'tables', 'select_columns'
+# and 'update_columns' and puts into SQL (lowercase SQL names, unquoted
+# form); a name read from the database is used only when it matches. \Z,
+# not $: the match test takes a trailing newline after $.
+__postfixadmin_sql_name_pattern: '^[a-z_][a-z0-9_]*\Z'
+__postfixadmin_sql_column_pattern: '^[a-z_][a-z0-9_]*[.][a-z_][a-z0-9_]*\Z'
+
+# Tables of the PostfixAdmin schema (upgrade.php of the release); the
+# reader privileges are reconciled on these, the SOGo view and the tables
+# of the entry only, not on other relations of the schema
+__postfixadmin_schema_tables:
+  - 'admin'
+  - 'alias'
+  - 'alias_domain'
+  - 'client_access'
+  - 'config'
+  - 'dkim'
+  - 'dkim_signing'
+  - 'domain'
+  - 'domain_admins'
+  - 'fetchmail'
+  - 'from_access'
+  - 'helo_access'
+  - 'log'
+  - 'mailbox'
+  - 'mailbox_app_password'
+  - 'quota'
+  - 'quota2'
+  - 'rcpt_access'
+  - 'totp_exception_address'
+  - 'user_whitelist'
+  - 'vacation'
+  - 'vacation_notification'
+
+# Relations whose privileges are reconciled for the reader of the current
+# loop item (an entry of __postfixadmin_db_readers_present)
+__postfixadmin_reader_scope: >-
+  {{ (__postfixadmin_schema_tables + [postfixadmin_sogo_view_name]
+      + item.tables | default(__postfixadmin_reader_tables)) | unique | sort }}
+
 # postfixadmin_db_readers without the passwords, for the tasks that do not
 # need them: a loop prints its items with -v and on a failure
 __postfixadmin_db_readers_public: >-
@@ -185,6 +225,49 @@ __postfixadmin_db_readers_present: >-
   {{ __postfixadmin_db_readers_public | rejectattr('state', 'defined') | list
      + __postfixadmin_db_readers_public | selectattr('state', 'defined')
        | selectattr('state', 'eq', 'present') | list }}
+
+# The columns of 'select_columns' and 'update_columns' of the entries to
+# keep
+__postfixadmin_reader_columns: >-
+  {{ (__postfixadmin_db_readers_present | map(attribute='select_columns', default=[]) | flatten
+      + __postfixadmin_db_readers_present | map(attribute='update_columns', default=[]) | flatten)
+     | unique | sort }}
+
+# The entries of __postfixadmin_db_readers_public to remove
+__postfixadmin_db_readers_absent: >-
+  {{ __postfixadmin_db_readers_public | selectattr('state', 'defined') | selectattr('state', 'eq', 'absent') | list }}
+
+# Names a reader must not have: accounts of the database server and names
+# the server or the modules treat as special. 'names' compare exactly, as
+# the servers do; 'keywords' in any case (postgresql_privs takes PUBLIC,
+# CURRENT_USER, SESSION_USER and CURRENT_ROLE in any case as the implicit
+# roles); PostgreSQL reserves the prefix pg_.
+__postfixadmin_reserved_reader_names:
+  postgresql:
+    names: ['postgres']
+    keywords: ['public', 'none', 'current_user', 'session_user', 'current_role']
+    prefixes: ['pg_']
+  mariadb:
+    names: ['root', 'mysql', 'mariadb.sys']
+    keywords: []
+    prefixes: []
+
+# Entries of postfixadmin_db_readers with such a name or the name of the
+# owner of the PostfixAdmin tables
+__postfixadmin_reserved_readers: >-
+  {%- set reserved = __postfixadmin_reserved_reader_names[postfixadmin_db_type]
+                     | default({'names': [], 'keywords': [], 'prefixes': []}) -%}
+  {%- set ns = namespace(names=[]) -%}
+  {%- for reader in postfixadmin_db_readers -%}
+  {%- set name = reader.name | default('') | string -%}
+  {%- if name == postfixadmin_db_user or name in reserved.names or name | lower in reserved.keywords -%}
+  {%- set ns.names = ns.names + [name] -%}
+  {%- endif -%}
+  {%- for prefix in reserved.prefixes if name.startswith(prefix) -%}
+  {%- set ns.names = ns.names + [name] -%}
+  {%- endfor -%}
+  {%- endfor -%}
+  {{ ns.names | unique | list }}
 
 # Account types in the order they are created; removal runs in reverse.
 # 'key' is the identifying attribute of an entry, 'fields' the attributes
