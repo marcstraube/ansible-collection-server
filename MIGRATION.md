@@ -15,6 +15,91 @@ heading or rename it to a concrete version — the workflow handles that.
 
 ## Unreleased
 
+### `nginx` — switches take booleans
+
+The switches of the entries of `nginx_sites` (`enabled`, `http_redirect`,
+`websocket`, `ssl.enabled`, `rate_limit.nodelay`, `basic_auth.enabled`,
+`authentik.enabled`), of the servers of `nginx_upstreams` (`backup`, `down`)
+and, with `nginx_stream_enabled`, of `nginx_stream_upstreams` (`backup`) and
+`nginx_stream_servers` (`udp`) accept `true` and `false` only;
+`www_redirect` accepts `true`, `false`, `'www'` and `'non-www'`. The role
+read them by their truth value, so a quoted `'false'` or `'no'` switched the
+feature on. Such a value now fails the run before any change.
+
+The global switches `nginx_sendfile`, `nginx_tcp_nopush`,
+`nginx_tcp_nodelay`, `nginx_server_tokens`, `nginx_gzip_vary`,
+`nginx_ssl_prefer_server_ciphers`, `nginx_ssl_session_tickets`,
+`nginx_ssl_stapling_verify`, `nginx_hsts_include_subdomains` and
+`nginx_hsts_preload` now go through the `bool` filter: a string such as
+`'false'`, `'no'` or `'off'`, which rendered the directive on before, now
+renders it off. Other strings fail the run, except `'build'` for
+`nginx_server_tokens`, which now renders `server_tokens build;` instead of
+`on`.
+
+#### Required action
+
+Write the switches of the entries without quotes:
+
+```yaml
+# Before
+nginx_sites:
+  - name: 'app.example.com'
+    http_redirect: 'false'
+    ssl:
+      enabled: 'yes'
+
+# After
+nginx_sites:
+  - name: 'app.example.com'
+    http_redirect: false
+    ssl:
+      enabled: true
+```
+
+Check global switches set to a string: `nginx_server_tokens: 'off'` now
+hides the version, as intended.
+
+`nginx_access_log` set to `'false'`, `'no'` or `'off'` (as `-e` passes it)
+rendered `access_log false main;`, a log file named `false`; it now
+switches the access log off. A value other than an absolute path, a
+`syslog:` destination or `false`, such as `true` or a relative path, fails
+the run; write the absolute path instead.
+
+### `nginx` — `nginx_proxy_headers` is validated
+
+`nginx_proxy_headers` is now checked before any change, like the site key
+`proxy_headers`: a header name is a single token of letters, digits, `-`,
+`_` and `.`; a value is a string or number on one line; a name may appear
+only once (names compare without case); `Host` may not be empty. Some
+values the check rejects already failed `nginx -t` (`null`, `Host: ''`, a
+value on several lines). These forms rendered before and now fail the run:
+
+- `Host: '""'` or `Host: "''"`, which sent the request without a `Host`
+  header
+- a boolean value, which nginx received as `True` or `False`
+- a name given twice in different case, which sent the header twice
+- a name with other characters, such as `X+Id`
+
+#### Required action
+
+Quote boolean values, give each header once, and send the host of
+`proxy_pass` with `$proxy_host` instead of an empty `Host`:
+
+```yaml
+# Before
+nginx_proxy_headers:
+  Host: '""'
+  X-Flag: true
+  X-Real-IP: '$remote_addr'
+  x-real-ip: '$remote_addr'
+
+# After
+nginx_proxy_headers:
+  Host: '$proxy_host'
+  X-Flag: 'true'
+  X-Real-IP: '$remote_addr'
+```
+
 ### `apache` — `autoindex` loads the module only on EL and Arch Linux
 
 On EL and Arch Linux `autoindex` in `apache_modules_enabled` loads the module

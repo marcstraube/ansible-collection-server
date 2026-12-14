@@ -29,12 +29,12 @@ http {
     include {{ __nginx_mime_types_file }};
     default_type application/octet-stream;
 
-    sendfile {{ nginx_sendfile | ternary('on', 'off') }};
-    tcp_nopush {{ nginx_tcp_nopush | ternary('on', 'off') }};
-    tcp_nodelay {{ nginx_tcp_nodelay | ternary('on', 'off') }};
+    sendfile {{ nginx_sendfile | bool | ternary('on', 'off') }};
+    tcp_nopush {{ nginx_tcp_nopush | bool | ternary('on', 'off') }};
+    tcp_nodelay {{ nginx_tcp_nodelay | bool | ternary('on', 'off') }};
     keepalive_timeout {{ nginx_keepalive_timeout }};
     types_hash_max_size {{ nginx_types_hash_max_size }};
-    server_tokens {{ nginx_server_tokens | ternary('on', 'off') }};
+    server_tokens {{ 'build' if nginx_server_tokens is string and nginx_server_tokens | lower == 'build' else nginx_server_tokens | bool | ternary('on', 'off') }};
 
     # Client settings
     client_max_body_size {{ nginx_client_max_body_size }};
@@ -49,10 +49,10 @@ http {
 {% for name, format in nginx_custom_log_formats.items() %}
     log_format {{ name }} {{ format }};
 {% endfor %}
-{% if nginx_access_log %}
-    access_log {{ nginx_access_log }} main;
-{% else %}
+{% if __nginx_access_log_off | bool %}
     access_log off;
+{% else %}
+    access_log {{ nginx_access_log }} main;
 {% endif %}
     error_log {{ nginx_error_log }} {{ nginx_error_log_level }};
 
@@ -63,19 +63,19 @@ http {
     gzip_comp_level {{ nginx_gzip_comp_level }};
     gzip_proxied {{ nginx_gzip_proxied }};
     gzip_types {{ nginx_gzip_types | join(' ') }};
-    gzip_vary {{ nginx_gzip_vary | ternary('on', 'off') }};
+    gzip_vary {{ nginx_gzip_vary | bool | ternary('on', 'off') }};
 {% endif %}
 
     # SSL defaults
     ssl_protocols {{ nginx_ssl_protocols | join(' ') }};
     ssl_ciphers {{ nginx_ssl_ciphers }};
-    ssl_prefer_server_ciphers {{ nginx_ssl_prefer_server_ciphers | ternary('on', 'off') }};
+    ssl_prefer_server_ciphers {{ nginx_ssl_prefer_server_ciphers | bool | ternary('on', 'off') }};
     ssl_session_cache {{ nginx_ssl_session_cache }};
     ssl_session_timeout {{ nginx_ssl_session_timeout }};
-    ssl_session_tickets {{ nginx_ssl_session_tickets | ternary('on', 'off') }};
+    ssl_session_tickets {{ nginx_ssl_session_tickets | bool | ternary('on', 'off') }};
 {% if nginx_ssl_stapling | bool %}
     ssl_stapling on;
-    ssl_stapling_verify {{ nginx_ssl_stapling_verify | ternary('on', 'off') }};
+    ssl_stapling_verify {{ nginx_ssl_stapling_verify | bool | ternary('on', 'off') }};
 {% endif %}
 {% if nginx_ssl_dhparam | length > 0 %}
     ssl_dhparam {{ nginx_ssl_dhparam }};

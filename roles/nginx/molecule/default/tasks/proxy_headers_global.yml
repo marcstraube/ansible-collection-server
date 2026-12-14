@@ -1,0 +1,32 @@
+---
+# One case of invalid nginx_proxy_headers: the run must fail in the
+# validation with the expected message (__side_effect_global_case.error)
+- name: Side Effect | Run with the invalid global proxy headers
+  block:
+    - name: Side Effect | Include nginx role with invalid global proxy headers  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        nginx_enabled: true
+        nginx_proxy_headers: '{{ __side_effect_global_case.headers }}'
+        nginx_sites: []
+
+    - name: Side Effect | Record that the global proxy headers passed
+      ansible.builtin.set_fact:
+        __side_effect_global_error: ''
+  rescue:
+    - name: Side Effect | Record the global proxy header validation failure
+      ansible.builtin.set_fact:
+        __side_effect_global_error: >-
+          {{ ansible_failed_result.results | default([ansible_failed_result])
+             | selectattr('failed', 'defined') | selectattr('failed')
+             | map(attribute='msg') | join('; ') }}
+
+- name: Side Effect | Assert the invalid global proxy headers failed the validation
+  ansible.builtin.assert:
+    that:
+      - __side_effect_global_case.error in __side_effect_global_error
+    fail_msg: >-
+      nginx_proxy_headers {{ __side_effect_global_case.headers | to_json }} did not fail with
+      '{{ __side_effect_global_case.error }}' (got: '{{ __side_effect_global_error }}')
+    success_msg: '{{ __side_effect_global_case.error }}'

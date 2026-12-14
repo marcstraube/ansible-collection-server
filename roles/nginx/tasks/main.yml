@@ -166,20 +166,174 @@
   tags:
     - always
 
-# The headers of a proxy site become proxy_set_header lines. A name is a
-# single token of letters, digits, '-', '_' and '.', a value a string or
-# number on one line; two names that differ only in case would send the
-# header twice. Fails before any change.
-- name: Main | Validate the proxy headers of the sites
+# The on/off switches of nginx.conf and of the HSTS header. Like the HTTP/2
+# default they accept true and false and the strings the bool filter maps
+# unambiguously, since -e passes a string; the templates read them through
+# the bool filter, so a quoted 'false' switches them off. nginx_server_tokens
+# also takes 'build' (server_tokens build, nginx 1.11.10 and later). Anything
+# else, such as a typo, fails before any change.
+- name: Main | Validate the global switches
   ansible.builtin.assert:
     that:
-      - __nginx_proxy_headers_error | length == 0
-    fail_msg: "nginx_sites: proxy_headers of site '{{ item.name | default('') }}' {{ __nginx_proxy_headers_error }}"
+      - __nginx_global_switches_invalid | length == 0
+    fail_msg: >-
+      Invalid global switches: {% for switch in __nginx_global_switches_invalid -%}
+      {{ switch.key }} must be true or false{{ " (or 'build')" if switch.key == 'nginx_server_tokens' else '' }},
+      got {{ switch.value | type_debug }} '{{ switch.value }}'{{ '; ' if not loop.last else '' }}{%- endfor %}
     quiet: true
-  loop: "{{ nginx_sites | selectattr('proxy_headers', 'defined') | list }}"
+  vars:
+    __nginx_global_switches:
+      nginx_sendfile: '{{ nginx_sendfile }}'
+      nginx_tcp_nopush: '{{ nginx_tcp_nopush }}'
+      nginx_tcp_nodelay: '{{ nginx_tcp_nodelay }}'
+      nginx_server_tokens: '{{ nginx_server_tokens }}'
+      nginx_gzip_vary: '{{ nginx_gzip_vary }}'
+      nginx_ssl_prefer_server_ciphers: '{{ nginx_ssl_prefer_server_ciphers }}'
+      nginx_ssl_session_tickets: '{{ nginx_ssl_session_tickets }}'
+      nginx_ssl_stapling_verify: '{{ nginx_ssl_stapling_verify }}'
+      nginx_hsts_include_subdomains: '{{ nginx_hsts_include_subdomains }}'
+      nginx_hsts_preload: '{{ nginx_hsts_preload }}'
+    __nginx_global_switches_invalid: >-
+      {%- set invalid = [] -%}
+      {%- for switch in __nginx_global_switches | dict2items -%}
+        {%- if not (switch.value is boolean
+                    or (switch.value is integer and switch.value in [0, 1])
+                    or (switch.value is string
+                        and switch.value | lower in ['true', 'false', 'yes', 'no', 'on', 'off', '1', '0'])
+                    or (switch.key == 'nginx_server_tokens' and switch.value is string
+                        and switch.value | lower == 'build')) -%}
+          {%- set _ = invalid.append(switch) -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ invalid }}
+  when: nginx_enabled | bool
+  tags:
+    - always
+
+# nginx_access_log is a destination or a switch: false, null, '' and the strings
+# the bool filter maps to false write access_log off, a path from / or a
+# syslog: destination is written as it is. Any other value, such as true or
+# 'on', would become a file of that name below the nginx prefix. Fails
+# before any change.
+- name: Main | Validate the access log
+  ansible.builtin.assert:
+    that:
+      - >-
+        __nginx_access_log_off | bool
+        or (nginx_access_log is string and nginx_access_log is match('/|syslog:'))
+    fail_msg: >-
+      nginx_access_log must be an absolute path, a syslog: destination or false,
+      got {{ nginx_access_log | type_debug }} '{{ nginx_access_log }}'
+    quiet: true
+  when: nginx_enabled | bool
+  tags:
+    - always
+
+# The switches of the sites: the templates and the site tasks read them by
+# their truth value, so a quoted 'false' would switch them on (a site
+# enabled, an HTTPS server, a redirect, the websocket headers, nodelay,
+# basic auth or authentik). Like http2, only true and false are accepted;
+# www_redirect also takes 'www' and 'non-www'. Fails before any change.
+- name: Main | Validate the switches of the sites
+  ansible.builtin.assert:
+    that:
+      - __nginx_site_switches_invalid | length == 0
+    fail_msg: >-
+      nginx_sites: {% for switch in __nginx_site_switches_invalid -%}
+      {{ switch.0 }} of site '{{ item.name | default('') }}' must be
+      {{ "true, false, 'www' or 'non-www'" if switch.0 == 'www_redirect' else 'true or false (without quotes)' }},
+      got {{ switch.1 | type_debug }} '{{ switch.1 }}'{{ '; ' if not loop.last else '' }}
+      {%- endfor %}
+    quiet: true
+  loop: '{{ nginx_sites }}'
   loop_control:
     label: '{{ item.name | default(item) }}'
   vars:
+    __nginx_site_switches: >-
+      {{ ([['enabled', item.enabled]] if item.enabled is defined else [])
+         + ([['http_redirect', item.http_redirect]] if item.http_redirect is defined else [])
+         + ([['websocket', item.websocket]] if item.websocket is defined else [])
+         + ([['ssl.enabled', item.ssl.enabled]] if item.ssl.enabled is defined else [])
+         + ([['rate_limit.nodelay', item.rate_limit.nodelay]] if item.rate_limit.nodelay is defined else [])
+         + ([['basic_auth.enabled', item.basic_auth.enabled]] if item.basic_auth.enabled is defined else [])
+         + ([['authentik.enabled', item.authentik.enabled]] if item.authentik.enabled is defined else []) }}
+    __nginx_site_switches_invalid: >-
+      {{ __nginx_site_switches | rejectattr('1', 'boolean') | list
+         + ([['www_redirect', item.www_redirect]]
+            if item.www_redirect is defined and item.www_redirect is not boolean
+               and item.www_redirect not in ['www', 'non-www'] else []) }}
+  when: nginx_enabled | bool
+  tags:
+    - always
+
+# The switches of the upstream servers (backup, down) and of the stream
+# servers (udp) are read by their truth value as well, so only true and
+# false are accepted. Fails before any change.
+- name: Main | Validate the switches of the upstreams and stream servers
+  ansible.builtin.assert:
+    that:
+      - __nginx_server_switches_invalid | length == 0
+    fail_msg: >-
+      {{ item.0 }}: {% for switch in __nginx_server_switches_invalid -%}
+      {{ switch.0 }} of {{ switch.2 }} must be true or false (without quotes),
+      got {{ switch.1 | type_debug }} '{{ switch.1 }}'{{ '; ' if not loop.last else '' }}
+      {%- endfor %}
+    quiet: true
+  loop: >-
+    {{ ['nginx_upstreams'] | product(nginx_upstreams) | list
+       + ((['nginx_stream_upstreams'] | product(nginx_stream_upstreams) | list
+           + ['nginx_stream_servers'] | product(nginx_stream_servers) | list)
+          if nginx_stream_enabled | bool else []) }}
+  loop_control:
+    label: "{{ item.0 }}: {{ item.1.name | default(item.1.listen | default('')) }}"
+  vars:
+    # Switches each template reads: upstream.conf.j2 and stream.conf.j2
+    __nginx_server_switch_keys:
+      nginx_upstreams: ['backup', 'down']
+      nginx_stream_upstreams: ['backup']
+      nginx_stream_servers: ['udp']
+    __nginx_server_switches_invalid: >-
+      {%- set invalid = [] -%}
+      {%- set entries = [item.1] if item.0 == 'nginx_stream_servers' else item.1.servers | default([]) -%}
+      {%- for entry in entries if entry is mapping -%}
+        {%- for key in __nginx_server_switch_keys[item.0] if entry[key] is defined and entry[key] is not boolean -%}
+          {%- set _ = invalid.append([key, entry[key],
+                                      ("stream server '" ~ entry.listen | default('') ~ "'")
+                                      if item.0 == 'nginx_stream_servers'
+                                      else ("server '" ~ entry.address | default('') ~ "' of upstream '"
+                                            ~ item.1.name | default('') ~ "'")]) -%}
+        {%- endfor -%}
+      {%- endfor -%}
+      {{ invalid }}
+  when: nginx_enabled | bool
+  tags:
+    - always
+
+# The headers of nginx_proxy_headers and of the proxy_headers of a site
+# become proxy_set_header lines. A name is a single token of letters,
+# digits, '-', '_' and '.', a value a string or number on one line; two
+# names that differ only in case would send the header twice. An empty Host
+# sends the request without a Host header, since nginx passes no header
+# with an empty value. A site may not name the headers the role sets itself
+# for websocket and authentik, which would send them twice; an empty value
+# only drops the one of nginx_proxy_headers. Fails before any change.
+- name: Main | Validate the proxy headers
+  ansible.builtin.assert:
+    that:
+      - __nginx_proxy_headers_error | length == 0
+    fail_msg: '{{ __nginx_proxy_headers_scope }} {{ __nginx_proxy_headers_error }}'
+    quiet: true
+  # The first item is nginx_proxy_headers, the others are the sites
+  loop: >-
+    {{ [{'proxy_headers': nginx_proxy_headers}]
+       + nginx_sites | selectattr('proxy_headers', 'defined') | list }}
+  loop_control:
+    index_var: __nginx_proxy_headers_index
+    label: "{{ 'nginx_proxy_headers' if __nginx_proxy_headers_index == 0 else item.name | default(item) }}"
+  vars:
+    __nginx_proxy_headers_scope: >-
+      {{ 'nginx_proxy_headers' if __nginx_proxy_headers_index == 0
+         else "nginx_sites: proxy_headers of site '" ~ item.name | default('') ~ "'" }}
     __nginx_proxy_headers_error: >-
       {{
         ('must be a mapping of header name to value, got a ' ~ (item.proxy_headers | type_debug))
@@ -193,6 +347,14 @@
         else ('has values that are not a string or number on one line for '
               ~ (__nginx_proxy_header_values_invalid | to_json))
         if __nginx_proxy_header_values_invalid | length > 0
+        else ("sets Host to '', which sends the request without a Host header;"
+              ~ " use '$proxy_host' for the host of proxy_pass")
+        if __nginx_proxy_header_host_empty | bool
+        else ('names headers the role sets itself for '
+              ~ (__nginx_proxy_header_role_features | join(' and ')) ~ ': '
+              ~ (__nginx_proxy_header_names_role | to_json)
+              ~ "; remove them (an empty value only drops the one of nginx_proxy_headers)")
+        if __nginx_proxy_header_names_role | length > 0
         else ''
       }}
     __nginx_proxy_header_names_invalid: >-
@@ -216,6 +378,65 @@
           | selectattr('value', 'search', '[\r\n]') | map(attribute='key') | list)
          | unique | list
          if item.proxy_headers is mapping else [] }}
+    __nginx_proxy_header_host_empty: >-
+      {{ item.proxy_headers is mapping and __nginx_proxy_header_names_invalid | length == 0
+         and item.proxy_headers | dict2items
+             | selectattr('key', 'regex', 'host', match_type='fullmatch', ignorecase=True)
+             | selectattr('value', 'in', __nginx_proxy_header_empty_values) | list | length > 0 }}
+    # nginx_proxy_headers is nginx syntax, where '""' and "''" are empty too
+    __nginx_proxy_header_empty_values: >-
+      {{ ['', '""', "''"] if __nginx_proxy_headers_index == 0 else [''] }}
+    # Mirrors the conditions of the websocket and authentik blocks of the
+    # proxy location in templates/site.conf.j2
+    __nginx_proxy_header_role_features: >-
+      {{ ([] if __nginx_proxy_headers_index == 0 or item.type | default('static') != 'proxy'
+          else (['websocket'] if item.websocket | default(false) else [])
+               + (['authentik'] if item.authentik is defined
+                                   and item.authentik.enabled | default(false) else [])) }}
+    __nginx_proxy_header_role_names: >-
+      {{ (['Upgrade', 'Connection'] if 'websocket' in __nginx_proxy_header_role_features else [])
+         + (__nginx_authentik_headers | map('regex_replace', '^', 'X-authentik-') | list
+            if 'authentik' in __nginx_proxy_header_role_features else []) }}
+    __nginx_proxy_header_names_role: >-
+      {{ (item.proxy_headers | dict2items | rejectattr('value', 'equalto', '') | map(attribute='key')
+          | select('regex', __nginx_proxy_header_role_names | map('regex_escape') | join('|'),
+                   match_type='fullmatch', ignorecase=True) | list)
+         if item.proxy_headers is mapping and __nginx_proxy_header_names_invalid | length == 0
+            and __nginx_proxy_header_role_names | length > 0
+         else [] }}
+  when: nginx_enabled | bool
+  tags:
+    - always
+
+# The switch proxy_headers of a location writes the headers of the proxy
+# site (nginx_proxy_headers merged with the site's proxy_headers) into the
+# location; it is true or false, and other site types have no such headers.
+# Fails before any change.
+- name: Main | Validate the proxy_headers switch of the locations
+  ansible.builtin.assert:
+    that:
+      - __nginx_location_headers_not_boolean | length == 0
+      - __nginx_location_headers_not_proxy | length == 0
+    fail_msg: >-
+      nginx_sites: locations of site '{{ item.name | default('') }}'
+      {{ ('set proxy_headers to a value other than true or false: '
+          ~ (__nginx_location_headers_not_boolean | to_json))
+         if __nginx_location_headers_not_boolean | length > 0
+         else ('set proxy_headers: true, which needs a site of type proxy: '
+               ~ (__nginx_location_headers_not_proxy | to_json)) }}
+    quiet: true
+  loop: "{{ nginx_sites | selectattr('locations', 'defined') | list }}"
+  loop_control:
+    label: '{{ item.name | default(item) }}'
+  vars:
+    __nginx_location_headers: "{{ item.locations | default([], true) | selectattr('proxy_headers', 'defined') | list }}"
+    __nginx_location_headers_not_boolean: >-
+      {{ __nginx_location_headers | rejectattr('proxy_headers', 'boolean')
+         | map(attribute='path', default='') | list }}
+    __nginx_location_headers_not_proxy: >-
+      {{ (__nginx_location_headers | selectattr('proxy_headers', 'boolean') | selectattr('proxy_headers')
+          | map(attribute='path', default='') | list)
+         if item.type | default('static') != 'proxy' else [] }}
   when: nginx_enabled | bool
   tags:
     - always

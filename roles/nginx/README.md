@@ -159,6 +159,27 @@ the user. Avoid privileged groups such as `root`, `wheel`, `sudo`, `adm`,
 | `nginx_server_tokens`        | `false`  | Hide Nginx version in headers       |
 | `nginx_client_max_body_size` | `'64m'`  | Client body size limit              |
 
+`nginx_access_log` (default `/var/log/nginx/access.log`) takes an absolute
+path, a `syslog:` destination, or `false` (also `null`, `''`, `'false'`,
+`'no'`, `'off'`, `'0'`) for `access_log off`. Anything else, such as `true` or
+`'on'`, fails the run before any change, since nginx would write the log to
+a file of that name. `nginx_error_log` (default `/var/log/nginx/error.log`)
+is written as it is; nginx has no `off` for it.
+
+`nginx_server_tokens: false` hides the nginx version in the `Server` header
+and on error pages, `true` shows it, and `'build'` adds the build name as
+well (`server_tokens build`).
+
+The on/off switches of the main configuration (`nginx_sendfile`,
+`nginx_tcp_nopush`, `nginx_tcp_nodelay`, `nginx_server_tokens`,
+`nginx_gzip_vary`, `nginx_ssl_prefer_server_ciphers`,
+`nginx_ssl_session_tickets`, `nginx_ssl_stapling_verify`) and of the HSTS
+header (`nginx_hsts_include_subdomains`, `nginx_hsts_preload`) take `true`
+and `false`, `1` and `0`, or a string the `bool` filter maps unambiguously
+(`'true'`, `'false'`, `'yes'`, `'no'`, `'on'`, `'off'`, `'1'`, `'0'`), since
+`-e` passes a string; `'off'` switches the directive off. Anything else fails
+the run before any change.
+
 ### SSL/TLS
 
 | Variable                          | Default                  | Description                |
@@ -287,6 +308,8 @@ certificates per server block (`ssl_verify_client`) only.
 | `nginx_security_headers_enabled` | `true`     | Enable global security headers |
 | `nginx_hsts_enabled`             | `true`     | Enable HSTS                    |
 | `nginx_hsts_max_age`             | `31536000` | HSTS max-age (seconds)         |
+| `nginx_hsts_include_subdomains`  | `true`     | Add `includeSubDomains`        |
+| `nginx_hsts_preload`             | `false`    | Add `preload`                  |
 
 ### Sensitive Paths
 
@@ -383,6 +406,15 @@ nginx_sites:
 Site types: `static`, `proxy`, `php`, `custom`. See defaults/main.yml for
 full site definition schema with SSL, basic auth, rate limiting, and locations.
 
+The switches of a site (`enabled`, `http_redirect`, `websocket`,
+`ssl.enabled`, `rate_limit.nodelay`, `basic_auth.enabled`,
+`authentik.enabled`), of the servers of `nginx_upstreams` (`backup`,
+`down`) and, with `nginx_stream_enabled`, of the servers of
+`nginx_stream_upstreams` (`backup`) and of `nginx_stream_servers` (`udp`)
+take `true` or `false` only, without quotes: a quoted `'false'` would read
+as on. `www_redirect` takes `'www'`, `'non-www'`, `true` (same as
+`'www'`) or `false`. Anything else fails the run before any change.
+
 A site without SSL listens on `listen` (default `80`), a site with SSL on
 `listen_ssl` (default `443`) and, with `http_redirect`, also on `listen` for
 the redirect. The HTTP redirect (`http_redirect`) and the www redirect
@@ -429,10 +461,11 @@ SSL sites, so the sites can share port 443 with it. Its HTTP/2 follows
 
 ### Proxy Request Headers
 
-| Variable / site key      | Default             | Description                                      |
-| ------------------------ | ------------------- | ------------------------------------------------ |
-| `nginx_proxy_headers`    | see defaults        | Headers every proxy site sends to its backend    |
-| `proxy_headers` (site)   | –                   | Headers of one proxy site, merged over the above |
+| Variable / site key           | Default      | Description                                         |
+| ----------------------------- | ------------ | --------------------------------------------------- |
+| `nginx_proxy_headers`         | see defaults | Headers every proxy site sends to its backend       |
+| `proxy_headers` (site)        | –            | Headers of one proxy site, merged over the above    |
+| `proxy_headers` (`locations`) | `false`      | Send the headers of the site from this location too |
 
 Every site of type `proxy` sends `nginx_proxy_headers` (`Host`, `X-Real-IP`,
 `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`,
@@ -455,8 +488,49 @@ there (`'"Bearer abc"'`). In both, a `$` starts a variable.
 
 The merge covers `nginx_proxy_headers` only: the headers the role sets
 itself for `websocket` (`Upgrade`, `Connection`) and authentik
-(`X-authentik-*`) are not changed by it, and naming one of them sends the
-header twice.
+(`X-authentik-*`) are not changed by it. A `proxy_headers` entry with one of
+these names on a site with `websocket` or authentik on fails the run, as it
+would send the header twice; an empty value is accepted there, since nginx
+sends no header with an empty value (it drops the header of
+`nginx_proxy_headers`, if there is one). A header of `nginx_proxy_headers`
+with such a name is not checked and is sent besides the one of the role on
+these sites; drop it there with an empty value in `proxy_headers`.
+
+The headers apply to the proxy location `location /`. An entry of the site
+key `locations` with its own `proxy_pass` gets them too with
+`proxy_headers: true`: the role writes the same `proxy_set_header` lines at
+the top of the location, before its `config`. A `proxy_set_header` in that
+`config` adds a header, or sends one of the site twice. Since nginx inherits
+`proxy_set_header` from the server level only into a location that sets
+none of its own, such a location no longer gets the `proxy_set_header`
+lines of the server level (from `extra_config`). The switch covers these
+request headers only: `rate_limit`, the `websocket` headers (`Upgrade`,
+`Connection`) and authentik (the forward auth and the `X-authentik-*`
+headers) stay on `location /`. On a site with authentik, a location in
+`locations` is not protected by the forward auth and passes `X-authentik-*`
+headers the client sends to its backend, with or without the switch. The
+key is `true` or `false`; `true` is accepted on sites of type `proxy` only.
+Anything else fails the run before any change.
+
+Without the switch (the default), a location in `locations` (or in
+`extra_config`) with its own `proxy_pass` does not get the headers: it
+sends what its `config` sets with `proxy_set_header`, or, if it sets none,
+the `proxy_set_header` lines of the server level (from `extra_config`), or
+else the nginx defaults (`Host $proxy_host`, `Connection close`).
+
+```yaml
+nginx_sites:
+  - name: 'app.example.com'
+    server_names:
+      - 'app.example.com'
+    type: 'proxy'
+    proxy_pass: 'http://127.0.0.1:3000'
+    locations:
+      - path: '/api/'
+        proxy_headers: true
+        config: |
+          proxy_pass http://127.0.0.1:4000;
+```
 
 `X-Forwarded-For` defaults to `$proxy_add_x_forwarded_for`, which keeps an
 `X-Forwarded-For` the client sent and appends the client address. A backend
@@ -481,9 +555,15 @@ nginx_sites:
 ```
 
 Header names may contain letters, digits, `-`, `_` and `.`; a value is a
-string or number on one line. Anything else, a name given twice in different
-case, or a `proxy_headers` that is not a mapping fails the run before any
-change.
+string or number on one line, in `nginx_proxy_headers` as well as in
+`proxy_headers`. Anything else (`null` and `true` included), a name given
+twice in different case, or a `proxy_headers` or `nginx_proxy_headers` that is
+not a mapping fails the run before any change. So does an empty `Host` in
+either (in `nginx_proxy_headers` also `'""'` and `"''"`): nginx does not
+pass a header with an empty value, so the request would reach the backend
+without a `Host` header. To send the host of
+`proxy_pass` instead of the one the client asked for, set `Host:
+'$proxy_host'`.
 
 ### ACME / Let's Encrypt
 
