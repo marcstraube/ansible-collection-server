@@ -362,11 +362,40 @@ forgejo_admin_users:
 
 Each runner is registered with `forgejo forgejo-cli actions register`, the
 secret passed on standard input. The secret has 40 hexadecimal characters
-(`openssl rand -hex 20`); its first 16 characters identify the runner, so
-they must be unique, and a runner set up with the same secret connects
-without a registration token. A changed secret, scope or label list
-registers the runner again. Removing an entry does not unregister the runner;
-delete it in the site administration.
+(`openssl rand -hex 20`); its first 16 characters identify the runner (its
+UUID, letter case counts), so they must be unique, and a runner set up with
+the same secret connects without a registration token. A changed name,
+secret, scope or label list registers the runner again.
+
+The role keeps a state file per runner in `/var/lib/forgejo-ansible/runners/`
+(named after the UUID, holding a digest of the settings and the name) and
+registers a runner only when its settings changed. It cannot list or delete
+runners in Forgejo: Forgejo has no command for either, and its API needs an
+administrator's credentials, which the role does not have. To find the
+state file of a runner (as root; remove state files, never edit them):
+
+```sh
+grep -rl '"name": "runner-1"' /var/lib/forgejo-ansible/runners/
+```
+
+- **Changing a secret:** keep its first 16 characters and change the rest.
+  Forgejo then replaces the secret, and the old one no longer connects. A
+  secret with other first 16 characters would register a second runner and
+  leave the old one able to connect with the old secret, so the role fails
+  instead. To replace a runner that way, delete the old runner in the site
+  administration and remove its state file.
+- **Removing a runner:** removing the entry does not unregister the runner.
+  Delete it in the site administration and remove its state file; until
+  then the role warns about it on every run. The same warning shows up for
+  an entry renamed together with a secret of other first 16 characters.
+- **A runner deleted in the site administration** stays deleted while its
+  state file is unchanged. To register it again, remove its state file and
+  run the role.
+- **Restoring a backup set** removes all state files, and the restored
+  database holds the runners and secrets of the time of the set. Compare
+  the runners in the site administration with `forgejo_actions_runners`
+  afterwards and delete those that are no longer wanted, for example a
+  runner whose secret was replaced since.
 
 ```yaml
 forgejo_actions_enabled: true

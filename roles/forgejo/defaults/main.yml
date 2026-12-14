@@ -326,8 +326,8 @@ forgejo_actions_default_url: 'https://data.forgejo.org'
 # Runners registered with `forgejo forgejo-cli actions register`. The
 # secret is 40 hexadecimal characters (`openssl rand -hex 20`, from the
 # vault); its first 16 characters identify the runner, so they must be
-# unique. A runner set up with the same secret connects without a
-# registration token.
+# unique; to change a secret, keep them and change the rest. A runner set
+# up with the same secret connects without a registration token.
 # Example:
 #   forgejo_actions_runners:
 #     - name: 'runner-1'

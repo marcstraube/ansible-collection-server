@@ -1,10 +1,12 @@
 ---
 # Registers the runners of forgejo_actions_runners with
 # `forgejo forgejo-cli actions register`, which creates a runner or
-# updates an existing one (the first 16 characters of the secret identify
-# it). A state file per runner holds a digest of its settings, so only new
-# or changed runners register again; the restore of a backup set removes
-# the state files.
+# updates an existing one. Forgejo identifies a runner by the UUID made of
+# the first 16 characters of its secret. A state file per UUID holds a
+# digest of the runner's settings and its name, so only new or changed
+# runners register again; the restore of a backup set removes the state
+# files. Without runners the tasks only warn about runners registered
+# before.
 
 - name: Actions | Create the runner state directory
   ansible.builtin.file:
@@ -13,55 +15,137 @@
     owner: root
     group: root
     mode: '0700'
+  when: forgejo_actions_runners | length > 0
+
+- name: Actions | Stat the runner state directory
+  ansible.builtin.stat:
+    path: '{{ __forgejo_runners_state_dir }}'
+  register: __forgejo_runners_state_dir_stat
+
+- name: Actions | Find the runner states
+  ansible.builtin.find:
+    paths: '{{ __forgejo_runners_state_dir }}'
+    patterns: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    use_regex: true
+    file_type: file
+  when: __forgejo_runners_state_dir_stat.stat.isdir | default(false)
+  register: __forgejo_runner_state_files
+  no_log: true
 
 - name: Actions | Read the runner states
   ansible.builtin.slurp:
-    src: '{{ __forgejo_runners_state_dir }}/{{ item.name }}'
-  loop: '{{ forgejo_actions_runners }}'
+    src: '{{ item.path }}'
+  loop: '{{ __forgejo_runner_state_files.files | default([]) }}'
   loop_control:
-    label: '{{ item.name }}'
+    label: 'state file'
   register: __forgejo_runner_states
-  failed_when: false
   no_log: true
 
-# Digest over name, secret, scope and labels; never the secret itself
+# Per runner name: the UUID (the first 16 characters of the secret as
+# bytes, as Forgejo derives it) and a digest over name, secret, scope and
+# labels; never the secret itself. Per UUID: the state of the last run;
+# a file not enclosed in braces counts as no state.
 - name: Actions | Set the runners to register
   ansible.builtin.set_fact:
+    __forgejo_runner_uuids: >-
+      {{ dict(forgejo_actions_runners | map(attribute='name')
+              | zip(forgejo_actions_runners | map(attribute='secret')
+                    | map('regex_replace', '^(.{16}).*$', '\1') | map('list')
+                    | map('map', 'extract', __forgejo_ascii_hex) | map('join')
+                    | map('regex_replace', '^(.{8})(.{4})(.{4})(.{4})(.{12})$', '\1-\2-\3-\4-\5'))) }}
     __forgejo_runner_digests: >-
       {{ dict(forgejo_actions_runners | map(attribute='name')
               | zip(forgejo_actions_runners
                     | map('ansible.builtin.to_json', sort_keys=true) | map('hash', 'sha256'))) }}
+    __forgejo_runner_registered: >-
+      {{ dict(__forgejo_runner_states.results | default([]) | map(attribute='item.path') | map('basename')
+              | zip(__forgejo_runner_states.results | default([]) | map(attribute='content')
+                    | map('b64decode') | map('regex_replace', '^(?!\s*\{[\s\S]*\}\s*$)[\s\S]*$', '{}')
+                    | map('from_json'))) }}
   no_log: true
 
+# A secret whose first 16 characters changed would register a second
+# runner, and the one the role registered before under this name would
+# still accept the old secret. Forgejo offers no command to delete a
+# runner; the API needs an administrator's credentials, which the role
+# does not have. The output names no UUID: it is part of a secret.
+- name: Actions | Assert no runner changed the first 16 characters of its secret
+  ansible.builtin.assert:
+    that:
+      - __forgejo_previous | length == 0
+    fail_msg: >-
+      forgejo_actions_runners entry {{ item }}: the first 16 characters of its secret changed (letter
+      case counts). Forgejo identifies a runner by them, so the role would register a second runner, and
+      the runner registered before under this name would still accept the old secret. To change a secret,
+      keep its first 16 characters and change the rest: Forgejo then replaces the secret. To replace the
+      runner, delete the old one in the site administration and remove its state file, the file in
+      {{ __forgejo_runners_state_dir }} that names it ("name": "{{ item }}").
+    quiet: true
+  vars:
+    __forgejo_previous: >-
+      {{ __forgejo_runner_registered | dict2items | selectattr('value.name', 'defined')
+         | selectattr('value.name', 'equalto', item)
+         | rejectattr('key', 'in', __forgejo_runner_uuids.values() | list) | list }}
+  loop: '{{ __forgejo_runner_uuids.keys() | list }}'
+
+# A runner the role registered under a name and a UUID no entry uses any
+# more stays in Forgejo and still accepts its secret
+- name: Actions | Warn about registered runners no entry lists any more
+  ansible.builtin.debug:
+    msg: >-
+      The role registered the runners {{ __forgejo_orphans | join(', ') }}, which
+      forgejo_actions_runners no longer lists (removed, or renamed together with a secret of other first
+      16 characters). Forgejo keeps them, and they still accept their secrets. Delete them in the site
+      administration and remove their state files, the files in {{ __forgejo_runners_state_dir }} that name
+      them.
+  when: __forgejo_orphans | length > 0
+  register: __forgejo_runner_orphan_warning
+  vars:
+    __forgejo_orphans: >-
+      {{ __forgejo_runner_registered | dict2items | selectattr('value.name', 'defined')
+         | rejectattr('key', 'in', __forgejo_runner_uuids.values() | list)
+         | rejectattr('value.name', 'in', __forgejo_runner_uuids.keys() | list)
+         | map(attribute='value.name') | unique | list }}
+
 # The secret goes over standard input, without a newline: Forgejo checks
-# it byte for byte
+# it byte for byte. --secret-stdin is a string flag before Forgejo 15.0.13
+# and 17.0.3 and a boolean flag since; the value true fits both.
 - name: Actions | Register the new and changed runners
   ansible.builtin.command:
     argv: >-
       {{ __forgejo_cli
-         + ['forgejo-cli', 'actions', 'register', '--secret-stdin=-', '--name', item.0.name,
-            '--scope', item.0.scope | default('')]
-         + (['--labels', item.0.labels | join(',')] if item.0.labels | default([]) | length > 0
+         + ['forgejo-cli', 'actions', 'register', '--secret-stdin=true', '--name', item.name,
+            '--scope', item.scope | default('')]
+         + (['--labels', item.labels | join(',')] if item.labels | default([]) | length > 0
             else ['--keep-labels']) }}
-    stdin: '{{ item.0.secret }}'
+    stdin: '{{ item.secret }}'
     stdin_add_newline: false
-  loop: '{{ forgejo_actions_runners | zip(__forgejo_runner_states.results) | list }}'
+  loop: '{{ forgejo_actions_runners }}'
   loop_control:
-    label: '{{ item.0.name }}'
+    label: '{{ item.name }}'
   when: >-
-    (item.1.content | default('') | b64decode | trim) != __forgejo_runner_digests[item.0.name]
+    __forgejo_runner_registered[__forgejo_runner_uuids[item.name]].digest | default('')
+    != __forgejo_runner_digests[item.name]
   register: __forgejo_runner_register
   changed_when: true
   failed_when: false
   no_log: true
 
+# The results above are hidden; the error output of Forgejo can quote the
+# runner's UUID (the first 16 characters of the secret), so the message
+# masks the secret, its parts and the UUID
 - name: Actions | Assert the runners were registered
   ansible.builtin.assert:
     that:
       - __forgejo_failed | length == 0
     fail_msg: >-
       Registering the Forgejo runners failed:
-      {% for result in __forgejo_failed %}{{ result.item.0.name }}: {{ result.stderr | default('') }}
+      {% for result in __forgejo_failed %}{{ result.item.name }}: {{ result.stderr | default('')
+         | regex_replace('(?i)' ~ result.item.secret, '<secret>')
+         | regex_replace('(?i)' ~ result.item.secret[:16], '<secret>')
+         | regex_replace('(?i)' ~ result.item.secret[16:], '<secret>')
+         | regex_replace('(?i)' ~ __forgejo_runner_uuids[result.item.name], '<uuid>')
+         | regex_replace('(?i)' ~ __forgejo_runner_uuids[result.item.name] | replace('-', ''), '<uuid>') }}
       {% endfor %}
     quiet: true
   vars:
@@ -71,13 +155,13 @@
 
 - name: Actions | Write the runner states
   ansible.builtin.copy:
-    content: "{{ __forgejo_runner_digests[item.0.name] }}\n"
-    dest: '{{ __forgejo_runners_state_dir }}/{{ item.0.name }}'
+    content: "{{ {'digest': __forgejo_runner_digests[item.item.name], 'name': item.item.name} | to_nice_json }}\n"
+    dest: '{{ __forgejo_runners_state_dir }}/{{ __forgejo_runner_uuids[item.item.name] }}'
     owner: root
     group: root
     mode: '0600'
-  loop: '{{ forgejo_actions_runners | zip(__forgejo_runner_register.results) | list }}'
+  loop: '{{ __forgejo_runner_register.results }}'
   loop_control:
-    label: '{{ item.0.name }}'
-  when: item.1 is not skipped
+    label: '{{ item.item.name }}'
+  when: item is not skipped
   no_log: true
