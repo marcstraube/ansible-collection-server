@@ -33,13 +33,13 @@ forgejo_download_url: 'https://code.forgejo.org/forgejo/forgejo/releases/downloa
 # forgejo_checksum after it verified the release signature. A new LTS series
 # (a new major version) is a manual change. For a security release before
 # the bump, set both variables in the inventory.
-forgejo_version: '15.0.12'
+forgejo_version: '15.0.13'
 
 # SHA-256 checksums of the release binary forgejo-<version>-linux-<arch>,
 # per architecture ('sha256:<hash>')
 forgejo_checksum:
-  amd64: 'sha256:d10b861514736e29f43e9d8e70bcf8e57a0b26e9e212412952ee4fa987662ca5'
-  arm64: 'sha256:c722b80c2943d81d0b0aac14b352671c9ba3e8b78cafcf76fd7c609395d5a65a'
+  amd64: 'sha256:6c37fb0e4aa4525391b46c8682fa86c83efa09e1bd9fb90b0acfd6e6e01321ae'
+  arm64: 'sha256:49fbee0a79506e69fe2d415cf8e723c2482461198d6a9ac74c54d36d017f0e43'
 
 #
 # Updates
