@@ -543,6 +543,22 @@ Apache (`mod_proxy`, `mod_proxy_http`, `mod_headers`):
 </VirtualHost>
 ```
 
+Forgejo takes the client address from `X-Forwarded-For` only from the
+proxies in `REVERSE_PROXY_TRUSTED_PROXIES` of the `[security]` section,
+by default `127.0.0.0/8,::1/128`. A reverse proxy on another host needs its
+address in that list, otherwise Forgejo logs, rate-limits and locks out the
+address of the proxy instead of the address of the client:
+
+```yaml
+forgejo_config_extra:
+  security:
+    REVERSE_PROXY_TRUSTED_PROXIES: '127.0.0.0/8,::1/128,192.0.2.10/32'
+```
+
+Since Forgejo 15.0.13 the list also limits reverse-proxy authentication
+(`ENABLE_REVERSE_PROXY_AUTHENTICATION`, not enabled by the role): only
+proxies in the list may log users in through the header of the proxy.
+
 ## Tags
 
 | Tag                 | Description                                                                      |
