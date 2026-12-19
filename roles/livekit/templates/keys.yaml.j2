@@ -1,0 +1,3 @@
+{{ ansible_managed | comment }}
+
+{{ dict(livekit_keys | map(attribute='name') | zip(livekit_keys | map(attribute='secret'))) | to_nice_yaml(indent=2) }}

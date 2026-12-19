@@ -1,0 +1,70 @@
+{{ ansible_managed | comment }}
+
+[Unit]
+Description=LiveKit media server
+Documentation=https://docs.livekit.io/home/self-hosting/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ __livekit_user }}
+Group={{ __livekit_group }}
+ExecStart={{ __livekit_binary }} --config {{ __livekit_config_file }}
+# systemd copies the files into $CREDENTIALS_DIRECTORY at every start,
+# owned by the service user and without access for others; config.yaml
+# names them there. A new certificate takes effect with a restart.
+LoadCredential=keys:{{ __livekit_keys_file }}
+{% if __livekit_turn_tls_local | bool %}
+LoadCredential=turn.crt:{{ livekit_turn_cert_file }}
+LoadCredential=turn.key:{{ livekit_turn_key_file }}
+{% endif %}
+Restart=on-failure
+RestartSec=5s
+# The first SIGTERM makes LiveKit wait until every participant has left;
+# systemd ends it after this time
+TimeoutStopSec={{ livekit_stop_timeout }}s
+LimitNOFILE=65536
+UMask=0077
+
+# Sandboxing: LiveKit writes no files; the configuration stays read-only
+NoNewPrivileges=true
+{% if __livekit_privileged_port | bool %}
+# A listener on a port below 1024. No PrivateUsers=: a process in its own
+# user namespace has no capabilities in the host namespaces, so
+# CAP_NET_BIND_SERVICE would not reach the network namespace of the host.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+{% else %}
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Own user namespace: users other than root and livekit appear as nobody
+PrivateUsers=true
+{% endif %}
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+PrivateIPC=true
+DevicePolicy=closed
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RemoveIPC=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

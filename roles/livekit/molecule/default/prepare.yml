@@ -1,0 +1,131 @@
+---
+# Test environment: the AUR build user on Arch Linux, ss for the listener
+# checks, and on the TURN over TLS instance a self-signed certificate
+# readable for root only, as certbot leaves it.
+- name: Prepare
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __prepare_packages:
+      Archlinux:
+        - systemd
+        - dbus
+        - procps-ng
+        - iproute2
+        - openssl
+        - base-devel
+        - git
+        - sudo
+      Debian:
+        - systemd
+        - dbus
+        - procps
+        - iproute2
+        - openssl
+        - ca-certificates
+      RedHat:
+        - systemd
+        - dbus
+        - procps-ng
+        - iproute
+        - openssl
+
+  tasks:
+    - name: Prepare | Update package cache (Arch)
+      community.general.pacman:
+        update_cache: true
+        upgrade: true
+      retries: 3
+      delay: 5
+      when: ansible_facts['os_family'] == 'Archlinux'
+
+    - name: Prepare | Update package cache (Debian)
+      ansible.builtin.apt:
+        update_cache: true
+      retries: 3
+      delay: 5
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Prepare | Update package cache (RedHat)
+      ansible.builtin.dnf:
+        update_cache: true
+      retries: 3
+      delay: 5
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Prepare | Install container dependencies
+      ansible.builtin.package:
+        name: '{{ __prepare_packages[ansible_facts["os_family"]] }}'
+        state: present
+      retries: 3
+      delay: 5
+
+    #
+    # AUR build user (Arch Linux)
+    #
+
+    - name: Prepare | Create aur_builder user for AUR packages (Arch)
+      ansible.builtin.user:
+        name: aur_builder
+        group: wheel
+        create_home: true
+      when: ansible_facts['os_family'] == 'Archlinux'
+
+    - name: Prepare | Allow aur_builder passwordless sudo (Arch)
+      ansible.builtin.copy:
+        content: "aur_builder ALL=(ALL) NOPASSWD: /usr/bin/pacman\n"
+        dest: /etc/sudoers.d/99-aur_builder
+        owner: root
+        group: root
+        mode: '0440'
+        validate: 'visudo -cf %s'
+      when: ansible_facts['os_family'] == 'Archlinux'
+
+    #
+    # TURN over TLS (Rocky Linux 10)
+    #
+
+    - name: Prepare | Create the certificate directory
+      ansible.builtin.file:
+        path: /etc/molecule-tls
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+      when: __molecule_turn_tls | bool
+
+    - name: Prepare | Create a self-signed certificate for TURN over TLS
+      ansible.builtin.command:
+        argv:
+          - openssl
+          - req
+          - -x509
+          - -newkey
+          - ec
+          - -pkeyopt
+          - ec_paramgen_curve:prime256v1
+          - -nodes
+          - -days
+          - '7'
+          - -subj
+          - /CN=turn.example.com
+          - -addext
+          - subjectAltName=DNS:turn.example.com
+          - -keyout
+          - /etc/molecule-tls/turn.key
+          - -out
+          - /etc/molecule-tls/turn.crt
+        creates: /etc/molecule-tls/turn.crt
+      when: __molecule_turn_tls | bool
+
+    - name: Prepare | Restrict the certificate and key to root
+      ansible.builtin.file:
+        path: '{{ item }}'
+        owner: root
+        group: root
+        mode: '0600'
+      loop:
+        - /etc/molecule-tls/turn.crt
+        - /etc/molecule-tls/turn.key
+      when: __molecule_turn_tls | bool

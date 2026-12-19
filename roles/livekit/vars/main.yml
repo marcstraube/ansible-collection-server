@@ -1,0 +1,206 @@
+---
+#
+# livekit — Shared Variables
+#
+
+# Install method of the inventory
+__livekit_install_method: '{{ livekit_install_method }}'
+
+# Release architecture per machine architecture (ansible_facts['architecture'])
+__livekit_architectures:
+  x86_64: 'amd64'
+  aarch64: 'arm64'
+
+__livekit_arch: "{{ __livekit_architectures[ansible_facts['architecture']] | default('') }}"
+
+# Packages the binary method needs to unpack the release archive
+__livekit_packages:
+  - tar
+  - gzip
+
+# Service user and group the role creates (no OS variation)
+__livekit_user: 'livekit'
+__livekit_group: 'livekit'
+
+# Unit the role creates; on Arch Linux it replaces the unit of the AUR
+# package of the same name
+__livekit_service_name: 'livekit.service'
+__livekit_unit_file: '/etc/systemd/system/{{ __livekit_service_name }}'
+
+# Binary per install method: the AUR package installs to /usr/bin, the
+# binary method to /usr/local/bin
+__livekit_binary: >-
+  {{ '/usr/bin/livekit-server' if __livekit_install_method == 'aur' else '/usr/local/bin/livekit-server' }}
+
+# Downloaded and unpacked releases of the binary method, checked against
+# livekit_checksum; the installed binary is a copy of one of them
+__livekit_release_dir: '/usr/local/lib/livekit'
+__livekit_release_name: 'livekit_{{ livekit_version }}_linux_{{ __livekit_arch }}'
+__livekit_release_archive: '{{ __livekit_release_dir }}/{{ __livekit_release_name }}.tar.gz'
+__livekit_release_unpacked: '{{ __livekit_release_dir }}/{{ __livekit_release_name }}'
+
+# Configuration and the key file systemd hands to the service
+# (LoadCredential); readable for root only, LiveKit refuses a key file
+# with permissions for others
+__livekit_config_dir: '/etc/livekit'
+__livekit_config_file: '{{ __livekit_config_dir }}/config.yaml'
+__livekit_keys_file: '{{ __livekit_config_dir }}/keys.yaml'
+
+# Credentials directory of the unit ($CREDENTIALS_DIRECTORY), where
+# systemd places the key file and the TURN certificate and key
+__livekit_credentials_dir: '/run/credentials/{{ __livekit_service_name }}'
+
+# TURN over TLS with the certificate of the role (not terminated by a
+# proxy in front)
+__livekit_turn_tls_local: >-
+  {{ livekit_turn_enabled | bool and livekit_turn_tls_port | int > 0 and not livekit_turn_external_tls | bool }}
+
+# Settings of config.yaml the role owns, with the role variable to use
+# instead; livekit_config_extra must not set them. Other keys of the
+# sections (rtc.ips, turn.bind_addresses, prometheus.username, ...) stay
+# open.
+__livekit_reserved_config:
+  - {section: '', key: 'keys', variable: 'livekit_keys'}
+  - {section: '', key: 'key_file', variable: 'livekit_keys'}
+  - {section: '', key: 'port', variable: 'livekit_port'}
+  - {section: '', key: 'bind_addresses', variable: 'livekit_bind_addresses'}
+  - {section: '', key: 'prometheus_port', variable: 'livekit_prometheus_port'}
+  - {section: 'rtc', key: 'tcp_port', variable: 'livekit_rtc_tcp_port'}
+  - {section: 'rtc', key: 'udp_port', variable: 'livekit_rtc_udp_port'}
+  - {section: 'rtc', key: 'port_range_start', variable: 'livekit_rtc_port_range_start'}
+  - {section: 'rtc', key: 'port_range_end', variable: 'livekit_rtc_port_range_end'}
+  - {section: 'rtc', key: 'use_external_ip', variable: 'livekit_rtc_use_external_ip'}
+  - {section: 'rtc', key: 'node_ip', variable: 'livekit_rtc_node_ip'}
+  - {section: 'turn', key: 'enabled', variable: 'livekit_turn_enabled'}
+  - {section: 'turn', key: 'domain', variable: 'livekit_turn_domain'}
+  - {section: 'turn', key: 'udp_port', variable: 'livekit_turn_udp_port'}
+  - {section: 'turn', key: 'tls_port', variable: 'livekit_turn_tls_port'}
+  - {section: 'turn', key: 'cert_file', variable: 'livekit_turn_cert_file'}
+  - {section: 'turn', key: 'key_file', variable: 'livekit_turn_key_file'}
+  - {section: 'turn', key: 'external_tls', variable: 'livekit_turn_external_tls'}
+  - {section: 'turn', key: 'proxy_protocol', variable: 'livekit_turn_proxy_protocol'}
+  - {section: 'turn', key: 'proxy_protocol_trusted_cidrs', variable: 'livekit_turn_proxy_protocol_trusted_cidrs'}
+  - {section: 'turn', key: 'relay_range_start', variable: 'livekit_turn_relay_range_start'}
+  - {section: 'turn', key: 'relay_range_end', variable: 'livekit_turn_relay_range_end'}
+  - {section: 'room', key: 'auto_create', variable: 'livekit_room_auto_create'}
+  - {section: 'room', key: 'empty_timeout', variable: 'livekit_room_empty_timeout'}
+  - {section: 'room', key: 'departure_timeout', variable: 'livekit_room_departure_timeout'}
+  - {section: 'logging', key: 'level', variable: 'livekit_log_level'}
+  - {section: 'webhook', key: 'urls', variable: 'livekit_webhook_urls'}
+  - {section: 'webhook', key: 'api_key', variable: 'livekit_webhook_api_key'}
+  - {section: 'prometheus', key: 'port', variable: 'livekit_prometheus_port'}
+
+# Sections the role writes as mappings; livekit_config_extra merges into
+# them and has to give them as mappings as well
+__livekit_config_sections:
+  - 'rtc'
+  - 'room'
+  - 'logging'
+  - 'turn'
+  - 'webhook'
+  - 'prometheus'
+
+# livekit_keys is a list (a mapping or a string is not)
+__livekit_keys_is_list: >-
+  {{ livekit_keys is sequence and livekit_keys is not mapping and livekit_keys is not string }}
+
+# Patterns of the validation: a port from 1 to 65535 (or 0 for off), an
+# IPv4 or IPv6 address and a network in CIDR notation. LiveKit checks the
+# addresses again when it starts. The host name of TURN needs at least one
+# dot; its top-level domain may be an IDN (xn--).
+__livekit_port_numbers: '[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]'
+__livekit_port_pattern: '^(?:{{ __livekit_port_numbers }})\Z'
+__livekit_port_or_zero_pattern: '^(?:0|{{ __livekit_port_numbers }})\Z'
+__livekit_ip_pattern: >-
+  ^(?:(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})\Z
+__livekit_cidr_pattern: >-
+  ^(?:(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(?:3[0-2]|[12]?[0-9])|[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}/(?:12[0-8]|1[01][0-9]|[1-9]?[0-9]))\Z
+__livekit_domain_pattern: '^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+(?:[A-Za-z]{2,63}|xn--[A-Za-z0-9-]{1,59})\Z'
+
+# Log levels of LiveKit
+__livekit_log_levels:
+  - 'debug'
+  - 'info'
+  - 'warn'
+  - 'error'
+
+# Ports and ranges per protocol, for the overlap check: name, first and
+# last port
+__livekit_tcp_ports: >-
+  {{ [{'name': 'livekit_port', 'start': livekit_port | int, 'end': livekit_port | int}]
+     + ([{'name': 'livekit_rtc_tcp_port', 'start': livekit_rtc_tcp_port | int, 'end': livekit_rtc_tcp_port | int}]
+        if livekit_rtc_tcp_port | int > 0 else [])
+     + ([{'name': 'livekit_turn_tls_port', 'start': livekit_turn_tls_port | int, 'end': livekit_turn_tls_port | int}]
+        if livekit_turn_enabled | bool and livekit_turn_tls_port | int > 0 else [])
+     + ([{'name': 'livekit_prometheus_port', 'start': livekit_prometheus_port | int,
+          'end': livekit_prometheus_port | int}]
+        if livekit_prometheus_enabled | bool else []) }}
+__livekit_udp_ports: >-
+  {{ ([{'name': 'livekit_rtc_udp_port', 'start': livekit_rtc_udp_port | int, 'end': livekit_rtc_udp_port | int}]
+      if livekit_rtc_udp_port | int > 0 else
+      [{'name': 'livekit_rtc_port_range_start/end', 'start': livekit_rtc_port_range_start | int,
+        'end': livekit_rtc_port_range_end | int}])
+     + ([{'name': 'livekit_turn_udp_port', 'start': livekit_turn_udp_port | int, 'end': livekit_turn_udp_port | int}]
+        if livekit_turn_enabled | bool and livekit_turn_udp_port | int > 0 else [])
+     + ([{'name': 'livekit_turn_relay_range_start/end', 'start': livekit_turn_relay_range_start | int,
+          'end': livekit_turn_relay_range_end | int}]
+        if livekit_turn_enabled | bool else []) }}
+
+# A listener on a port below 1024 needs CAP_NET_BIND_SERVICE
+__livekit_privileged_port: >-
+  {{ (__livekit_tcp_ports + __livekit_udp_ports) | map(attribute='start') | select('lt', 1024) | list | length > 0 }}
+
+#
+# config.yaml
+#
+# The settings of the role, before livekit_config_extra. LiveKit parses the
+# file strictly: every key has to exist in the installed release.
+
+__livekit_rtc_config: >-
+  {{ {'tcp_port': livekit_rtc_tcp_port | int,
+      'use_external_ip': livekit_rtc_use_external_ip | bool}
+     | combine({'udp_port': livekit_rtc_udp_port | int}
+               if livekit_rtc_udp_port | int > 0 else
+               {'port_range_start': livekit_rtc_port_range_start | int,
+                'port_range_end': livekit_rtc_port_range_end | int})
+     | combine({'node_ip': livekit_rtc_node_ip} if livekit_rtc_node_ip | length > 0 else {}) }}
+
+__livekit_turn_config: >-
+  {{ {'enabled': true,
+      'udp_port': livekit_turn_udp_port | int,
+      'tls_port': livekit_turn_tls_port | int,
+      'relay_range_start': livekit_turn_relay_range_start | int,
+      'relay_range_end': livekit_turn_relay_range_end | int}
+     | combine({'domain': livekit_turn_domain}
+               if livekit_turn_domain is string and livekit_turn_domain | length > 0 else {})
+     | combine({'external_tls': true} if livekit_turn_external_tls | bool else {})
+     | combine({'cert_file': __livekit_credentials_dir ~ '/turn.crt',
+                'key_file': __livekit_credentials_dir ~ '/turn.key'}
+               if __livekit_turn_tls_local | bool else {})
+     | combine({'proxy_protocol': true,
+                'proxy_protocol_trusted_cidrs': livekit_turn_proxy_protocol_trusted_cidrs}
+               if livekit_turn_proxy_protocol | bool else {}) }}
+
+__livekit_config: >-  # pragma: allowlist secret
+  {{ {'port': livekit_port | int,
+      'bind_addresses': livekit_bind_addresses,
+      'key_file': '${CREDENTIALS_DIRECTORY}/keys',
+      'rtc': __livekit_rtc_config,
+      'room': {'auto_create': livekit_room_auto_create | bool,
+               'empty_timeout': livekit_room_empty_timeout | int,
+               'departure_timeout': livekit_room_departure_timeout | int},
+      'logging': {'level': livekit_log_level}}
+     | combine({'turn': __livekit_turn_config} if livekit_turn_enabled | bool else {})
+     | combine({'webhook': {'urls': livekit_webhook_urls, 'api_key': livekit_webhook_api_key}}
+               if livekit_webhook_urls | length > 0 else {})
+     | combine({'prometheus': {'port': livekit_prometheus_port | int}}
+               if livekit_prometheus_enabled | bool else {})
+     | combine(livekit_config_extra, recursive=true) }}
+
+# Address the role reaches the signaling listener on (health check, tests):
+# the first bind address, loopback for a wildcard
+__livekit_local_host: >-
+  {{ '127.0.0.1' if livekit_bind_addresses | first == '0.0.0.0'
+     else ('[::1]' if livekit_bind_addresses | first == '::'
+           else ('[' ~ livekit_bind_addresses | first ~ ']' if ':' in livekit_bind_addresses | first
+                 else livekit_bind_addresses | first)) }}

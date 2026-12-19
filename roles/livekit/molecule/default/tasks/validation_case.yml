@@ -1,0 +1,46 @@
+---
+# Runs the role with the settings of one validation case (__case.vars over
+# the settings of the instance in __base) and records the
+# failure message under __case.key. A case that does not fail records
+# nothing.
+- name: Side Effect | Run the role with invalid settings
+  block:
+    - name: Side Effect | Include livekit role with invalid settings  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        livekit_keys: '{{ __case.vars.livekit_keys | default(__base.livekit_keys) }}'
+        livekit_install_method: >-
+          {{ __case.vars.livekit_install_method | default(__base.livekit_install_method) }}
+        livekit_port: '{{ __case.vars.livekit_port | default(__base.livekit_port) }}'
+        livekit_bind_addresses: >-
+          {{ __case.vars.livekit_bind_addresses | default(__base.livekit_bind_addresses) }}
+        livekit_rtc_udp_port: '{{ __case.vars.livekit_rtc_udp_port | default(__base.livekit_rtc_udp_port) }}'
+        livekit_turn_enabled: '{{ __case.vars.livekit_turn_enabled | default(__base.livekit_turn_enabled) }}'
+        livekit_turn_domain: '{{ __case.vars.livekit_turn_domain | default(__base.livekit_turn_domain) }}'
+        livekit_turn_tls_port: >-
+          {{ __case.vars.livekit_turn_tls_port | default(__base.livekit_turn_tls_port) }}
+        livekit_turn_cert_file: >-
+          {{ __case.vars.livekit_turn_cert_file | default(__base.livekit_turn_cert_file) }}
+        livekit_turn_key_file: >-
+          {{ __case.vars.livekit_turn_key_file | default(__base.livekit_turn_key_file) }}
+        livekit_turn_external_tls: >-
+          {{ __case.vars.livekit_turn_external_tls | default(__base.livekit_turn_external_tls) }}
+        livekit_turn_proxy_protocol: >-
+          {{ __case.vars.livekit_turn_proxy_protocol | default(__base.livekit_turn_proxy_protocol) }}
+        livekit_turn_proxy_protocol_trusted_cidrs: >-
+          {{ __case.vars.livekit_turn_proxy_protocol_trusted_cidrs
+             | default(__base.livekit_turn_proxy_protocol_trusted_cidrs) }}
+        livekit_turn_relay_range_start: >-
+          {{ __case.vars.livekit_turn_relay_range_start | default(__base.livekit_turn_relay_range_start) }}
+        livekit_turn_relay_range_end: >-
+          {{ __case.vars.livekit_turn_relay_range_end | default(__base.livekit_turn_relay_range_end) }}
+        livekit_webhook_urls: '{{ __case.vars.livekit_webhook_urls | default(__base.livekit_webhook_urls) }}'
+        livekit_webhook_api_key: >-
+          {{ __case.vars.livekit_webhook_api_key | default(__base.livekit_webhook_api_key) }}
+        livekit_config_extra: '{{ __case.vars.livekit_config_extra | default(__base.livekit_config_extra) }}'
+  rescue:
+    - name: Side Effect | Record the failure of the case
+      ansible.builtin.set_fact:
+        __side_effect_failures: >-
+          {{ __side_effect_failures | default({}) | combine({__case.key: ansible_failed_result | to_json}) }}

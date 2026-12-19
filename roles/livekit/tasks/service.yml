@@ -1,0 +1,66 @@
+---
+# Deploys the unit, starts LiveKit and waits for its health check. LiveKit
+# has no command that checks a configuration; an unknown key or an invalid
+# value stops it at the start, which the wait reports with the end of the
+# journal.
+
+- name: Service | Deploy systemd service file
+  ansible.builtin.template:
+    src: livekit.service.j2
+    dest: '{{ __livekit_unit_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload LiveKit systemd units
+    - Restart LiveKit
+
+- name: Service | Flush handlers to apply pending restarts
+  ansible.builtin.meta: flush_handlers
+
+- name: Service | Manage LiveKit service
+  ansible.builtin.systemd_service:
+    name: '{{ __livekit_service_name }}'
+    enabled: "{{ livekit_service_enabled | bool }}"
+    state: "{{ livekit_service_enabled | bool | ternary('started', 'stopped') }}"
+    daemon_reload: true
+  ignore_errors: '{{ ansible_check_mode }}'
+
+# The health check answers 'OK' once the node reports its statistics. The
+# wait verifies the deployment, which a check run does not perform.
+- name: Service | Check that LiveKit is ready
+  when:
+    - livekit_service_enabled | bool
+    - not ansible_check_mode
+  block:
+    - name: Service | Wait for the health check of LiveKit
+      ansible.builtin.uri:
+        url: 'http://{{ __livekit_local_host }}:{{ livekit_port }}/'
+        return_content: true
+        status_code: 200
+        timeout: 5
+      register: __livekit_ready
+      until: __livekit_ready.status | default(0) == 200
+      retries: 12
+      delay: 5
+  rescue:
+    - name: Service | Read the end of the LiveKit journal
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - --unit={{ __livekit_service_name }}
+          - --lines=30
+          - --no-pager
+      register: __livekit_journal
+      changed_when: false
+      failed_when: false
+
+    - name: Service | Fail on a LiveKit that does not start
+      ansible.builtin.fail:
+        msg: |
+          {{ __livekit_service_name }} does not answer its health check on
+          {{ __livekit_local_host }}:{{ livekit_port }}
+          ({{ ansible_failed_result.msg | default('') }}). An unknown key in
+          livekit_config_extra or an invalid value stops LiveKit at the start.
+          End of the journal:
+          {{ __livekit_journal.stdout | default('') }}

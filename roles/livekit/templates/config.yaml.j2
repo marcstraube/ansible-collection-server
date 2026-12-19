@@ -1,0 +1,6 @@
+{{ ansible_managed | comment }}
+#
+# LiveKit reads the API keys from key_file, which systemd hands to the
+# service from {{ __livekit_keys_file }} (LoadCredential).
+
+{{ __livekit_config | to_nice_yaml(indent=2, sort_keys=false) }}

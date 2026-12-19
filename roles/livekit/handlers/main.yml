@@ -1,0 +1,20 @@
+---
+- name: Reload LiveKit systemd units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: livekit_enabled | bool
+  # Container-safety for molecule (a container without systemd as PID 1
+  # cannot reload); allowed for daemon_reload handlers by the role
+  # conventions. The task that starts the unit reloads with
+  # daemon_reload: true and fails visibly.
+  failed_when: false
+
+# LiveKit waits up to livekit_stop_timeout for the participants to leave
+# before it stops. A check run cannot restart a unit the run has not
+# deployed yet; report the failure and continue so the remaining diffs show.
+- name: Restart LiveKit
+  ansible.builtin.systemd_service:
+    name: '{{ __livekit_service_name }}'
+    state: restarted
+  when: livekit_service_enabled | bool
+  ignore_errors: '{{ ansible_check_mode }}'

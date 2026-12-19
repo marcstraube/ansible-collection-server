@@ -1,0 +1,29 @@
+---
+galaxy_info:
+  author: Marc Straube
+  description: Install and configure the LiveKit WebRTC media server with its embedded TURN server
+  license: MIT
+  min_ansible_version: '2.19'
+
+  platforms:
+    - name: ArchLinux
+      versions:
+        - all
+
+    - name: Debian
+      versions:
+        - trixie
+
+    - name: EL
+      versions:
+        - all
+
+  galaxy_tags:
+    - livekit
+    - webrtc
+    - sfu
+    - turn
+    - video
+    - voip
+
+dependencies: []

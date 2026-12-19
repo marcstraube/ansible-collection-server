@@ -1,0 +1,307 @@
+---
+# Validation and the update. The listener, key, room and TURN tests follow
+# in verify.yml.
+
+- name: Side Effect — Validation
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __test_secret: 'molecule-validation-secret-not-for-production'  # pragma: allowlist secret
+    # A secret given as the name of a key; no failure message may show it
+    __test_swapped_secret: 'swapped secret must never appear in output 0123456789'  # pragma: allowlist secret
+    # A secret given as a valid key name: no failure message may list it
+    __test_swapped_valid_secret: 'swappedSecretMatchingTheNamePattern0123456789'  # pragma: allowlist secret
+    # One case per check: key, settings and the expected part of the
+    # failure message
+    __side_effect_cases:
+      - key: 'no_keys'
+        vars:
+          livekit_keys: []
+        message: 'livekit_keys must be a non-empty list of keys with name and secret'
+      - key: 'duplicate_key_name'
+        vars:
+          livekit_keys:
+            - {name: 'app', secret: '{{ __test_secret }}'}
+            - {name: 'app', secret: '{{ __test_secret }}-2'}
+        message: 'name appears more than once in livekit_keys'
+      - key: 'short_secret'
+        vars:
+          livekit_keys:
+            - {name: 'app', secret: 'too-short'}  # pragma: allowlist secret
+        message: 'secret must be set (from the vault) and have at least 32 characters'
+      - key: 'invalid_key_name'
+        vars:
+          livekit_keys:
+            - {name: 'app key', secret: '{{ __test_secret }}'}
+        message: 'name must be up to 64 characters of letters, digits and . _ -'
+      - key: 'port_out_of_range'
+        vars:
+          livekit_port: 70000
+        message: 'livekit_port must be a port number from 1 to 65535.'
+      - key: 'invalid_bind_address'
+        vars:
+          livekit_bind_addresses: ['localhost']
+        message: 'livekit_bind_addresses must be a non-empty list of IPv4 or IPv6 addresses'
+      - key: 'relay_range_overlaps_media_range'
+        vars:
+          livekit_rtc_udp_port: 0
+          livekit_turn_enabled: true
+          livekit_turn_tls_port: 0
+          livekit_turn_relay_range_start: 55000
+          livekit_turn_relay_range_end: 56000
+        message: >-
+          livekit_rtc_port_range_start/end (50000-60000) and livekit_turn_relay_range_start/end (55000-56000)
+          overlap.
+      - key: 'tls_without_domain'
+        vars:
+          livekit_turn_enabled: true
+          livekit_turn_tls_port: 5349
+          livekit_turn_domain: ''
+          livekit_turn_cert_file: '/etc/molecule-tls/turn.crt'
+          livekit_turn_key_file: '/etc/molecule-tls/turn.key'
+        message: 'TURN over TLS needs livekit_turn_domain'
+      - key: 'tls_without_certificate'
+        vars:
+          livekit_turn_enabled: true
+          livekit_turn_tls_port: 5349
+          livekit_turn_domain: 'turn.example.com'
+          livekit_turn_cert_file: ''
+          livekit_turn_key_file: ''
+        message: 'TURN over TLS needs livekit_turn_cert_file and livekit_turn_key_file'
+      - key: 'unknown_webhook_key'
+        vars:
+          livekit_webhook_urls: ['https://hooks.example.com/livekit']
+          livekit_webhook_api_key: 'unknown'  # pragma: allowlist secret
+        message: 'livekit_webhook_api_key must name one of the keys in livekit_keys when livekit_webhook_urls is set.'
+      - key: 'reserved_extra_key'
+        vars:
+          livekit_config_extra:
+            keys:
+              other: '{{ __test_secret }}'
+        message: >-
+          livekit_config_extra must not set settings of the role; use the role variables instead:
+          keys (livekit_keys).
+      - key: 'extra_overrides_role_settings'
+        vars:
+          livekit_config_extra:
+            port: 7890
+            rtc:
+              tcp_port: 7891
+              ips:
+                includes: ['192.0.2.0/24']
+            turn:
+              per_user_relay_allocation_limit: 8
+              udp_port: 3479
+            prometheus:
+              port: 9100
+              username: 'metrics'
+        message: >-
+          use the role variables instead: port (livekit_port); rtc.tcp_port (livekit_rtc_tcp_port);
+          turn.udp_port (livekit_turn_udp_port); prometheus.port (livekit_prometheus_port).
+      - key: 'extra_section_not_mapping'
+        vars:
+          livekit_config_extra:
+            rtc: 'off'
+        message: 'livekit_config_extra must give rtc as mappings'
+      - key: 'keys_mapping'
+        vars:
+          livekit_keys:
+            name: 'app'
+            secret: '{{ __test_secret }}'
+        message: 'livekit_keys must be a non-empty list of keys with name and secret'
+      - key: 'swapped_name_and_secret'
+        vars:
+          livekit_keys:
+            - {name: '{{ __test_swapped_secret }}', secret: 'app'}  # pragma: allowlist secret
+        message: 'name must be up to 64 characters of letters, digits and . _ -.'
+        not_message: '{{ __test_swapped_secret }}'
+      - key: 'swapped_valid_name_and_secret'
+        vars:
+          livekit_keys:
+            - {name: '{{ __test_swapped_valid_secret }}', secret: '{{ __test_secret }}'}
+          livekit_webhook_urls: ['https://hooks.example.com/livekit']
+          livekit_webhook_api_key: 'app'  # pragma: allowlist secret
+        message: 'livekit_webhook_api_key must name one of the keys in livekit_keys'
+        not_message: '{{ __test_swapped_valid_secret }}'
+      - key: 'bind_addresses_mapping'
+        vars:
+          livekit_bind_addresses:
+            first: '127.0.0.1'
+        message: 'livekit_bind_addresses must be a non-empty list of IPv4 or IPv6 addresses'
+      - key: 'webhook_urls_mapping'
+        vars:
+          livekit_webhook_urls:
+            first: 'https://hooks.example.com/livekit'
+        message: 'livekit_webhook_urls must be a list of http(s) URLs'
+      - key: 'webhook_urls_string'
+        vars:
+          livekit_webhook_urls: 'https://hooks.example.com/livekit'
+        message: 'livekit_webhook_urls must be a list of http(s) URLs'
+        not_message: 'livekit_webhook_api_key'
+      - key: 'trusted_cidrs_mapping'
+        vars:
+          livekit_turn_enabled: true
+          livekit_turn_domain: 'turn.example.com'
+          livekit_turn_tls_port: 5349
+          livekit_turn_cert_file: ''
+          livekit_turn_key_file: ''
+          livekit_turn_external_tls: true
+          livekit_turn_proxy_protocol: true
+          livekit_turn_proxy_protocol_trusted_cidrs:
+            local: '127.0.0.0/8'
+        message: 'livekit_turn_proxy_protocol_trusted_cidrs must be a non-empty list of networks in CIDR notation'
+      - key: 'turn_domain_null'
+        vars:
+          livekit_turn_enabled: true
+          livekit_turn_tls_port: 0
+          livekit_turn_domain: null
+        message: 'livekit_turn_domain must be empty or a host name with at least one dot (got null).'
+      - key: 'certificate_not_a_file'
+        vars:
+          livekit_turn_enabled: true
+          livekit_turn_domain: 'turn.example.com'
+          livekit_turn_tls_port: 5349
+          livekit_turn_cert_file: '/etc'
+          livekit_turn_key_file: '/etc/hostname'
+        message: 'missing or not a regular file: /etc.'
+      - key: 'aur_off_arch'
+        os_families: ['Debian', 'RedHat']
+        vars:
+          livekit_install_method: 'aur'
+        message: "livekit_install_method 'aur' installs the AUR package livekit, which only Arch Linux has"
+      - key: 'unknown_install_method'
+        vars:
+          livekit_install_method: 'package'
+        message: "livekit_install_method must be 'binary' or 'aur' (got 'package')."
+    # The cases of this instance: all without os_families and those for its
+    # OS family
+    __side_effect_host_cases: >-
+      {{ (__side_effect_cases | rejectattr('os_families', 'defined') | list)
+         + (__side_effect_cases | selectattr('os_families', 'defined')
+            | selectattr('os_families', 'contains', ansible_facts['os_family']) | list) }}
+
+  tasks:
+    # set_fact resolves the settings now, so the cases can fall back to
+    # them without referring to the variables they override
+    - name: Side Effect | Record the settings of the instance
+      ansible.builtin.set_fact:
+        __base:
+          livekit_keys: '{{ livekit_keys }}'
+          livekit_install_method: "{{ 'aur' if __molecule_aur | bool else 'binary' }}"
+          livekit_port: '{{ livekit_port | default(7880) }}'
+          livekit_bind_addresses: "{{ livekit_bind_addresses | default(['127.0.0.1']) }}"
+          livekit_rtc_udp_port: '{{ livekit_rtc_udp_port | default(0) }}'
+          livekit_turn_enabled: '{{ livekit_turn_enabled | default(false) }}'
+          livekit_turn_domain: "{{ livekit_turn_domain | default('') }}"
+          livekit_turn_tls_port: '{{ livekit_turn_tls_port | default(0) }}'
+          livekit_turn_cert_file: "{{ livekit_turn_cert_file | default('') }}"
+          livekit_turn_key_file: "{{ livekit_turn_key_file | default('') }}"
+          livekit_turn_relay_range_start: '{{ livekit_turn_relay_range_start | default(30000) }}'
+          livekit_turn_relay_range_end: '{{ livekit_turn_relay_range_end | default(40000) }}'
+          livekit_webhook_urls: '{{ livekit_webhook_urls | default([]) }}'
+          livekit_webhook_api_key: "{{ livekit_webhook_api_key | default('') }}"
+          livekit_turn_external_tls: '{{ livekit_turn_external_tls | default(false) }}'
+          livekit_turn_proxy_protocol: '{{ livekit_turn_proxy_protocol | default(false) }}'
+          livekit_turn_proxy_protocol_trusted_cidrs: >-
+            {{ livekit_turn_proxy_protocol_trusted_cidrs | default(['127.0.0.0/8']) }}
+          livekit_config_extra: '{{ livekit_config_extra | default({}) }}'
+
+    - name: Side Effect | Read the configuration before the cases
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /etc/livekit/config.yaml
+        - /etc/livekit/keys.yaml
+      register: __side_effect_before
+
+    - name: Side Effect | Run the validation cases
+      ansible.builtin.include_tasks: tasks/validation_case.yml
+      loop: '{{ __side_effect_host_cases }}'
+      loop_control:
+        loop_var: __case
+        label: '{{ __case.key }}'
+
+    - name: Side Effect | Assert every case failed with its message
+      ansible.builtin.assert:
+        that:
+          - __side_effect_failures[item.key] is defined
+          - item.message | trim in __side_effect_failures[item.key] | default('')
+          - item.not_message is not defined or item.not_message not in __side_effect_failures[item.key] | default('')
+        fail_msg: >-
+          {{ item.key }}: expected '{{ item.message | trim }}', got
+          {{ __side_effect_failures[item.key] | default('no failure') }}
+        quiet: true
+      loop: '{{ __side_effect_host_cases }}'
+      loop_control:
+        label: '{{ item.key }}'
+
+    - name: Side Effect | Read the configuration after the cases
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /etc/livekit/config.yaml
+        - /etc/livekit/keys.yaml
+      register: __side_effect_after
+
+    - name: Side Effect | Assert the cases changed nothing
+      ansible.builtin.assert:
+        that:
+          - >-
+            __side_effect_before.results | map(attribute='stat.checksum') | list
+            == __side_effect_after.results | map(attribute='stat.checksum') | list
+        quiet: true
+
+- name: Side Effect — Update
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    # The AUR package runs before the move: unit on /usr/bin/livekit-server
+    # and the health check answers
+    - name: Side Effect | Read the binary of the unit (aur method)
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=ExecStart
+          - --value
+          - livekit.service
+      register: __side_effect_aur_unit
+      changed_when: false
+      when: __molecule_aur | bool
+
+    - name: Side Effect | Read the installed AUR package
+      ansible.builtin.command:
+        argv:
+          - pacman
+          - -Q
+          - livekit
+      register: __side_effect_aur_package
+      changed_when: false
+      when: __molecule_aur | bool
+
+    - name: Side Effect | Check the health of the AUR package
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1:7880/'
+        return_content: true
+      register: __side_effect_aur_health
+      when: __molecule_aur | bool
+
+    - name: Side Effect | Assert the unit runs the AUR package
+      ansible.builtin.assert:
+        that:
+          - __side_effect_aur_unit.stdout is search('path=/usr/bin/livekit-server ')
+          - __side_effect_aur_health.content | trim == 'OK'
+          - __side_effect_aur_package.stdout is match('livekit [0-9]')
+        fail_msg: '{{ __side_effect_aur_unit.stdout }} {{ __side_effect_aur_package.stdout }}'
+        quiet: true
+      when: __molecule_aur | bool
+
+    # The instances that converged the previous release or the AUR package
+    # move to the role default: the role downloads the release, replaces the
+    # binary (or the unit) and restarts
+    - name: Side Effect | Include livekit role with the role default  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      when: __molecule_update | bool or __molecule_aur | bool

@@ -1,0 +1,38 @@
+---
+# =============================================================================
+# LiveKit Tasks
+# =============================================================================
+# Task file for the LiveKit media server — single source of truth.
+# Import it from a play with `ansible.builtin.import_tasks`.
+#
+# Stack: livekit, nginx.
+#
+# LiveKit serves its signaling port without TLS on localhost; nginx
+# terminates TLS in front of it on a host name of its own (nginx_sites,
+# from the inventory). There is no ACME step in this file: a host whose
+# certificates come from Let's Encrypt also runs web_server.yml (certbot),
+# or gets its certificates deployed by marcstraube.common.pki. The media
+# and TURN ports stay with marcstraube.common.firewalld (see the role
+# README).
+#
+# Roles are imported statically (import_role) so their internal sub-tags are
+# exposed to --tags / --list-tags. Run `ansible-playbook … --list-tags` to see
+# the full set. Dynamic include_role would hide sub-tags behind the include.
+# =============================================================================
+
+- name: LiveKit | Import livekit role
+  ansible.builtin.import_role:
+    name: marcstraube.server.livekit
+  tags:
+    - livekit
+  when: livekit_enabled | bool
+
+- name: LiveKit | Import nginx role
+  ansible.builtin.import_role:
+    name: marcstraube.server.nginx
+  tags:
+    - livekit
+    - nginx
+  when:
+    - livekit_enabled | bool
+    - nginx_enabled | bool

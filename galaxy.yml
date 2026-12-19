@@ -8,9 +8,10 @@ authors:
 description: >-
   Ansible roles for self-hosted server infrastructure: nginx, Apache, Let's
   Encrypt certificates, PostgreSQL, MariaDB, n8n and Activepieces workflow
-  automation, the Forgejo Git forge, Forgejo Actions runners and keepalived
-  failover. Supports Arch Linux, Debian Trixie, and Rocky Linux 9/10. Built
-  for ansible-core 2.19+ on top of marcstraube.common.
+  automation, the Forgejo Git forge, Forgejo Actions runners, the LiveKit
+  media server and keepalived failover. Supports Arch Linux, Debian Trixie,
+  and Rocky Linux 9/10. Built for ansible-core 2.19+ on top of
+  marcstraube.common.
 license_file: LICENSE
 tags:
   - linux
@@ -30,6 +31,8 @@ tags:
   - forgejo
   - git
   - keepalived
+  - livekit
+  - webrtc
   - podman
 repository: https://github.com/marcstraube/ansible-collection-server
 documentation: https://github.com/marcstraube/ansible-collection-server

@@ -1,0 +1,10 @@
+---
+#
+# livekit — Arch Linux
+#
+
+# AUR packages of the optional aur method (livekit_install_method: 'aur'):
+# livekit builds the release from source on the host (x86_64 only)
+__livekit_aur_packages:
+  server:
+    - livekit

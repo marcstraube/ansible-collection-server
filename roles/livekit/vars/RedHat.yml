@@ -1,0 +1,8 @@
+---
+#
+# livekit — RedHat (EL 9, EL 10)
+#
+
+# No RedHat-specific variables: LiveKit ships no distribution package and
+# the binary method is the same on every platform. The file keeps the
+# OS-specific lookup of tasks/main.yml failing loudly for unknown families.

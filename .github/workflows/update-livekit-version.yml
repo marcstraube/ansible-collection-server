@@ -1,0 +1,153 @@
+---
+name: Update LiveKit Version
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'  # Weekly Monday 6:00 UTC
+  workflow_dispatch:       # Manual trigger
+
+# The job only reads the repository; the pull request is pushed and opened
+# with the release bot app token.
+permissions:
+  contents: read
+
+jobs:
+  update-livekit:
+    name: Check for new LiveKit release
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      # The role default follows the latest stable release (GitHub marks
+      # it as latest; drafts and pre-releases never are). Tags carry a 'v'.
+      - name: Get latest LiveKit release
+        id: livekit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          CURRENT=$(grep '^livekit_version:' roles/livekit/defaults/main.yml \
+            | sed "s/.*'\(.*\)'/\1/")
+          if ! [[ "$CURRENT" =~ ^([0-9]+\.[0-9]+)\.[0-9]+$ ]]; then
+            echo "::error::Unexpected livekit_version in the role defaults: '$CURRENT'"
+            exit 1
+          fi
+          CURRENT_MINOR="${BASH_REMATCH[1]}"
+          TAG=$(gh api repos/livekit/livekit/releases/latest --jq '.tag_name')
+          if ! [[ "$TAG" =~ ^v([0-9]+\.[0-9]+)\.[0-9]+$ ]]; then
+            echo "::error::Unexpected tag of the latest LiveKit release: '$TAG'"
+            exit 1
+          fi
+          LATEST="${TAG#v}"
+          NEWER=$(printf '%s\n%s\n' "$CURRENT" "$LATEST" | sort -V | tail -n 1)
+          if [[ "$LATEST" != "$CURRENT" && "$NEWER" == "$LATEST" ]]; then
+            UPDATE=true
+          else
+            UPDATE=false
+          fi
+          if [[ "${BASH_REMATCH[1]}" != "$CURRENT_MINOR" ]]; then
+            MINOR=true
+          else
+            MINOR=false
+          fi
+          {
+            echo "latest=$LATEST"
+            echo "current=$CURRENT"
+            echo "update=$UPDATE"
+            echo "minor=$MINOR"
+          } >> "$GITHUB_OUTPUT"
+          echo "Current: $CURRENT, Latest: $LATEST, update: $UPDATE, new minor version: $MINOR"
+
+      # LiveKit signs no release; it publishes checksums.txt next to the
+      # archives. Each archive has to match both checksums.txt and the
+      # digest GitHub recorded for the uploaded asset.
+      - name: Verify the release archives and read their checksums
+        id: checksum
+        if: steps.livekit.outputs.update == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LATEST: ${{ steps.livekit.outputs.latest }}
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/livekit"
+          mkdir -p "$WORK"
+          BASE="https://github.com/livekit/livekit/releases/download/v${LATEST}"
+          curl -fsSL -o "$WORK/checksums.txt" "$BASE/checksums.txt"
+          ASSETS=$(gh api "repos/livekit/livekit/releases/tags/v${LATEST}" \
+            --jq '.assets[] | "\(.name) \(.digest)"')
+          for ARCH in amd64 arm64; do
+            ASSET="livekit_${LATEST}_linux_${ARCH}.tar.gz"
+            curl -fsSL -o "$WORK/$ASSET" "$BASE/$ASSET"
+            SHA256=$(sha256sum "$WORK/$ASSET" | cut -d' ' -f1)
+            PUBLISHED=$(awk -v f="$ASSET" '$2 == f {print $1}' "$WORK/checksums.txt")
+            DIGEST=$(awk -v f="$ASSET" '$1 == f {print $2}' <<< "$ASSETS")
+            if [[ -z "$PUBLISHED" || "$SHA256" != "$PUBLISHED" ]]; then
+              echo "::error::${ASSET} checksum ${SHA256} differs from checksums.txt (${PUBLISHED:-missing})"
+              exit 1
+            fi
+            if [[ "$DIGEST" != "sha256:${SHA256}" ]]; then
+              echo "::error::${ASSET} checksum ${SHA256} differs from the GitHub asset digest (${DIGEST:-missing})"
+              exit 1
+            fi
+            echo "${ARCH}=${SHA256}" >> "$GITHUB_OUTPUT"
+          done
+
+      # Only the role default moves. The default scenario keeps converging
+      # the release pinned in molecule/default/molecule.yml
+      # (__molecule_previous_version), which stays older than every new
+      # default, so the bump PR tests the update from that release to the
+      # new one.
+      - name: Update defaults/main.yml
+        if: steps.livekit.outputs.update == 'true'
+        run: |
+          sed -i \
+            -e "s/^livekit_version: '.*'/livekit_version: '${{ steps.livekit.outputs.latest }}'/" \
+            -e "s/^  amd64: 'sha256:.*'/  amd64: 'sha256:${{ steps.checksum.outputs.amd64 }}'/" \
+            -e "s/^  arm64: 'sha256:.*'/  arm64: 'sha256:${{ steps.checksum.outputs.arm64 }}'/" \
+            roles/livekit/defaults/main.yml
+
+      # Pull requests opened with github.token do not trigger the CI
+      # workflow; the release bot app token lets the bump PR run the
+      # livekit molecule matrix.
+      - name: Generate release bot token
+        if: steps.livekit.outputs.update == 'true'
+        uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+
+      - name: Create Pull Request
+        if: steps.livekit.outputs.update == 'true'
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          commit-message: >-
+            chore(livekit): update LiveKit version
+            ${{ steps.livekit.outputs.current }} →
+            ${{ steps.livekit.outputs.latest }}
+          branch: chore/update-livekit-${{ steps.livekit.outputs.latest }}
+          title: >-
+            chore(livekit): update LiveKit version to
+            ${{ steps.livekit.outputs.latest }}
+          body: |
+            Automated update of `livekit_version` and `livekit_checksum` in `roles/livekit/defaults/main.yml`.
+
+            - **Previous:** `${{ steps.livekit.outputs.current }}`
+            - **New:** `${{ steps.livekit.outputs.latest }}`
+            - **SHA-256 amd64:** `${{ steps.checksum.outputs.amd64 }}`
+            - **SHA-256 arm64:** `${{ steps.checksum.outputs.arm64 }}`
+            ${{ steps.livekit.outputs.minor == 'true' && '- **New minor version:** read the upgrade notes for changes to the configuration, clients and tokens before merging; LiveKit refuses to start on a removed configuration key.' || '' }}
+
+            Both archives match `checksums.txt` of the release and the asset digests GitHub recorded.
+
+            Release notes: https://github.com/livekit/livekit/releases/tag/v${{ steps.livekit.outputs.latest }}
+
+            The role replaces the binary and restarts LiveKit on the next run; the `default` molecule scenario covers the update from the release pinned in `roles/livekit/molecule/default/molecule.yml`.
+
+            ---
+            This PR was created automatically by the `update-livekit-version` workflow.
+          labels: dependencies
+          delete-branch: true

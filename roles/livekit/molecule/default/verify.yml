@@ -1,0 +1,412 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __verify_url: 'http://127.0.0.1:7880'
+    __verify_app_key: '{{ livekit_keys[0] }}'
+    __verify_other_key: '{{ livekit_keys[1] }}'
+    __verify_turn_enabled: '{{ livekit_turn_enabled | default(false) | bool }}'
+    __verify_turn_tls: '{{ __molecule_turn_tls | bool }}'
+    __verify_turn_tls_port: '{{ livekit_turn_tls_port | default(0) | int }}'
+    # A port below 1024 replaces PrivateUsers=true by CAP_NET_BIND_SERVICE
+    __verify_privileged: '{{ 0 < __verify_turn_tls_port | int < 1024 }}'
+    __verify_binary: '/usr/local/bin/livekit-server'
+    # Release architecture of the host, as in the role
+    __verify_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts['architecture']] }}"
+    # Signs an access token (HS256) for the server API with the key name
+    # and secret given as arguments
+    __verify_jwt_script: |
+      import base64, hashlib, hmac, json, sys, time
+      def b64(data):
+          return base64.urlsafe_b64encode(data).rstrip(b'=').decode()
+      key, secret = sys.argv[1], sys.argv[2]
+      now = int(time.time())
+      header = b64(json.dumps({'alg': 'HS256', 'typ': 'JWT'}).encode())
+      claims = b64(json.dumps({'iss': key, 'sub': 'molecule', 'nbf': now - 10, 'exp': now + 600,
+                               'video': {'roomCreate': True, 'roomList': True, 'roomAdmin': True}}).encode())
+      signature = hmac.new(secret.encode(), (header + '.' + claims).encode(), hashlib.sha256).digest()
+      print(header + '.' + claims + '.' + b64(signature))
+
+  tasks:
+    - name: Verify | Load the role defaults
+      ansible.builtin.include_vars:
+        file: '{{ playbook_dir }}/../../defaults/main.yml'
+        name: __verify_defaults
+
+    #
+    # Installation
+    #
+
+    - name: Verify | Read the LiveKit version
+      ansible.builtin.command:
+        argv:
+          - '{{ __verify_binary }}'
+          - --version
+      register: __verify_version
+      changed_when: false
+
+    # side_effect moved the update and AUR instances to the role default
+    - name: Verify | Assert the binary method runs the role default
+      ansible.builtin.assert:
+        that:
+          - __verify_version.stdout is search('version ' ~ __verify_defaults.livekit_version | regex_escape ~ '$')
+        fail_msg: '{{ __verify_version.stdout }}'
+        quiet: true
+
+    - name: Verify | Find the releases kept on the host
+      ansible.builtin.find:
+        paths: /usr/local/lib/livekit
+        patterns: 'livekit_*'
+        file_type: any
+      register: __verify_releases
+
+    - name: Verify | Assert only the release of the binary is kept
+      ansible.builtin.assert:
+        that:
+          - >-
+            __verify_releases.files | map(attribute='path') | map('basename') | sort
+            == ['livekit_' ~ __verify_defaults.livekit_version ~ '_linux_' ~ __verify_arch,
+                'livekit_' ~ __verify_defaults.livekit_version ~ '_linux_' ~ __verify_arch ~ '.tar.gz']
+        fail_msg: '{{ __verify_releases.files | map(attribute="path") | list }}'
+        quiet: true
+
+    #
+    # Service
+    #
+
+    - name: Verify | Read the unit state
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=ActiveState,UnitFileState,User,FragmentPath,NRestarts,MainPID
+          - livekit.service
+      register: __verify_unit
+      changed_when: false
+
+    - name: Verify | Assert the unit of the role runs as the service user
+      ansible.builtin.assert:
+        that:
+          - "'ActiveState=active' in __verify_unit.stdout_lines"
+          - "'UnitFileState=enabled' in __verify_unit.stdout_lines"
+          - "'User=livekit' in __verify_unit.stdout_lines"
+          - "'FragmentPath=/etc/systemd/system/livekit.service' in __verify_unit.stdout_lines"
+          - "'NRestarts=0' in __verify_unit.stdout_lines"
+        fail_msg: '{{ __verify_unit.stdout_lines }}'
+        quiet: true
+
+    # PrivateUsers=true unless a port below 1024 needs CAP_NET_BIND_SERVICE
+    # (TURN over TLS on 443 on Rocky Linux 10)
+    - name: Verify | Read the user namespaces of LiveKit and of PID 1
+      ansible.builtin.shell:
+        cmd: >-
+          set -o pipefail;
+          pid=$(systemctl show --property=MainPID --value livekit.service);
+          readlink /proc/1/ns/user "/proc/$pid/ns/user";
+          grep '^CapEff:' "/proc/$pid/status" | awk '{print $2}'
+        executable: /bin/bash
+      register: __verify_userns
+      changed_when: false
+
+    - name: Verify | Assert the user namespace and capabilities of LiveKit
+      ansible.builtin.assert:
+        that:
+          - (__verify_userns.stdout_lines[0] != __verify_userns.stdout_lines[1]) == (not __verify_privileged | bool)
+          # CAP_NET_BIND_SERVICE is bit 10
+          - >-
+            __verify_userns.stdout_lines[2] | int(base=16)
+            == (1024 if __verify_privileged | bool else 0)
+        fail_msg: '{{ __verify_userns.stdout_lines }}'
+        quiet: true
+
+    - name: Verify | Read the owner of the LiveKit process
+      ansible.builtin.command:
+        argv:
+          - ps
+          - -o
+          - user=
+          - -p
+          - "{{ __verify_unit.stdout_lines | select('match', '^MainPID=') | first | regex_replace('^MainPID=', '') }}"
+      register: __verify_process_user
+      changed_when: false
+
+    - name: Verify | Assert LiveKit runs as livekit
+      ansible.builtin.assert:
+        that:
+          - __verify_process_user.stdout | trim == 'livekit'
+        quiet: true
+
+    #
+    # Configuration and keys
+    #
+
+    - name: Verify | Read config.yaml
+      ansible.builtin.slurp:
+        src: /etc/livekit/config.yaml
+      register: __verify_config_raw
+
+    - name: Verify | Stat the configuration files
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /etc/livekit
+        - /etc/livekit/config.yaml
+        - /etc/livekit/keys.yaml
+      register: __verify_config_files
+
+    - name: Verify | Assert the configuration files and their permissions
+      ansible.builtin.assert:
+        that:
+          - __verify_files['/etc/livekit'].pw_name == 'root'
+          - __verify_files['/etc/livekit'].gr_name == 'livekit'
+          - __verify_files['/etc/livekit'].mode == '0750'
+          - __verify_files['/etc/livekit/config.yaml'].gr_name == 'livekit'
+          - __verify_files['/etc/livekit/config.yaml'].mode == '0640'
+          - __verify_files['/etc/livekit/keys.yaml'].pw_name == 'root'
+          - __verify_files['/etc/livekit/keys.yaml'].gr_name == 'root'
+          - __verify_files['/etc/livekit/keys.yaml'].mode == '0600'
+          # No secret in config.yaml
+          - __verify_config_text is not search(__verify_app_key.secret | regex_escape)
+          - __verify_config_text is not search(__verify_other_key.secret | regex_escape)
+          - "'keys' not in __verify_config"
+          - __verify_config.key_file == '${CREDENTIALS_DIRECTORY}/keys'
+          - __verify_config.port == 7880
+          - __verify_config.bind_addresses == ['127.0.0.1']
+          - __verify_config.rtc.use_external_ip == false
+          - (__verify_config.turn is defined) == __verify_turn_enabled | bool
+        fail_msg: '{{ __verify_files }} {{ __verify_config }}'
+        quiet: true
+      vars:
+        __verify_files: >-
+          {{ dict(__verify_config_files.results | map(attribute='item')
+                  | zip(__verify_config_files.results | map(attribute='stat'))) }}
+        __verify_config_text: '{{ __verify_config_raw.content | b64decode }}'
+        __verify_config: '{{ __verify_config_raw.content | b64decode | from_yaml }}'
+
+    - name: Verify | Assert the settings of the instance
+      ansible.builtin.assert:
+        that: '{{ __verify_checks[inventory_hostname] }}'
+        fail_msg: '{{ __verify_config | to_json }}'
+        quiet: true
+      vars:
+        __verify_config: '{{ __verify_config_raw.content | b64decode | from_yaml }}'
+        __verify_checks:
+          livekit-archlinux:
+            - __verify_config.rtc.port_range_start == 50000
+            - __verify_config.rtc.port_range_end == 60000
+            - __verify_config.rtc.tcp_port == 7881
+            - __verify_config.rtc.udp_port is not defined
+            - __verify_config.room.auto_create == true
+            - __verify_config.webhook is not defined
+            - __verify_config.prometheus is not defined
+          livekit-debian-trixie:
+            - __verify_config.turn.enabled == true
+            - __verify_config.turn.udp_port == 3478
+            - __verify_config.turn.tls_port == 5349
+            - __verify_config.turn.relay_range_start == 40000
+            - __verify_config.turn.relay_range_end == 40100
+            - __verify_config.turn.cert_file == '/run/credentials/livekit.service/turn.crt'
+            - __verify_config.webhook.urls == ['http://127.0.0.1:8080/livekit']
+            - __verify_config.webhook.api_key == 'molecule-other'
+            - __verify_config.prometheus.port == 6789
+            - __verify_config.logging.level == 'debug'
+          livekit-rocky-9:
+            - __verify_config.rtc.udp_port == 7882
+            - __verify_config.rtc.port_range_start is not defined
+            - __verify_config.rtc.tcp_port == 0
+            - __verify_config.room.auto_create == false
+            - __verify_config.room.max_participants == 10
+            - __verify_config.room.empty_timeout == 300
+            - __verify_config.limit.max_room_name_length == 128
+          livekit-rocky-10:
+            - __verify_config.turn.domain == 'turn.example.com'
+            - __verify_config.turn.tls_port == 443
+            - __verify_config.turn.cert_file == '/run/credentials/livekit.service/turn.crt'
+            - __verify_config.turn.key_file == '/run/credentials/livekit.service/turn.key'
+            - __verify_config.turn.external_tls is not defined
+
+    # systemd copies the key file into the credentials directory of the
+    # unit, owned by the service user; LiveKit refuses it with permissions
+    # for others
+    - name: Verify | Stat the key file the service reads
+      ansible.builtin.stat:
+        path: /run/credentials/livekit.service/keys
+      register: __verify_credential
+
+    - name: Verify | Assert the key file of the service has no permissions for others
+      ansible.builtin.assert:
+        that:
+          - __verify_credential.stat.exists
+          - not __verify_credential.stat.roth
+          - not __verify_credential.stat.woth
+          - not __verify_credential.stat.xoth
+        fail_msg: '{{ __verify_credential.stat | to_json }}'
+        quiet: true
+
+    #
+    # Listeners
+    #
+
+    - name: Verify | List the TCP listeners of LiveKit
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -Htlnp
+      register: __verify_tcp
+      changed_when: false
+
+    - name: Verify | List the UDP sockets of LiveKit
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -Hulnp
+      register: __verify_udp
+      changed_when: false
+
+    # Signaling (and metrics) on the bind address only; ICE over TCP on all
+    # addresses, which the README states
+    - name: Verify | Assert the listeners
+      ansible.builtin.assert:
+        that:
+          - __verify_tcp_addrs | select('match', '.*:7880$') | list == ['127.0.0.1:7880']
+          - >-
+            __verify_tcp_addrs | select('match', '.*:6789$') | list
+            == (['127.0.0.1:6789'] if inventory_hostname == 'livekit-debian-trixie' else [])
+          - >-
+            (__verify_tcp_addrs | select('match', '.*:7881$') | list | length > 0)
+            == (inventory_hostname != 'livekit-rocky-9')
+          - >-
+            __verify_tcp_addrs | select('match', '.*:7881$')
+            | reject('match', '^(\*|0\.0\.0\.0|\[::\]):7881$') | list | length == 0
+          - (__verify_udp_addrs | select('match', '.*:3478$') | list | length > 0) == __verify_turn_enabled | bool
+          - >-
+            (__verify_tcp_addrs | select('match', '.*:' ~ __verify_turn_tls_port ~ '$') | list | length > 0)
+            == __verify_turn_tls | bool
+          - >-
+            (__verify_udp_addrs | select('match', '.*:7882$') | list | length > 0)
+            == (inventory_hostname == 'livekit-rocky-9')
+        fail_msg: |
+          {{ __verify_tcp.stdout }}
+          {{ __verify_udp.stdout }}
+        quiet: true
+      vars:
+        # Local address and port, the fourth column of ss
+        __verify_tcp_addrs: >-
+          {{ __verify_tcp.stdout_lines | select('search', 'livekit-server') | map('split')
+             | map(attribute='3') | list }}
+        __verify_udp_addrs: >-
+          {{ __verify_udp.stdout_lines | select('search', 'livekit-server') | map('split')
+             | map(attribute='3') | list }}
+
+    - name: Verify | Assert the signaling port does not answer on another address
+      ansible.builtin.wait_for:
+        host: "{{ ansible_facts['default_ipv4']['address'] }}"
+        port: 7880
+        state: stopped
+        timeout: 5
+      when: ansible_facts['default_ipv4']['address'] | default('') | length > 0
+
+    #
+    # Server API
+    #
+
+    - name: Verify | Health check
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/'
+        return_content: true
+      register: __verify_health
+
+    - name: Verify | Assert the health check answers OK
+      ansible.builtin.assert:
+        that:
+          - __verify_health.content == 'OK'
+        quiet: true
+
+    - name: Verify | Sign access tokens with both keys and an unknown secret
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_facts['python']['executable'] }}"
+          - -c
+          - '{{ __verify_jwt_script }}'
+          - '{{ item.name }}'
+          - '{{ item.secret }}'
+      loop:
+        - '{{ __verify_app_key }}'
+        - '{{ __verify_other_key }}'
+        - name: '{{ __verify_app_key.name }}'
+          secret: 'molecule-wrong-secret-not-for-production-00'  # pragma: allowlist secret
+      loop_control:
+        label: '{{ item.name }}'
+      register: __verify_tokens
+      changed_when: false
+
+    - name: Verify | Create a room with the token of the first key
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/twirp/livekit.RoomService/CreateRoom'
+        method: POST
+        headers:
+          Authorization: 'Bearer {{ __verify_tokens.results[0].stdout }}'
+        body_format: json
+        body:
+          name: 'molecule-room'
+          empty_timeout: 600
+        return_content: true
+      register: __verify_create
+
+    - name: Verify | List the rooms with the token of the second key
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/twirp/livekit.RoomService/ListRooms'
+        method: POST
+        headers:
+          Authorization: 'Bearer {{ __verify_tokens.results[1].stdout }}'
+        body_format: json
+        body: {}
+        return_content: true
+      register: __verify_list
+
+    - name: Verify | Try the server API with a token of an unknown secret
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/twirp/livekit.RoomService/ListRooms'
+        method: POST
+        headers:
+          Authorization: 'Bearer {{ __verify_tokens.results[2].stdout }}'
+        body_format: json
+        body: {}
+        status_code: 401
+      register: __verify_forbidden
+
+    - name: Verify | Assert the room exists and the unknown secret is refused
+      ansible.builtin.assert:
+        that:
+          - __verify_create.json.name == 'molecule-room'
+          - __verify_create.json.sid is match('^RM_')
+          - "'molecule-room' in (__verify_list.json.rooms | default([]) | map(attribute='name') | list)"
+          - __verify_forbidden.status == 401
+        fail_msg: '{{ __verify_create.json | default({}) }} {{ __verify_list.json | default({}) }}'
+        quiet: true
+
+    #
+    # TURN over TLS
+    #
+
+    - name: Verify | Read the certificate of TURN over TLS
+      ansible.builtin.shell:
+        cmd: >-
+          set -o pipefail;
+          openssl s_client -connect 127.0.0.1:{{ __verify_turn_tls_port }}
+          -servername turn.example.com </dev/null 2>/dev/null
+          | openssl x509 -noout -subject
+        executable: /bin/bash
+      register: __verify_turn_cert
+      changed_when: false
+      when: __verify_turn_tls | bool
+
+    - name: Verify | Assert TURN over TLS serves the certificate
+      ansible.builtin.assert:
+        that:
+          - __verify_turn_cert.stdout is search('CN ?= ?turn\.example\.com')
+        fail_msg: '{{ __verify_turn_cert.stdout }} {{ __verify_turn_cert.stderr }}'
+        quiet: true
+      when: __verify_turn_tls | bool

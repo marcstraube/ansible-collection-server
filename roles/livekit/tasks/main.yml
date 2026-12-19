@@ -1,0 +1,345 @@
+---
+- name: Main | Load OS-specific variables
+  ansible.builtin.include_vars: '{{ item }}'
+  with_first_found:
+    - files:
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}.yml'
+      paths:
+        - 'vars'
+  tags:
+    - always
+
+# Every validation collects one message per failed check, so a run names
+# exactly what is wrong. The checks run before any change.
+- name: Main | Validate the installation settings
+  ansible.builtin.assert:
+    that:
+      - __livekit_errors | length == 0
+    fail_msg: '{{ __livekit_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __livekit_errors: >-
+      {{ [
+           ("livekit_install_method must be 'binary' or 'aur' (got '" ~ livekit_install_method ~ "').")
+             if livekit_install_method not in ['binary', 'aur'] else '',
+           ("livekit_install_method 'aur' installs the AUR package livekit, which only Arch Linux has; "
+            ~ "use 'binary' on " ~ ansible_facts['distribution'] ~ '.')
+             if livekit_install_method == 'aur' and ansible_facts['os_family'] != 'Archlinux' else '',
+           ("livekit_install_method 'aur' builds the AUR package livekit, which supports x86_64 only; "
+            ~ "use 'binary' on " ~ ansible_facts['architecture'] ~ '.')
+             if livekit_install_method == 'aur' and ansible_facts['os_family'] == 'Archlinux'
+                and ansible_facts['architecture'] != 'x86_64' else '',
+           ("The binary method supports x86_64 and aarch64, not " ~ ansible_facts['architecture'] ~ '.')
+             if __livekit_install_method == 'binary' and __livekit_arch | length == 0 else '',
+           ("livekit_download_url must be an http(s) URL without a trailing '/' (got '" ~ livekit_download_url ~ "').")
+             if __livekit_install_method == 'binary'
+                and not (livekit_download_url is string
+                         and livekit_download_url is match('^https?://[^\s/]+(/\S*)?[^/\s]\Z')) else '',
+           ("livekit_version must be a release version such as '1.14.1' (got '" ~ livekit_version ~ "').")
+             if __livekit_install_method == 'binary'
+                and not (livekit_version is string and livekit_version is match('^[0-9]+\.[0-9]+\.[0-9]+\Z')) else '',
+           ("livekit_checksum must map " ~ __livekit_arch ~ " to 'sha256:<64 hex digits>' (got "
+            ~ (livekit_checksum[__livekit_arch] | default('nothing') if livekit_checksum is mapping
+               else livekit_checksum | type_debug) ~ ').')
+             if __livekit_install_method == 'binary' and __livekit_arch | length > 0
+                and not (livekit_checksum is mapping
+                         and livekit_checksum[__livekit_arch] | default('') is match('^sha256:[0-9a-f]{64}\Z'))
+             else '',
+           ("livekit_stop_timeout must be a number of seconds of at least 1 (got '" ~ livekit_stop_timeout ~ "').")
+             if not (livekit_stop_timeout | string is match('^[0-9]+\Z') and livekit_stop_timeout | int >= 1) else '',
+           ("livekit_log_level must be one of " ~ __livekit_log_levels | join(', ') ~ " (got '"
+            ~ livekit_log_level ~ "').")
+             if livekit_log_level not in __livekit_log_levels else ''
+         ] | select | list }}
+  when: livekit_enabled | bool
+  tags:
+    - always
+
+- name: Main | Validate the listener, media and room settings
+  ansible.builtin.assert:
+    that:
+      - __livekit_errors | length == 0
+    fail_msg: '{{ __livekit_errors | join(" ") }}'
+    quiet: true
+  vars:
+    # Ports from 1 to 65535; the optional ones take 0 for off
+    __livekit_ports: >-
+      {{ {'livekit_port': livekit_port | string,
+          'livekit_rtc_port_range_start': livekit_rtc_port_range_start | string,
+          'livekit_rtc_port_range_end': livekit_rtc_port_range_end | string,
+          'livekit_prometheus_port': livekit_prometheus_port | string} | dict2items }}
+    __livekit_optional_ports: >-
+      {{ {'livekit_rtc_tcp_port': livekit_rtc_tcp_port | string,
+          'livekit_rtc_udp_port': livekit_rtc_udp_port | string} | dict2items }}
+    __livekit_errors: >-
+      {{ ([
+           ('livekit_bind_addresses must be a non-empty list of IPv4 or IPv6 addresses (got '
+            ~ livekit_bind_addresses | to_json ~ ').')
+             if not (livekit_bind_addresses is sequence and livekit_bind_addresses is not mapping
+                     and livekit_bind_addresses is not string and livekit_bind_addresses | length > 0
+                     and livekit_bind_addresses | reject('string') | list | length == 0
+                     and livekit_bind_addresses | reject('match', __livekit_ip_pattern) | list | length == 0)
+             else '',
+           ("livekit_rtc_node_ip must be empty or an IP address (got '" ~ livekit_rtc_node_ip ~ "').")
+             if not (livekit_rtc_node_ip is string
+                     and (livekit_rtc_node_ip | length == 0 or livekit_rtc_node_ip is match(__livekit_ip_pattern)))
+             else '',
+           ('livekit_rtc_port_range_start must be lower than livekit_rtc_port_range_end (got '
+            ~ livekit_rtc_port_range_start ~ ' and ' ~ livekit_rtc_port_range_end ~ ').')
+             if livekit_rtc_udp_port | int == 0
+                and livekit_rtc_port_range_start | int >= livekit_rtc_port_range_end | int else '',
+           ("livekit_room_empty_timeout and livekit_room_departure_timeout must be numbers of seconds (got '"
+            ~ livekit_room_empty_timeout ~ "' and '" ~ livekit_room_departure_timeout ~ "').")
+             if not (livekit_room_empty_timeout | string is match('^[0-9]+\Z')
+                     and livekit_room_departure_timeout | string is match('^[0-9]+\Z')) else ''
+         ]
+         + (__livekit_ports | rejectattr('value', 'match', __livekit_port_pattern) | map(attribute='key')
+            | map('regex_replace', '^(.*)$', '\1 must be a port number from 1 to 65535.') | list)
+         + (__livekit_optional_ports | rejectattr('value', 'match', __livekit_port_or_zero_pattern)
+            | map(attribute='key')
+            | map('regex_replace', '^(.*)$', '\1 must be 0 (off) or a port number from 1 to 65535.') | list))
+         | select | list }}
+  when: livekit_enabled | bool
+  tags:
+    - always
+
+- name: Main | Validate the TURN settings
+  ansible.builtin.assert:
+    that:
+      - __livekit_errors | length == 0
+    fail_msg: '{{ __livekit_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __livekit_turn_ports: >-
+      {{ [livekit_turn_udp_port | string, livekit_turn_tls_port | string,
+          livekit_turn_relay_range_start | string, livekit_turn_relay_range_end | string] }}
+    __livekit_errors: >-
+      {{ ([] if not livekit_turn_enabled | bool else [
+           ('livekit_turn_udp_port, livekit_turn_tls_port, livekit_turn_relay_range_start and '
+            ~ 'livekit_turn_relay_range_end must be port numbers up to 65535 (0 turns the UDP or TLS port off).')
+             if __livekit_turn_ports | reject('match', __livekit_port_or_zero_pattern) | list | length > 0
+             else '',
+           'TURN needs livekit_turn_udp_port or livekit_turn_tls_port.'
+             if livekit_turn_udp_port | int == 0 and livekit_turn_tls_port | int == 0 else '',
+           ('livekit_turn_relay_range_start must be at least 1 and lower than livekit_turn_relay_range_end (got '
+            ~ livekit_turn_relay_range_start ~ ' and ' ~ livekit_turn_relay_range_end ~ ').')
+             if not (livekit_turn_relay_range_start | int >= 1
+                     and livekit_turn_relay_range_start | int < livekit_turn_relay_range_end | int) else '',
+           ("livekit_turn_domain must be empty or a host name with at least one dot (got "
+            ~ livekit_turn_domain | to_json ~ ").")
+             if not (livekit_turn_domain is string
+                     and (livekit_turn_domain | length == 0 or livekit_turn_domain is match(__livekit_domain_pattern)))
+             else '',
+           "TURN over TLS needs livekit_turn_domain, the host name in the certificate."
+             if livekit_turn_tls_port | int > 0
+                and livekit_turn_domain is string and livekit_turn_domain | length == 0
+             else '',
+           ('TURN over TLS needs livekit_turn_cert_file and livekit_turn_key_file (absolute paths without '
+            ~ "spaces or '%'), or livekit_turn_external_tls for TLS terminated by a proxy in front.")
+             if __livekit_turn_tls_local | bool
+                and not (livekit_turn_cert_file is string and livekit_turn_cert_file is match('^/[^\s%]+\Z')
+                         and livekit_turn_key_file is string and livekit_turn_key_file is match('^/[^\s%]+\Z'))
+             else '',
+           ('livekit_turn_cert_file and livekit_turn_key_file stay empty with livekit_turn_external_tls: the proxy '
+            ~ 'in front holds the certificate.')
+             if livekit_turn_external_tls | bool
+                and ((livekit_turn_cert_file is not none and livekit_turn_cert_file | string | length > 0)
+                     or (livekit_turn_key_file is not none and livekit_turn_key_file | string | length > 0)) else '',
+           'livekit_turn_external_tls and livekit_turn_proxy_protocol need livekit_turn_tls_port.'
+             if livekit_turn_tls_port | int == 0
+                and (livekit_turn_external_tls | bool or livekit_turn_proxy_protocol | bool) else '',
+           ('livekit_turn_proxy_protocol_trusted_cidrs must be a non-empty list of networks in CIDR notation (got '
+            ~ livekit_turn_proxy_protocol_trusted_cidrs | to_json ~ ').')
+             if livekit_turn_proxy_protocol | bool
+                and not (livekit_turn_proxy_protocol_trusted_cidrs is sequence
+                         and livekit_turn_proxy_protocol_trusted_cidrs is not mapping
+                         and livekit_turn_proxy_protocol_trusted_cidrs is not string
+                         and livekit_turn_proxy_protocol_trusted_cidrs | length > 0
+                         and livekit_turn_proxy_protocol_trusted_cidrs | reject('string') | list | length == 0
+                         and livekit_turn_proxy_protocol_trusted_cidrs
+                             | reject('match', __livekit_cidr_pattern) | list | length == 0) else ''
+         ]) | select | list }}
+  when: livekit_enabled | bool
+  tags:
+    - always
+
+# Each protocol has its own port space: a TCP and a UDP listener may share
+# a number
+- name: Main | Validate that the ports and port ranges do not overlap
+  ansible.builtin.assert:
+    that:
+      - __livekit_errors | trim | length == 0
+    fail_msg: "{{ __livekit_errors | regex_replace('\\s+', ' ') | trim }}"
+    quiet: true
+  vars:
+    __livekit_errors: >-
+      {% for proto, ports in [('TCP', __livekit_tcp_ports), ('UDP', __livekit_udp_ports)] %}
+      {% for a in ports %}
+      {% for b in ports[loop.index:] %}
+      {% if a.start <= b.end and b.start <= a.end %}
+      {{ proto }} ports of {{ a.name }} ({{ a.start }}{{ '-' ~ a.end if a.end != a.start else '' }})
+      and {{ b.name }} ({{ b.start }}{{ '-' ~ b.end if b.end != b.start else '' }}) overlap.
+      {% endif %}
+      {% endfor %}
+      {% endfor %}
+      {% endfor %}
+  when: livekit_enabled | bool
+  tags:
+    - always
+
+# The loop runs over the indexes and the label and the messages name the
+# index only, so neither shows a secret (not even a name and secret given
+# the wrong way round) and the failure message stays visible
+- name: Main | Validate the API keys
+  ansible.builtin.assert:
+    that:
+      - __livekit_errors | length == 0
+    fail_msg: 'livekit_keys entry {{ __livekit_index }}: {{ __livekit_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __livekit_entry: '{{ livekit_keys[__livekit_index] }}'
+    __livekit_errors: >-
+      {{ (['is not a mapping with name and secret.'] if __livekit_entry is not mapping else [
+           ('has unknown keys: ' ~ (__livekit_entry | list | difference(['name', 'secret']) | join(', '))
+            ~ '. Known keys: name, secret.')
+             if __livekit_entry | list | difference(['name', 'secret']) | length > 0 else '',
+           'name must be up to 64 characters of letters, digits and . _ -.'
+             if not (__livekit_entry.name | default('') is string
+                     and __livekit_entry.name | default('') is match('^[A-Za-z0-9._-]{1,64}\Z')) else '',
+           'name appears more than once in livekit_keys.'
+             if livekit_keys | select('mapping') | map(attribute='name', default='')
+                | select('equalto', __livekit_entry.name | default('')) | list | length > 1 else '',
+           'secret must be set (from the vault) and have at least 32 characters without line breaks.'
+             if not (__livekit_entry.secret | default('') is string
+                     and __livekit_entry.secret | default('') | length >= 32
+                     and __livekit_entry.secret | default('') is not search('[\r\n]')) else ''
+         ]) | select | list }}
+  loop: >-
+    {{ range(livekit_keys | length if __livekit_keys_is_list | bool else 0) | list }}
+  loop_control:
+    loop_var: __livekit_index
+    label: 'livekit_keys entry {{ __livekit_index }}'
+  when:
+    - livekit_enabled | bool
+    - __livekit_keys_is_list | bool
+  tags:
+    - always
+
+# The messages on livekit_webhook_urls and livekit_webhook_api_key do not
+# show the values, nor the key names: a webhook URL may carry a token, and
+# a key or a key name could be a secret given by mistake
+- name: Main | Validate the keys, webhooks and extra configuration
+  ansible.builtin.assert:
+    that:
+      - __livekit_errors | length == 0
+    fail_msg: '{{ __livekit_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __livekit_key_names: >-
+      {{ livekit_keys | select('mapping') | map(attribute='name', default='') | list
+         if __livekit_keys_is_list | bool else [] }}
+    # Settings of the role in livekit_config_extra: 'section.key (variable);'
+    __livekit_extra_reserved: >-
+      {% if livekit_config_extra is mapping %}{% for r in __livekit_reserved_config %}{%
+      set scope = livekit_config_extra if r.section | length == 0
+                  else livekit_config_extra.get(r.section, {}) %}{%
+      if scope is mapping and r.key in scope %} {{ (r.section ~ '.' if r.section | length > 0 else '')
+      ~ r.key ~ ' (' ~ r.variable ~ ');' }}{% endif %}{% endfor %}{% endif %}
+    __livekit_extra_not_mapping: >-
+      {{ [] if livekit_config_extra is not mapping
+         else livekit_config_extra | dict2items | selectattr('key', 'in', __livekit_config_sections)
+              | rejectattr('value', 'mapping') | map(attribute='key') | list }}
+    __livekit_webhook_urls_is_list: >-
+      {{ livekit_webhook_urls is sequence and livekit_webhook_urls is not mapping
+         and livekit_webhook_urls is not string }}
+    __livekit_errors: >-
+      {{ [
+           'livekit_keys must be a non-empty list of keys with name and secret (from the vault).'
+             if not (__livekit_keys_is_list | bool and livekit_keys | length > 0) else '',
+           'livekit_webhook_urls must be a list of http(s) URLs.'
+             if not (__livekit_webhook_urls_is_list | bool
+                     and livekit_webhook_urls | reject('string') | list | length == 0
+                     and livekit_webhook_urls | reject('match', '^https?://[^\s/]+(/\S*)?\Z') | list | length == 0)
+             else '',
+           'livekit_webhook_api_key must name one of the keys in livekit_keys when livekit_webhook_urls is set.'
+             if __livekit_webhook_urls_is_list | bool and livekit_webhook_urls | length > 0
+                and livekit_webhook_api_key not in __livekit_key_names else '',
+           'livekit_config_extra must be a mapping.' if livekit_config_extra is not mapping else '',
+           ('livekit_config_extra must not set settings of the role; use the role variables instead: '
+            ~ __livekit_extra_reserved | default('', true) | trim | regex_replace(';$', '') ~ '.')
+             if __livekit_extra_reserved | default('', true) | trim | length > 0 else '',
+           ('livekit_config_extra must give ' ~ __livekit_extra_not_mapping | join(', ')
+            ~ ' as mappings: the role writes them as sections.')
+             if __livekit_extra_not_mapping | length > 0 else ''
+         ] | select | list }}
+  when: livekit_enabled | bool
+  tags:
+    - always
+
+# systemd reads the certificate and the key at the start of the unit and
+# refuses to start without them. The check runs before any change, so a
+# failure leaves no restart pending; it follows symbolic links such as
+# those of certbot. A check run on a new host may not have them yet (the
+# certificate role has not run).
+- name: Main | Check the TURN certificate and key
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: true
+    get_checksum: false
+  loop:
+    - '{{ livekit_turn_cert_file }}'
+    - '{{ livekit_turn_key_file }}'
+  register: __livekit_turn_tls_files
+  when:
+    - livekit_enabled | bool
+    - __livekit_turn_tls_local | bool
+  tags:
+    - always
+
+# A regular file after following links: a directory or a dangling link
+# fails here instead of at the start of the unit
+- name: Main | Assert the TURN certificate and key are files
+  ansible.builtin.assert:
+    that:
+      - __livekit_turn_tls_missing | length == 0
+    fail_msg: >-
+      TURN over TLS needs the certificate and the key as files before LiveKit starts; missing or not a
+      regular file: {{ __livekit_turn_tls_missing | join(', ') }}.
+      Issue the certificate first (marcstraube.server.certbot or marcstraube.common.pki).
+    quiet: true
+  vars:
+    __livekit_turn_tls_missing: >-
+      {{ __livekit_turn_tls_files.results | rejectattr('stat.isreg', 'defined') | map(attribute='item') | list
+         + (__livekit_turn_tls_files.results | selectattr('stat.isreg', 'defined')
+            | rejectattr('stat.isreg') | map(attribute='item') | list) }}
+  when:
+    - livekit_enabled | bool
+    - __livekit_turn_tls_local | bool
+    - not ansible_check_mode
+  tags:
+    - always
+
+- name: Main | Import install tasks
+  ansible.builtin.import_tasks: install.yml
+  when: livekit_enabled | bool
+  tags:
+    - livekit
+    - livekit:install
+
+- name: Main | Import configure tasks
+  ansible.builtin.import_tasks: configure.yml
+  when: livekit_enabled | bool
+  tags:
+    - livekit
+    - livekit:configure
+
+- name: Main | Import service tasks
+  ansible.builtin.import_tasks: service.yml
+  when: livekit_enabled | bool
+  tags:
+    - livekit
+    - livekit:service

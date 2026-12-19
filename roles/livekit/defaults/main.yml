@@ -1,0 +1,212 @@
+---
+#
+# Role Control
+#
+
+# Enable the livekit role
+livekit_enabled: false
+
+# Enable and start the livekit service
+livekit_service_enabled: true
+
+#
+# Installation
+#
+
+# Install method:
+#   'binary' - Release archive of LiveKit from GitHub, pinned in
+#              livekit_version and checked against livekit_checksum (all
+#              platforms, default).
+#   'aur'    - AUR package livekit, built from source on the host (go and
+#              mage as make dependencies), Arch Linux on x86_64 only.
+#              Updates with the system upgrade through the AUR helper, on
+#              the schedule of the package maintainer; livekit_version and
+#              livekit_checksum are ignored.
+livekit_install_method: 'binary'
+
+# Base URL of the release downloads of the binary method; the role fetches
+# <url>/v<version>/livekit_<version>_linux_<arch>.tar.gz. Set it to a
+# mirror that keeps the upstream layout.
+livekit_download_url: 'https://github.com/livekit/livekit/releases/download'
+
+# LiveKit release of the binary method. The default is bumped by the
+# update-livekit-version workflow together with livekit_checksum. For a
+# security release before the bump, set both variables in the inventory.
+livekit_version: '1.14.1'
+
+# SHA-256 checksums of the release archive livekit_<version>_linux_<arch>.tar.gz
+# from checksums.txt of the release, per architecture ('sha256:<hash>')
+livekit_checksum:
+  amd64: 'sha256:29343c0fec9fd0ef87e68fd339eb7aae4b8c9c22217db7b5695bb0290f91eb54'
+  arm64: 'sha256:b1c0e69aee187f43b31bf819abd269458a1d592cea10a6b2e7b839739740d21b'
+
+#
+# API Keys
+#
+# Every application that creates rooms or hands out access tokens signs
+# them with one of these keys. Name and secret come from the vault; the
+# secret needs at least 32 characters (e.g. `openssl rand -base64 33`).
+# Example:
+#   livekit_keys:
+#     - name: 'matrix'
+#       secret: '{{ vault_livekit_matrix_secret }}'
+#     - name: 'foundryvtt'
+#       secret: '{{ vault_livekit_foundryvtt_secret }}'
+
+# API keys (list of name and secret)
+livekit_keys: []
+
+#
+# Signaling
+#
+# HTTP and WebSocket listener of the server API and the client signaling,
+# without TLS: a TLS reverse proxy in front of it serves it to the clients.
+
+# Port of the signaling listener (port)
+livekit_port: 7880
+
+# Addresses of the signaling listener (bind_addresses). Only the signaling
+# and the metrics port follow them; the media ports listen on all
+# addresses.
+livekit_bind_addresses:
+  - '127.0.0.1'
+
+#
+# Media (WebRTC)
+#
+
+# TCP port of ICE over TCP for clients without UDP (rtc.tcp_port); 0
+# turns it off
+livekit_rtc_tcp_port: 7881
+
+# UDP port range of the media connections, one port per connection
+# (rtc.port_range_start, rtc.port_range_end)
+livekit_rtc_port_range_start: 50000
+livekit_rtc_port_range_end: 60000
+
+# Single UDP port for all media connections (rtc.udp_port, UDP mux). A port
+# other than 0 replaces the port range.
+livekit_rtc_udp_port: 0
+
+# Find the public address of the host through STUN and announce it to the
+# clients (rtc.use_external_ip); for hosts behind 1:1 NAT
+livekit_rtc_use_external_ip: false
+
+# Address announced to the clients instead of the address of the
+# interface (rtc.node_ip); ignored while livekit_rtc_use_external_ip is
+# true. Empty: the address of the host.
+livekit_rtc_node_ip: ''
+
+#
+# TURN
+#
+# Embedded TURN server for clients behind firewalls that block the media
+# ports.
+
+# Enable the embedded TURN server (turn.enabled)
+livekit_turn_enabled: false
+
+# Host name of the TURN server, the name in its certificate (turn.domain);
+# required for TURN over TLS, otherwise empty or a host name
+livekit_turn_domain: ''
+
+# UDP port of TURN (turn.udp_port); 0 turns TURN over UDP off
+livekit_turn_udp_port: 3478
+
+# TCP port of TURN over TLS (turn.tls_port); 0 turns TURN over TLS off.
+# LiveKit announces TURN over TLS on port 443 to the clients: use 443, or
+# another port behind a proxy on 443 (livekit_turn_external_tls)
+livekit_turn_tls_port: 0
+
+# Certificate and key of TURN over TLS (full chain and private key in PEM),
+# e.g. from marcstraube.server.certbot or marcstraube.common.pki. systemd
+# hands them to LiveKit at the start, so they may stay readable for root
+# only. Leave both empty with livekit_turn_external_tls.
+livekit_turn_cert_file: ''
+livekit_turn_key_file: ''
+
+# A TCP proxy on port 443 in front terminates TLS; LiveKit takes TURN
+# unencrypted on livekit_turn_tls_port (turn.external_tls)
+livekit_turn_external_tls: false
+
+# The proxy in front of the TLS port sends a PROXY protocol header with the
+# client address; connections without it are rejected
+# (turn.proxy_protocol)
+livekit_turn_proxy_protocol: false
+
+# Proxies whose PROXY protocol header LiveKit accepts
+# (turn.proxy_protocol_trusted_cidrs)
+livekit_turn_proxy_protocol_trusted_cidrs:
+  - '127.0.0.0/8'
+  - '::1/128'
+
+# UDP port range of the relayed connections (turn.relay_range_start,
+# turn.relay_range_end)
+livekit_turn_relay_range_start: 30000
+livekit_turn_relay_range_end: 40000
+
+#
+# Rooms
+#
+
+# Create a room when the first participant joins with a token for it
+# (room.auto_create)
+livekit_room_auto_create: true
+
+# Seconds a room without any participant stays open after its creation
+# (room.empty_timeout)
+livekit_room_empty_timeout: 300
+
+# Seconds a room stays open after the last participant left
+# (room.departure_timeout)
+livekit_room_departure_timeout: 20
+
+#
+# Webhooks
+#
+
+# URLs LiveKit posts room events to (webhook.urls)
+livekit_webhook_urls: []
+
+# Name of the key of livekit_keys that signs the webhooks
+# (webhook.api_key); required with livekit_webhook_urls
+livekit_webhook_api_key: ''
+
+#
+# Metrics
+#
+
+# Serve Prometheus metrics on livekit_prometheus_port of
+# livekit_bind_addresses (prometheus.port); without authentication unless
+# livekit_config_extra sets prometheus.username and prometheus.password
+livekit_prometheus_enabled: false
+
+# Port of the metrics listener
+livekit_prometheus_port: 6789
+
+#
+# Logging
+#
+
+# Log level: debug, info, warn or error (logging.level)
+livekit_log_level: 'info'
+
+#
+# Service
+#
+
+# Seconds a stop or restart waits for the participants to leave before
+# systemd ends LiveKit (TimeoutStopSec); the clients of the remaining
+# participants try to reconnect while it starts again.
+livekit_stop_timeout: 60
+
+#
+# Extra Configuration
+#
+
+# Further settings of config.yaml, merged recursively over the settings of
+# the role (e.g. {'rtc': {'ips': {'includes': ['192.0.2.0/24']}}}). LiveKit
+# refuses to start on an unknown key. The settings with a role variable
+# (keys, key_file, port, bind_addresses, rtc.tcp_port, turn.udp_port, ...)
+# stay with the role; the run names the variable to use instead.
+livekit_config_extra: {}

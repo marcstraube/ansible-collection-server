@@ -1,0 +1,38 @@
+---
+# Writes config.yaml and the key file. LiveKit has no command that checks a
+# configuration: the start in service.yml does, and the role keeps every key
+# it writes to the schema of the installed release.
+
+- name: Configure | Configuration directory
+  ansible.builtin.file:
+    path: '{{ __livekit_config_dir }}'
+    state: directory
+    owner: root
+    group: '{{ __livekit_group }}'
+    mode: '0750'
+
+# livekit_config_extra may carry secrets of upstream settings (a Redis or
+# metrics password), also on the side of the old file when they are
+# removed: the task never shows a diff
+- name: Configure | Deploy config.yaml
+  ansible.builtin.template:
+    src: config.yaml.j2
+    dest: '{{ __livekit_config_file }}'
+    owner: root
+    group: '{{ __livekit_group }}'
+    mode: '0640'
+  diff: false
+  notify: Restart LiveKit
+
+# systemd copies the file into the credentials directory of the unit at
+# every start, owned by the service user and without access for others;
+# the file itself stays readable for root only
+- name: Configure | Deploy the key file
+  ansible.builtin.template:
+    src: keys.yaml.j2
+    dest: '{{ __livekit_keys_file }}'
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  notify: Restart LiveKit
