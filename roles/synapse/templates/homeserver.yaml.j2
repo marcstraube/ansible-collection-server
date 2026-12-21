@@ -1,0 +1,7 @@
+{{ ansible_managed | comment }}
+#
+# Synapse configuration of marcstraube.server.synapse. Settings the role
+# has no variable for go to synapse_config_extra; the secrets live in files
+# of their own (the *_path options).
+
+{{ __synapse_config | to_nice_yaml(indent=2, sort_keys=false) }}

@@ -1,0 +1,629 @@
+---
+- name: Main | Load OS-specific variables
+  ansible.builtin.include_vars: '{{ item }}'
+  with_first_found:
+    - files:
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}.yml'
+      paths:
+        - 'vars'
+  tags:
+    - always
+
+# Every validation collects one message per failed check, so a run names
+# exactly what is wrong. The checks run before any change; no message shows
+# the value of a secret.
+- name: Main | Validate the installation settings
+  ansible.builtin.assert:
+    that:
+      - __synapse_errors | length == 0
+    fail_msg: '{{ __synapse_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __synapse_errors: >-
+      {{ [
+           ("synapse_install_method must be 'package' or 'container' (got '" ~ synapse_install_method ~ "').")
+             if synapse_install_method not in ['package', 'container'] else '',
+           ("synapse_version must be a release version such as '1.167.1' (got '" ~ synapse_version ~ "').")
+             if not (synapse_version is string and synapse_version is match('^[0-9]+\.[0-9]+\.[0-9]+\Z')) else '',
+           ('synapse_version ' ~ synapse_version ~ ' is older than ' ~ __synapse_min_version
+            ~ ', the oldest release the role supports.')
+             if synapse_version is string and synapse_version is match('^[0-9]+\.[0-9]+\.[0-9]+\Z')
+                and synapse_version is version(__synapse_min_version, '<') else '',
+           ("synapse_packages_state must be 'present' or 'latest' (got '" ~ synapse_packages_state ~ "').")
+             if synapse_packages_state not in ['present', 'latest'] else '',
+           ("synapse_podman_pull_policy must be 'missing', 'always' or 'never' (got '"
+            ~ synapse_podman_pull_policy ~ "').")
+             if synapse_podman_pull_policy not in ['missing', 'always', 'never'] else '',
+           'synapse_podman_extra_args must be a list of strings without line breaks.'
+             if not (synapse_podman_extra_args is sequence and synapse_podman_extra_args is not string
+                     and synapse_podman_extra_args is not mapping
+                     and synapse_podman_extra_args | reject('string') | list | length == 0
+                     and synapse_podman_extra_args | select('search', '[\r\n]') | list | length == 0) else '',
+           ("synapse_subid_start and synapse_subid_count must be numbers of at least 1 (got '"
+            ~ synapse_subid_start ~ "' and '" ~ synapse_subid_count ~ "').")
+             if not (synapse_subid_start | string is match('^[1-9][0-9]*\Z')
+                     and synapse_subid_count | string is match('^[1-9][0-9]*\Z')) else '',
+           ("synapse_ready_timeout must be a number of seconds of at least 1 (got '" ~ synapse_ready_timeout ~ "').")
+             if not synapse_ready_timeout | string is match('^[1-9][0-9]*\Z') else '',
+           ("synapse_log_level must be one of " ~ __synapse_log_levels | join(', ') ~ " (got '"
+            ~ synapse_log_level ~ "').")
+             if synapse_log_level not in __synapse_log_levels else ''
+         ] | select | list }}
+  when: synapse_enabled | bool
+  tags:
+    - always
+
+# A mapping selects the minimum by '<os_family>-<major>', then
+# '<os_family>'. A host without a matching key fails here, before any
+# change, so a platform left out of the mapping cannot pass unchecked.
+- name: Main | Select the minimum package version for this platform
+  ansible.builtin.set_fact:
+    __synapse_minimum: >-
+      {{ (synapse_packages_minimum[__synapse_minimum_key] if __synapse_minimum_key | length > 0 else '')
+         if synapse_packages_minimum is mapping
+         else synapse_packages_minimum }}
+    __synapse_minimum_key_found: '{{ synapse_packages_minimum is not mapping or __synapse_minimum_key | length > 0 }}'
+  vars:
+    __synapse_minimum_key: >-
+      {{ ([ansible_facts['os_family'] ~ '-' ~ ansible_facts['distribution_major_version'],
+           ansible_facts['os_family']]
+          | select('in', synapse_packages_minimum) | list + [''])
+         | first
+         if synapse_packages_minimum is mapping
+         else '' }}
+  when:
+    - synapse_enabled | bool
+    - synapse_packages_minimum is string or synapse_packages_minimum is mapping
+  tags:
+    - always
+
+# The value reaches dpkg and vercmp as an argument; only characters of a
+# package version are accepted. The container method has no package.
+- name: Main | Validate the minimum package version for this platform
+  ansible.builtin.assert:
+    that:
+      - synapse_packages_minimum is string or synapse_packages_minimum is mapping
+      - __synapse_minimum_key_found | bool
+      - __synapse_minimum | string is match('^[0-9A-Za-z.+~:_-]*\Z')
+      - __synapse_minimum | length == 0 or __synapse_install_method == 'package'
+    fail_msg: >-
+      {{ 'synapse_packages_minimum must be a version string, e.g. 1.167.1, or a mapping per platform'
+         if not (synapse_packages_minimum is string or synapse_packages_minimum is mapping)
+         else (('synapse_packages_minimum has no key for this host (expected '
+                ~ ansible_facts['os_family'] ~ '-' ~ ansible_facts['distribution_major_version']
+                ~ ' or ' ~ ansible_facts['os_family'] ~ ').')
+               if not (__synapse_minimum_key_found | bool)
+               else (('synapse_packages_minimum ' ~ __synapse_minimum ~ ' is not a package version.')
+                     if __synapse_minimum | string is not match('^[0-9A-Za-z.+~:_-]*\Z')
+                     else ('synapse_packages_minimum applies to the package method; this host runs the '
+                           ~ 'container method (synapse_version).'))) }}
+    quiet: true
+  when: synapse_enabled | bool
+  tags:
+    - always
+
+- name: Main | Validate the backup and restore settings
+  ansible.builtin.assert:
+    that:
+      - __synapse_errors | length == 0
+    fail_msg: '{{ __synapse_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __synapse_errors: >-
+      {{ [
+           'synapse_backup_enabled, synapse_backup_stop_service and synapse_backup_timer_enabled must be true or false.'
+             if [synapse_backup_enabled, synapse_backup_stop_service, synapse_backup_timer_enabled]
+                | reject('boolean') | list | length > 0 else '',
+           ("synapse_backup_dir must be an absolute path outside the data directory (got "
+            ~ synapse_backup_dir | to_json ~ ').')
+             if not (synapse_backup_dir is string and synapse_backup_dir is match('^/[^\s]*[^/\s]\Z')
+                     and not (synapse_backup_dir ~ '/').startswith(__synapse_data_dir ~ '/')
+                     and not (__synapse_data_dir ~ '/').startswith(synapse_backup_dir ~ '/')) else '',
+           ("synapse_backup_keep and synapse_backup_update_keep must be numbers of at least 1 (got '"
+            ~ synapse_backup_keep ~ "' and '" ~ synapse_backup_update_keep ~ "').")
+             if not (synapse_backup_keep | string is match('^[1-9][0-9]*\Z')
+                     and synapse_backup_update_keep | string is match('^[1-9][0-9]*\Z')) else '',
+           ("synapse_backup_on_calendar must be a systemd OnCalendar expression (got "
+            ~ synapse_backup_on_calendar | to_json ~ ').')
+             if not (synapse_backup_on_calendar is string
+                     and synapse_backup_on_calendar is match('^[A-Za-z0-9 :*,./~-]+\Z')) else '',
+           ("synapse_update_restore must be empty or the name of a backup set such as "
+            ~ "'synapse-1.167.0-20261219T120000' (got " ~ synapse_update_restore | to_json ~ ').')
+             if not (synapse_update_restore is string
+                     and (synapse_update_restore | length == 0
+                          or synapse_update_restore is match(__synapse_set_pattern))) else '',
+           'synapse_update_restore needs synapse_backup_enabled: the restore takes a fresh set first.'
+             if synapse_update_restore | default('') | length > 0
+                and synapse_backup_enabled is boolean and not synapse_backup_enabled else ''
+         ] | select | list }}
+  when: synapse_enabled | bool
+  tags:
+    - always
+
+- name: Main | Validate the server and listener settings
+  ansible.builtin.assert:
+    that:
+      - __synapse_errors | length == 0
+    fail_msg: '{{ __synapse_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __synapse_errors: >-
+      {{ [
+           ('synapse_server_name must be set to a host name with an optional port, such as '
+            ~ "'example.com' (got " ~ synapse_server_name | to_json ~ ').')
+             if not (synapse_server_name is string and synapse_server_name is match(__synapse_server_name_pattern))
+             else '',
+           ("synapse_public_baseurl must be the https URL of the client API, such as "
+            ~ "'https://matrix.example.com/' (got " ~ synapse_public_baseurl | to_json ~ ').')
+             if not (synapse_public_baseurl is string
+                     and synapse_public_baseurl
+                         is match('^https://' ~ __synapse_host_pattern ~ '(?::[0-9]{1,5})?(/[^\s?#]*)?\Z'))
+             else '',
+           'synapse_report_stats must be true or false.' if synapse_report_stats is not boolean else '',
+           'synapse_port must be a port number from 1 to 65535.'
+             if synapse_port | string is not match(__synapse_port_pattern) else '',
+           ('synapse_bind_addresses must be a non-empty list of IPv4 or IPv6 addresses (got '
+            ~ synapse_bind_addresses | to_json ~ ').')
+             if not (synapse_bind_addresses is sequence and synapse_bind_addresses is not mapping
+                     and synapse_bind_addresses is not string and synapse_bind_addresses | length > 0
+                     and synapse_bind_addresses | reject('string') | list | length == 0
+                     and synapse_bind_addresses | reject('match', __synapse_ip_pattern) | list | length == 0)
+             else ''
+         ] | select | list }}
+  when: synapse_enabled | bool
+  tags:
+    - always
+
+# The password is never shown, not even its length
+- name: Main | Validate the database settings
+  ansible.builtin.assert:
+    that:
+      - __synapse_errors | length == 0
+    fail_msg: '{{ __synapse_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __synapse_errors: >-  # pragma: allowlist secret
+      {{ ([
+           ("synapse_db_type must be 'postgresql' or 'sqlite' (got '" ~ synapse_db_type ~ "').")
+             if synapse_db_type not in ['postgresql', 'sqlite'] else ''
+         ]
+         + ([] if synapse_db_type != 'postgresql' else [
+           ("synapse_db_host must be a host name or an IP address (got " ~ synapse_db_host | to_json ~ ').')
+             if not (synapse_db_host is string and synapse_db_host is match('^[A-Za-z0-9.:_-]+\Z')) else '',
+           'synapse_db_port must be a port number from 1 to 65535.'
+             if synapse_db_port | string is not match(__synapse_port_pattern) else '',
+           ("synapse_db_name and synapse_db_user must be PostgreSQL names of letters, digits and _ (got "
+            ~ synapse_db_name | to_json ~ ' and ' ~ synapse_db_user | to_json ~ ').')
+             if not (synapse_db_name is string and synapse_db_name is match('^[A-Za-z_][A-Za-z0-9_]{0,62}\Z')
+                     and synapse_db_user is string and synapse_db_user is match('^[A-Za-z_][A-Za-z0-9_]{0,62}\Z'))
+             else '',
+           'synapse_db_password must be set (from the vault), a single line without leading or trailing spaces.'
+             if not (synapse_db_password is string and synapse_db_password | length > 0
+                     and synapse_db_password is not search('[\r\n]')
+                     and synapse_db_password == synapse_db_password | trim) else '',
+           'synapse_db_tls and synapse_db_create must be true or false.'
+             if synapse_db_tls is not boolean or synapse_db_create is not boolean else '',
+           ("synapse_db_tls_ca_file must be the absolute path of the CA certificate with synapse_db_tls (got "
+            ~ synapse_db_tls_ca_file | to_json ~ ').')
+             if synapse_db_tls is boolean and synapse_db_tls
+                and not (synapse_db_tls_ca_file is string and synapse_db_tls_ca_file is match('^/[^\s:,]+\Z'))
+             else '',
+           ("synapse_db_cp_min and synapse_db_cp_max must be numbers with 1 <= cp_min <= cp_max (got '"
+            ~ synapse_db_cp_min ~ "' and '" ~ synapse_db_cp_max ~ "').")
+             if not (synapse_db_cp_min | string is match('^[1-9][0-9]*\Z')
+                     and synapse_db_cp_max | string is match('^[1-9][0-9]*\Z')
+                     and synapse_db_cp_min | int <= synapse_db_cp_max | int) else '',
+           ("synapse_db_service must be empty or the name of a .service unit (got "
+            ~ synapse_db_service | to_json ~ ').')
+             if not (synapse_db_service is string
+                     and (synapse_db_service | length == 0
+                          or synapse_db_service is match('^[A-Za-z0-9@._-]+\.service\Z')))
+             else ''
+         ])) | select | list }}
+  when: synapse_enabled | bool
+  tags:
+    - always
+
+# A unix socket and the loopback interface never leave the host
+- name: Main | Warn about a database connection without TLS over the network
+  ansible.builtin.debug:
+    msg: >-
+      synapse_db_tls is false: the connection to the database server
+      '{{ synapse_db_host }}' is not encrypted, the password and every query
+      of Synapse may cross the network in cleartext. Reach it only over a
+      private network or WireGuard, or enable synapse_db_tls.
+  when:
+    - synapse_enabled | bool
+    - synapse_db_type == 'postgresql'
+    - not synapse_db_tls | bool
+    - not __synapse_db_local | bool
+    - synapse_db_host is not match('^127\.[0-9]+\.[0-9]+\.[0-9]+$')
+  tags:
+    - always
+
+# The listener speaks plain HTTP and trusts X-Forwarded-For
+- name: Main | Warn about a listener beyond the loopback interface
+  ansible.builtin.debug:
+    msg: >-
+      synapse_bind_addresses {{ __synapse_public_binds | join(', ') }}: the
+      listener on port {{ synapse_port }} speaks plain HTTP and takes the client
+      address from X-Forwarded-For, which any client that reaches it can set
+      (logs, rate limits). Reach it only from the reverse proxy over a private
+      network or WireGuard, and restrict the port in the firewall.
+  vars:
+    __synapse_public_binds: >-
+      {{ synapse_bind_addresses | reject('match', '^(127\.[0-9]+\.[0-9]+\.[0-9]+|::1)\Z') | list }}
+  when:
+    - synapse_enabled | bool
+    - synapse_bind_addresses is sequence and synapse_bind_addresses is not string
+    - __synapse_public_binds | length > 0
+  tags:
+    - always
+
+- name: Main | Validate the secrets
+  ansible.builtin.assert:
+    that:
+      - __synapse_errors | length == 0
+    fail_msg: '{{ __synapse_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __synapse_errors: >-
+      {{ __synapse_secrets
+         | rejectattr('value', 'equalto', '')
+         | rejectattr('value', 'match', '^[^\s]{16,}\Z')
+         | map(attribute='variable')
+         | map('regex_replace', '^(.*)$',
+               '\1 must be empty or a single word of at least 16 characters without spaces or line breaks'
+               ~ ' (from the vault).')
+         | list }}
+  when: synapse_enabled | bool
+  tags:
+    - always
+
+- name: Main | Validate the federation, discovery and MatrixRTC settings
+  ansible.builtin.assert:
+    that:
+      - __synapse_errors | length == 0
+    fail_msg: '{{ __synapse_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __synapse_errors: >-
+      {{ [
+           'synapse_federation_enabled, synapse_serve_server_wellknown and '
+           ~ 'synapse_matrix_rtc_advertise_msc4195_stable must be true or false.'
+             if [synapse_federation_enabled, synapse_serve_server_wellknown,
+                 synapse_matrix_rtc_advertise_msc4195_stable] | reject('boolean') | list | length > 0 else '',
+           ('synapse_federation_domain_whitelist must be a list of server names (got '
+            ~ synapse_federation_domain_whitelist | to_json ~ ').')
+             if not (synapse_federation_domain_whitelist is sequence
+                     and synapse_federation_domain_whitelist is not string
+                     and synapse_federation_domain_whitelist is not mapping
+                     and synapse_federation_domain_whitelist | reject('string') | list | length == 0
+                     and synapse_federation_domain_whitelist
+                         | reject('match', __synapse_server_name_pattern) | list | length == 0) else '',
+           ('synapse_federation_domain_whitelist has no effect with synapse_federation_enabled false, '
+            ~ 'which allows no server: leave it empty.')
+             if synapse_federation_enabled is boolean and not synapse_federation_enabled
+                and synapse_federation_domain_whitelist is sequence
+                and synapse_federation_domain_whitelist | length > 0 else '',
+           'synapse_extra_well_known_client_content and synapse_experimental_features must be mappings.'
+             if synapse_extra_well_known_client_content is not mapping
+                or synapse_experimental_features is not mapping else '',
+           ("synapse_max_event_delay_duration must be empty or a duration such as '24h' or '30m' (got "
+            ~ synapse_max_event_delay_duration | to_json ~ ').')
+             if not (synapse_max_event_delay_duration | string is match('^([0-9]+(ms|s|m|h|d|w|y)?)?\Z')) else '',
+           ('synapse_rc_delayed_event_mgmt must be empty or a mapping of per_second (a number) and '
+            ~ 'burst_count (a whole number) (got ' ~ synapse_rc_delayed_event_mgmt | to_json ~ ').')
+             if not (synapse_rc_delayed_event_mgmt is mapping
+                     and (synapse_rc_delayed_event_mgmt | length == 0
+                          or (synapse_rc_delayed_event_mgmt | list | sort == ['burst_count', 'per_second']
+                              and synapse_rc_delayed_event_mgmt.per_second | string is match('^[0-9]+(\.[0-9]+)?\Z')
+                              and synapse_rc_delayed_event_mgmt.burst_count | string is match('^[0-9]+\Z'))))
+             else '',
+           'synapse_matrix_rtc_transports must be a list of transports.'
+             if not __synapse_transports_is_list | bool else ''
+         ] | select | list }}
+  when: synapse_enabled | bool
+  tags:
+    - always
+
+# The loop runs over the indexes; the messages name the index, not the URLs
+- name: Main | Validate the MatrixRTC transports
+  ansible.builtin.assert:
+    that:
+      - __synapse_errors | length == 0
+    fail_msg: 'synapse_matrix_rtc_transports entry {{ __synapse_index }}: {{ __synapse_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __synapse_entry: '{{ synapse_matrix_rtc_transports[__synapse_index] }}'
+    __synapse_errors: >-
+      {{ (['is not a mapping with type and url.'] if __synapse_entry is not mapping else [
+           ('has unknown keys: ' ~ (__synapse_entry | list | reject('in', __synapse_transport_keys) | join(', '))
+            ~ '. Known keys: ' ~ __synapse_transport_keys | join(', ') ~ '.')
+             if __synapse_entry | list | difference(__synapse_transport_keys) | length > 0 else '',
+           "type must be 'm.livekit' or 'livekit' (the deprecated type of older clients)."
+             if __synapse_entry.type | default('') not in ['m.livekit', 'livekit'] else '',
+           "needs url, the WebSocket URL of the LiveKit SFU (wss://...)."
+             if __synapse_entry.type | default('') == 'm.livekit' and __synapse_entry.url is not defined else '',
+           'needs url or livekit_service_url.'
+             if __synapse_entry.type | default('') == 'livekit' and __synapse_entry.url is not defined
+                and __synapse_entry.livekit_service_url is not defined else '',
+           'url must be a ws:// or wss:// URL.'
+             if __synapse_entry.url is defined
+                and not (__synapse_entry.url is string and __synapse_entry.url is match('^wss?://[^\s"]+\Z')) else '',
+           'livekit_service_url must be an http:// or https:// URL.'
+             if __synapse_entry.livekit_service_url is defined
+                and not (__synapse_entry.livekit_service_url is string
+                         and __synapse_entry.livekit_service_url is match('^https?://[^\s"]+\Z')) else ''
+         ]) | select | list }}
+  loop: '{{ range(synapse_matrix_rtc_transports | length if __synapse_transports_is_list | bool else 0) | list }}'
+  loop_control:
+    loop_var: __synapse_index
+    label: 'synapse_matrix_rtc_transports entry {{ __synapse_index }}'
+  when: synapse_enabled | bool
+  tags:
+    - always
+
+# The loop runs over the indexes and the label and the messages name the
+# index only, so neither shows a token (not even one given in place of the
+# id). The registration file is the entry as given: further keys pass
+# through unchecked.
+- name: Main | Validate the application services
+  ansible.builtin.assert:
+    that:
+      - __synapse_errors | length == 0
+    fail_msg: 'synapse_app_services entry {{ __synapse_index }}: {{ __synapse_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __synapse_entry: '{{ synapse_app_services[__synapse_index] }}'
+    __synapse_tokens: >-
+      {{ (synapse_app_services | select('mapping') | map(attribute='as_token', default='') | list)
+         + (synapse_app_services | select('mapping') | map(attribute='hs_token', default='') | list) }}
+    __synapse_errors: >-
+      {{ (['is not a mapping (the content of a registration file).'] if __synapse_entry is not mapping else [
+           ('misses ' ~ (__synapse_app_service_required_keys | reject('in', __synapse_entry | list) | join(', '))
+            ~ ' (url may be null).')
+             if __synapse_app_service_required_keys | reject('in', __synapse_entry | list) | list | length > 0
+             else '',
+           'id must be up to 64 characters of letters, digits and . _ - (it names the registration file).'
+             if not (__synapse_entry.id | default('') is string
+                     and __synapse_entry.id | default('') is match('^[A-Za-z0-9._-]{1,64}\Z')) else '',
+           'id appears more than once in synapse_app_services.'
+             if synapse_app_services | select('mapping') | map(attribute='id', default='')
+                | select('equalto', __synapse_entry.id | default('')) | list | length > 1 else '',
+           ('as_token and hs_token must be set (from the vault), single words of at least 16 characters, '
+            ~ 'and differ from each other and from the tokens of every other application service.')
+             if not (__synapse_entry.as_token | default('') is string
+                     and __synapse_entry.hs_token | default('') is string
+                     and __synapse_entry.as_token | default('') is match('^\S{16,}\Z')
+                     and __synapse_entry.hs_token | default('') is match('^\S{16,}\Z')
+                     and __synapse_tokens | select('equalto', __synapse_entry.as_token | default(''))
+                         | list | length == 1
+                     and __synapse_tokens | select('equalto', __synapse_entry.hs_token | default(''))
+                         | list | length == 1)
+             else '',
+           'sender_localpart must be a user name of lower-case letters, digits and . _ = - / +.'
+             if __synapse_entry.sender_localpart is defined
+                and not (__synapse_entry.sender_localpart | default('') is string
+                     and __synapse_entry.sender_localpart | default('') is match('^[a-z0-9._=/+-]{1,255}\Z')) else '',
+           'namespaces must be a mapping (users, aliases, rooms).'
+             if __synapse_entry.namespaces is defined and __synapse_entry.namespaces is not mapping else '',
+           'url must be null or an http:// or https:// URL.'
+             if __synapse_entry.url is defined and __synapse_entry.url is not none
+                and not (__synapse_entry.url is string and __synapse_entry.url is match('^https?://\S+\Z')) else ''
+         ]) | select | list }}
+  loop: '{{ range(synapse_app_services | length if __synapse_app_services_is_list | bool else 0) | list }}'
+  loop_control:
+    loop_var: __synapse_index
+    label: 'synapse_app_services entry {{ __synapse_index }}'
+  when:
+    - synapse_enabled | bool
+    - __synapse_app_services_is_list | bool
+  tags:
+    - always
+
+# The loop runs over the indexes: neither the label nor a message shows a
+# name or a password, so a password given as the name stays hidden as well
+- name: Main | Validate the accounts
+  ansible.builtin.assert:
+    that:
+      - __synapse_errors | length == 0
+    fail_msg: 'synapse_users entry {{ __synapse_index }}: {{ __synapse_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __synapse_entry: '{{ synapse_users[__synapse_index] }}'
+    __synapse_errors: >-
+      {{ (['is not a mapping with name and password.'] if __synapse_entry is not mapping else [
+           ('has unknown keys. Known keys: ' ~ __synapse_user_keys | join(', ') ~ '.')
+             if __synapse_entry | list | difference(__synapse_user_keys) | length > 0 else '',
+           'name must be a user name of lower-case letters, digits and . _ = - / + (up to 255 characters).'
+             if not (__synapse_entry.name | default('') is string
+                     and __synapse_entry.name | default('') is match('^[a-z0-9._=/+-]{1,255}\Z')) else '',
+           'name appears more than once in synapse_users.'
+             if synapse_users | select('mapping') | map(attribute='name', default='')
+                | select('equalto', __synapse_entry.name | default('')) | list | length > 1 else '',
+           'name is the sender_localpart of an application service.'
+             if __synapse_app_services_is_list | bool
+                and __synapse_entry.name | default('') in (synapse_app_services | select('mapping')
+                                                           | map(attribute='sender_localpart', default='') | list)
+             else '',
+           'password must be set (from the vault), a single line without leading or trailing spaces.'
+             if not (__synapse_entry.password | default('') is string
+                     and __synapse_entry.password | default('') | length > 0
+                     and __synapse_entry.password | default('') is not search('[\r\n]')
+                     and __synapse_entry.password | default('') == __synapse_entry.password | default('') | trim)
+             else '',
+           'admin must be true or false.'
+             if __synapse_entry.admin | default(false) is not boolean else ''
+         ]) | select | list }}
+  loop: '{{ range(synapse_users | length if __synapse_users_is_list | bool else 0) | list }}'
+  loop_control:
+    loop_var: __synapse_index
+    label: 'synapse_users entry {{ __synapse_index }}'
+  when:
+    - synapse_enabled | bool
+    - __synapse_users_is_list | bool
+  tags:
+    - always
+
+- name: Main | Validate the lists and the extra configuration
+  ansible.builtin.assert:
+    that:
+      - __synapse_errors | length == 0
+    fail_msg: '{{ __synapse_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __synapse_extra_reserved: >-
+      {{ (synapse_config_extra | list | intersect(__synapse_reserved_config | list)) | sort
+         if synapse_config_extra is mapping else [] }}
+    # 'key (variable); ...'
+    __synapse_extra_reserved_list: >-
+      {% for key in __synapse_extra_reserved %}{{ key }} ({{ __synapse_reserved_config[key] }}){{
+      '; ' if not loop.last else '' }}{% endfor %}
+    __synapse_errors: >-
+      {{ [
+           'synapse_app_services must be a list of registrations.'
+             if not __synapse_app_services_is_list | bool else '',
+           'synapse_users must be a list of accounts with name and password.'
+             if not __synapse_users_is_list | bool else '',
+           'synapse_config_extra must be a mapping.' if synapse_config_extra is not mapping else '',
+           ('synapse_config_extra must not set settings of the role; use the role variables instead: '
+            ~ __synapse_extra_reserved_list ~ '.')
+             if __synapse_extra_reserved | length > 0 else ''
+         ] | select | list }}
+  when: synapse_enabled | bool
+  tags:
+    - always
+
+#
+# PostgreSQL version
+#
+# Synapse requires PostgreSQL 14 or newer and refuses to start on an older
+# server. A server on this host is asked before any change; one on another
+# host is checked by Synapse at its start. A check run on a new host may
+# not have the server yet (the postgresql role has not run).
+
+- name: Main | Look up the postgres user
+  ansible.builtin.getent:
+    database: passwd
+    key: postgres
+    fail_key: false
+  when:
+    - synapse_enabled | bool
+    - __synapse_db_local | bool
+  tags:
+    - always
+
+- name: Main | Read the version of the local PostgreSQL server
+  community.postgresql.postgresql_info:
+    filter:
+      - version
+    login_port: '{{ synapse_db_port | int }}'
+  become: true
+  become_user: postgres
+  register: __synapse_pg_info
+  failed_when: false
+  check_mode: false
+  when:
+    - synapse_enabled | bool
+    - __synapse_db_local | bool
+    - ansible_facts['getent_passwd']['postgres'] | default(none) is not none
+  tags:
+    - always
+
+- name: Main | Assert the local PostgreSQL server is version 14 or newer
+  ansible.builtin.assert:
+    that:
+      - __synapse_pg_major | int >= 14
+    fail_msg: >-
+      {% if __synapse_pg_major | int == 0 %}No PostgreSQL server answers on this host (port
+      {{ synapse_db_port }}): {{ __synapse_pg_info.msg | default('there is no postgres user', true) | trim }}. Run
+      marcstraube.server.postgresql before this role, or set synapse_db_host to the database server.
+      {% else %}Synapse requires PostgreSQL 14 or newer; the server on this host is version
+      {{ __synapse_pg_major }}. On Rocky Linux 9 install a newer major version: the AppStream module
+      stream (e.g. dnf module enable postgresql:16) or postgresql_repo 'pgdg' of
+      marcstraube.server.postgresql.{% endif %}
+    quiet: true
+  vars:
+    __synapse_pg_major: '{{ __synapse_pg_info.version.major | default(0) }}'
+  when:
+    - synapse_enabled | bool
+    - __synapse_db_local | bool
+    - not (ansible_check_mode and __synapse_pg_info.version is not defined)
+  tags:
+    - always
+
+- name: Main | Import backup tasks
+  ansible.builtin.import_tasks: backup.yml
+  when: synapse_enabled | bool
+  tags:
+    - synapse
+    - synapse:backup
+
+# The update facts and guards read only and run with every tag, like the
+# validation above. The release of the container method moves with the
+# service tag only: update_apply.yml (configuration test of the new image,
+# stop, pre-update set, restore) and service.yml (unit, start, health
+# check, marker removal) share it. The install tag pulls the image and
+# restarts the installed release after a pull only when no update,
+# restore, range change or backup run is pending (handlers/main.yml). The
+# package method updates with the install tag, which takes the pre-update
+# set (Debian), restarts on a replaced release and removes the marker once
+# Synapse answers on the installed release.
+- name: Main | Import update tasks
+  ansible.builtin.import_tasks: update.yml
+  when: synapse_enabled | bool
+  tags:
+    - always
+
+- name: Main | Import install tasks
+  ansible.builtin.import_tasks: install.yml
+  when: synapse_enabled | bool
+  tags:
+    - synapse
+    - synapse:install
+
+- name: Main | Import database tasks
+  ansible.builtin.import_tasks: database.yml
+  when:
+    - synapse_enabled | bool
+    - synapse_db_create | bool
+    - __synapse_db_local | bool
+  tags:
+    - synapse
+    - synapse:database
+
+- name: Main | Import configure tasks
+  ansible.builtin.import_tasks: configure.yml
+  when: synapse_enabled | bool
+  tags:
+    - synapse
+    - synapse:configure
+
+# After configure: a version change tests the configuration of this run
+- name: Main | Import update apply tasks
+  ansible.builtin.import_tasks: update_apply.yml
+  when: synapse_enabled | bool
+  tags:
+    - synapse
+    - synapse:service
+
+- name: Main | Import service tasks
+  ansible.builtin.import_tasks: service.yml
+  when: synapse_enabled | bool
+  tags:
+    - synapse
+    - synapse:service
+
+- name: Main | Import accounts tasks
+  ansible.builtin.import_tasks: accounts.yml
+  when:
+    - synapse_enabled | bool
+    - synapse_users | length > 0
+  tags:
+    - synapse
+    - synapse:accounts

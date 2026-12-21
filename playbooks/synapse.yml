@@ -1,0 +1,31 @@
+---
+# =============================================================================
+# Synapse Matrix Homeserver Playbook
+# =============================================================================
+# Synapse stack: podman (container method), postgresql (local database),
+# synapse and nginx as TLS frontend. The stack and its order live in
+# tasks/synapse.yml; this play adds the Arch Linux system update in front of
+# it.
+#
+# Usage:
+#   ansible-playbook marcstraube.server.synapse -i inventory/
+#   ansible-playbook marcstraube.server.synapse -i inventory/ --tags synapse
+#
+# Configure roles via inventory variables (group_vars/host_vars).
+# See each role's defaults/main.yml for available variables.
+# =============================================================================
+
+- name: Synapse Matrix Homeserver
+  hosts: synapse_servers
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: Synapse | Import system update tasks
+      ansible.builtin.import_tasks:
+        file: tasks/system_update.yml
+
+  tasks:
+    - name: Synapse | Import synapse tasks
+      ansible.builtin.import_tasks:
+        file: tasks/synapse.yml

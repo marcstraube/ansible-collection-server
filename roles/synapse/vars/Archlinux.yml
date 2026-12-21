@@ -1,0 +1,27 @@
+---
+#
+# synapse — Arch Linux
+#
+
+# Package of the package method (extra/matrix-synapse, x86_64 only); the
+# PostgreSQL driver is an optional dependency of it
+__synapse_packages:
+  - matrix-synapse
+__synapse_packages_postgresql:
+  - python-psycopg2
+__synapse_package_architectures:
+  - 'x86_64'
+
+# Configuration, data directory, user and unit of the package. The unit
+# stops Synapse with synctl, which reads the PID file.
+__synapse_pkg_config_dir: '/etc/synapse'
+__synapse_pkg_data_dir: '/var/lib/synapse'
+__synapse_pkg_user: 'synapse'
+__synapse_pkg_group: 'synapse'
+__synapse_pkg_service_name: 'synapse.service'
+__synapse_pkg_runtime_dir: 'synapse'
+__synapse_pkg_pid_file: '/run/synapse/homeserver.pid'
+__synapse_pkg_register_command: '/usr/bin/register_new_matrix_user'
+
+# Python interpreter of the package (configuration test)
+__synapse_pkg_python: '/usr/bin/python'

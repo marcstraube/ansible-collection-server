@@ -1,0 +1,114 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __verify_url: 'http://127.0.0.1:8008'
+
+  tasks:
+    - name: Verify | Read the SELinux mode
+      ansible.builtin.command: getenforce
+      register: __verify_selinux
+      changed_when: false
+
+    - name: Verify | Read the state of the unit
+      ansible.builtin.command:
+        argv: [systemctl, is-active, synapse.service]
+      register: __verify_active
+      changed_when: false
+      failed_when: false
+
+    - name: Verify | Query the client API versions
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/_matrix/client/versions'
+        return_content: true
+      register: __verify_versions
+
+    - name: Verify | Assert Synapse runs under SELinux enforcing
+      ansible.builtin.assert:
+        that:
+          - __verify_selinux.stdout == 'Enforcing'
+          - __verify_active.stdout == 'active'
+          - __verify_versions.json.versions | length > 0
+        quiet: true
+
+    # Synapse read homeserver.yaml, the secret and the registration through
+    # the labeled mounts: the account logs in (the registration secret was read)
+    # and the application service token authenticates (the registration
+    # was loaded)
+    - name: Verify | Log in with the account
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/_matrix/client/v3/login'
+        method: POST
+        body_format: json
+        body:
+          type: 'm.login.password'
+          identifier:
+            type: 'm.id.user'
+            user: 'molecule-admin'
+          password: '{{ synapse_users[0].password }}'
+      no_log: true
+
+    - name: Verify | Ask Synapse who the application service is
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/_matrix/client/v3/account/whoami'
+        headers:
+          Authorization: 'Bearer {{ synapse_app_services[0].as_token }}'
+        return_content: true
+      register: __verify_whoami
+      no_log: true
+
+    - name: Verify | Assert the application service is loaded
+      ansible.builtin.assert:
+        that:
+          - __verify_whoami.json.user_id == '@bridgebot:example.com'
+        quiet: true
+
+    - name: Verify | Read the SELinux labels of the mounted directories
+      ansible.builtin.command:
+        argv:
+          - ls
+          - -dZ
+          - /etc/synapse
+          - /etc/synapse/secrets
+          - /etc/synapse/appservices
+          - /var/lib/synapse/data
+      register: __verify_labels
+      changed_when: false
+
+    - name: Verify | Assert the directories carry the container label
+      ansible.builtin.assert:
+        that:
+          - __verify_labels.stdout_lines | reject('search', ':container_file_t:') | list | length == 0
+        fail_msg: '{{ __verify_labels.stdout }}'
+        quiet: true
+
+    # Denials since the boot of the VM that concern the container: its
+    # processes run as container_t, its files carry container_file_t
+    - name: Verify | Search the audit log for denials
+      ansible.builtin.command:
+        argv:
+          - ausearch
+          - --message
+          - AVC,USER_AVC,SELINUX_ERR
+          - --start
+          - boot
+          - --interpret
+      register: __verify_avc
+      changed_when: false
+      failed_when: __verify_avc.rc not in [0, 1]
+
+    - name: Verify | Assert no SELinux denials
+      ansible.builtin.assert:
+        that:
+          - __verify_denials | length == 0
+        fail_msg: '{{ __verify_denials | join("\n") }}'
+        quiet: true
+      vars:
+        __verify_denials: >-
+          {{ __verify_avc.stdout_lines | select('search', 'denied|SELINUX_ERR')
+             | select('search', __verify_synapse_pattern) | list }}
+        # Processes and labels of the Synapse container and its podman
+        __verify_synapse_pattern: >-
+          container_t|container_file_t|synapse|comm=(python|python3|podman|conmon|crun|runc|catatonit|slirp4netns|pasta)

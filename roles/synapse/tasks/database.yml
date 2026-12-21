@@ -1,0 +1,32 @@
+---
+# Creates the Synapse database and its owner on the PostgreSQL server of
+# this host. Requires the marcstraube.server.postgresql role to run first.
+# Synapse creates and migrates its tables itself.
+
+- name: Database | Create the Synapse PostgreSQL user
+  community.postgresql.postgresql_user:
+    name: '{{ synapse_db_user }}'
+    password: '{{ synapse_db_password }}'
+    login_port: '{{ synapse_db_port | int }}'
+    state: present
+  become: true
+  become_user: postgres
+  no_log: true
+
+# Synapse refuses a database with another encoding or locale: UTF8 with
+# collation and character type C, created from template0. The owner may
+# create tables in the public schema of its database, also on PostgreSQL
+# 15 and newer. An existing database keeps its settings; Synapse names a
+# wrong locale when it starts.
+- name: Database | Create the Synapse PostgreSQL database
+  community.postgresql.postgresql_db:
+    name: '{{ synapse_db_name }}'
+    login_port: '{{ synapse_db_port | int }}'
+    owner: '{{ synapse_db_user }}'
+    encoding: UTF8
+    lc_collate: C
+    lc_ctype: C
+    template: template0
+    state: present
+  become: true
+  become_user: postgres

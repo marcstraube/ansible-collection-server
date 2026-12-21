@@ -1,0 +1,58 @@
+{{ ansible_managed | comment }}
+#
+# Drop-in of marcstraube.server.synapse for {{ __synapse_service_name }} of the
+# package: secrets, database dependency and sandboxing.
+
+{% if __synapse_db_local | bool %}
+[Unit]
+Requires={{ __synapse_db_service }}
+After={{ __synapse_db_service }}
+
+{% endif %}
+[Service]
+{% if __synapse_secrets_set | length > 0 %}
+# systemd copies the secret files into $CREDENTIALS_DIRECTORY at every
+# start, owned by the service user and without access for others;
+# homeserver.yaml names them there
+{% for name in __synapse_secrets_set %}
+LoadCredential={{ name }}:{{ __synapse_secrets_dir }}/{{ name }}
+{% endfor %}
+
+{% endif %}
+# Sandboxing after contrib/systemd/override-hardened.conf of Synapse, as
+# the Arch Linux package ships it (without @resources in the system call
+# filter: Synapse raises its file descriptor limit at the start). Synapse
+# writes to its data directory only.
+RuntimeDirectory={{ __synapse_pkg_runtime_dir }}
+StateDirectory={{ __synapse_data_dir | basename }}
+UMask=0077
+
+PrivateTmp=true
+PrivateDevices=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectHome=tmpfs
+ProtectKernelLogs=true
+ProtectProc=invisible
+ProcSubset=pid
+PrivateNetwork=false
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressAllow=any
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @obsolete
+RestrictSUIDSGID=true
+RemoveIPC=true
+NoNewPrivileges=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+PrivateUsers=true
+# Python writes and executes memory regions
+MemoryDenyWriteExecute=false

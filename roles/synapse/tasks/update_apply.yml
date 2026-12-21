@@ -1,0 +1,423 @@
+---
+# Runs after configure.yml and before service.yml, so the new release tests
+# the configuration this run wrote: on a version change of the container
+# method it tests the configuration with the new image, stops Synapse and
+# takes a pre-update backup set; a backup set named in
+# synapse_update_restore is restored. service.yml then starts the release
+# and waits for it. update.yml has checked the sets and the versions.
+
+# update.yml runs with every tag; only a run that skips the always tag
+# reaches this file without its facts. Without them the release could move
+# without the downgrade guard and the pre-update set.
+- name: Update | Assert the facts of the update checks
+  ansible.builtin.assert:
+    that:
+      - __synapse_version_changed is defined
+      - __synapse_installed_version is defined
+      - __synapse_target_version is defined
+      - __synapse_restore_retry is defined
+      - __synapse_marker_before is defined
+    fail_msg: >-
+      The update checks of the role (update.yml, tag always) did not run in
+      this play, so the role cannot tell whether this run changes the
+      release. Do not skip the always tag; Synapse was not stopped.
+    quiet: true
+
+# install.yml writes the range to /etc/subuid and /etc/subgid; service.yml
+# moves the podman storage to it and may stop Synapse for that. A run
+# without the install tasks after a change of the range stops here, before
+# podman pulls or is asked for an image and before anything stops. A
+# missing file counts as a missing line.
+- name: Update | Check the subordinate ID files
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    get_checksum: false
+  loop:
+    - /etc/subuid
+    - /etc/subgid
+  register: __synapse_subid_stat
+  when:
+    - __synapse_install_method == 'container'
+    - not ansible_check_mode
+
+- name: Update | Read the subordinate ID files
+  ansible.builtin.slurp:
+    src: '{{ item.item }}'
+  loop: '{{ __synapse_subid_stat.results | default([]) }}'
+  loop_control:
+    label: '{{ item.item }}'
+  register: __synapse_subid_files
+  when:
+    - __synapse_install_method == 'container'
+    - not ansible_check_mode
+    - item.stat.exists
+
+- name: Update | Assert the subordinate ID files carry the range
+  ansible.builtin.assert:
+    that:
+      - __synapse_subid_problems | default('', true) | trim | length == 0
+    fail_msg: >-
+      {{ __synapse_subid_problems | default('', true) | trim }} Run the whole role (tag synapse)
+      after a change of synapse_subid_start or synapse_subid_count; Synapse
+      was not stopped.
+    quiet: true
+  vars:
+    __synapse_subid_line: '{{ __synapse_user }}:{{ synapse_subid_start }}:{{ synapse_subid_count }}'
+    # Per file: a missing line (also a missing file) or a changed range;
+    # nothing to report renders as None, hence the default above
+    __synapse_subid_problems: >-
+      {%- for file in __synapse_subid_files.results -%}
+      {%- set own = file.content | default('') | b64decode | split('\n')
+                    | select('match', (__synapse_user | regex_escape) ~ ':') | list -%}
+      {%- if __synapse_subid_line not in own -%}
+      {{ file.item.item }} {{ ('does not exist, so it lacks the line' if not file.item.stat.exists
+                              else 'lacks the line') ~ " '" ~ __synapse_subid_line ~ "'"
+         if own | length == 0
+         else ("carries '" ~ own | join("', '") ~ "' instead of '" ~ __synapse_subid_line ~ "'") }}.{{ ' ' }}
+      {%- endif -%}
+      {%- endfor -%}
+  when:
+    - __synapse_install_method == 'container'
+    - not ansible_check_mode
+
+#
+# New image (container method)
+#
+
+# The new release reads the configuration before anything stops: a
+# configuration it refuses fails the run with the old release running
+- name: Update | Pull the image of the new release
+  containers.podman.podman_image:
+    name: '{{ synapse_podman_image }}'
+    tag: 'v{{ synapse_version }}'
+    pull: "{{ synapse_podman_pull_policy != 'never' }}"
+  retries: 5
+  delay: 10
+  become: true
+  become_user: '{{ __synapse_user }}'
+  environment:
+    XDG_RUNTIME_DIR: '{{ __synapse_runtime_dir }}'
+  when: __synapse_version_changed | bool
+
+# A run limited to synapse:service skips the backup script (backup.yml);
+# the image of a restore is the installed one, which a range change or a
+# pull policy 'never' may have left out of the podman storage. Fail before
+# Synapse stops when the image of the target release or the script for the
+# pre-update set is missing.
+- name: Update | Check the image of the target release
+  ansible.builtin.command:
+    argv:
+      - podman
+      - image
+      - exists
+      - '{{ __synapse_container_image }}'
+  become: true
+  become_user: '{{ __synapse_user }}'
+  environment:
+    XDG_RUNTIME_DIR: '{{ __synapse_runtime_dir }}'
+  register: __synapse_target_image
+  changed_when: false
+  failed_when: __synapse_target_image.rc not in [0, 1]
+  when:
+    - __synapse_install_method == 'container'
+    - __synapse_version_changed | bool or synapse_update_restore | length > 0
+    - not ansible_check_mode
+
+- name: Update | Check the backup script for the pre-update set
+  ansible.builtin.stat:
+    path: '{{ __synapse_backup_script }}'
+    get_checksum: false
+  register: __synapse_backup_script_stat
+  when:
+    - __synapse_version_changed | bool or synapse_update_restore | length > 0
+    - synapse_backup_enabled | bool
+    - __synapse_installed_version | length > 0
+    - not (__synapse_restore_retry | bool)
+
+- name: Update | Assert the image and the backup script are in place
+  ansible.builtin.assert:
+    that:
+      - __synapse_target_image.rc | default(0) == 0
+      - __synapse_backup_script_stat.stat.exists | default(true)
+      - not __synapse_range_moved_without_pull | bool
+    fail_msg: >-
+      {{ 'The image ' ~ __synapse_container_image ~ ' is not pulled. '
+         if __synapse_target_image.rc | default(0) != 0 else '' }}{{
+         'The backup script ' ~ __synapse_backup_script ~ ' is not deployed. '
+         if not __synapse_backup_script_stat.stat.exists | default(true) else '' }}{{
+         ('The subordinate ID range of the podman storage changed from ' ~ __synapse_subid_recorded
+          ~ ' to ' ~ __synapse_subid_target ~ ", and synapse_podman_pull_policy 'never' cannot fetch"
+          ~ ' the image into the new range: apply the range first in a run without the update or'
+          ~ ' the restore (synapse_version at the installed release, synapse_update_restore empty), which'
+          ~ ' names the manual steps. ')
+         if __synapse_range_moved_without_pull | bool else '' }}Synapse was not stopped.{{
+         (' Run the whole role (tag synapse) for an update or a restore, or add the'
+          ~ ' synapse:install and synapse:backup tags.')
+         if __synapse_target_image.rc | default(0) != 0
+            or not __synapse_backup_script_stat.stat.exists | default(true) else '' }}
+    quiet: true
+  vars:
+    __synapse_subid_target: '{{ synapse_subid_start }}:{{ synapse_subid_count }}'
+    # service.yml would fail on the moved range after the stop below
+    __synapse_range_moved_without_pull: >-
+      {{ __synapse_install_method == 'container'
+         and synapse_podman_pull_policy == 'never'
+         and __synapse_subid_recorded | default('') | length > 0
+         and __synapse_subid_recorded != __synapse_subid_target }}
+  when:
+    - __synapse_version_changed | bool or synapse_update_restore | length > 0
+    - not ansible_check_mode
+
+- name: Update | Test the configuration with the new release
+  ansible.builtin.command:
+    argv: >-
+      {{ __synapse_container_job_prefix
+         + ['--entrypoint=python', __synapse_container_image, '-m', 'synapse.config']
+         + (__synapse_config_paths | map('regex_replace', '^', '--config-path=') | list) }}
+  become: true
+  become_user: '{{ __synapse_user }}'
+  environment:
+    XDG_RUNTIME_DIR: '{{ __synapse_runtime_dir }}'
+  register: __synapse_update_config_test
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  # The output quotes the refused values, secrets included; the failure
+  # names the command instead
+  no_log: true
+  when:
+    - __synapse_version_changed | bool
+    - not ansible_check_mode
+
+- name: Update | Fail on a configuration the new release refuses
+  ansible.builtin.fail:
+    msg: |
+      Synapse {{ __synapse_installed_version }} keeps running: the release
+      {{ synapse_version }} refuses the configuration this run wrote, which
+      stays in place for the next start. Fix the inventory and run the role
+      again before Synapse restarts.
+      Exit code {{ __synapse_update_config_test.rc | default('none') }}. The output can
+      quote secrets and is not shown; run the test as {{ __synapse_user }} on the
+      host to see it (XDG_RUNTIME_DIR={{ __synapse_runtime_dir }}):
+      {{ (__synapse_container_job_prefix
+          + ['--entrypoint=python', __synapse_container_image, '-m', 'synapse.config']
+          + (__synapse_config_paths | map('regex_replace', '^', '--config-path=') | list)) | map('quote') | join(' ') }}
+  when:
+    - __synapse_version_changed | bool
+    - not ansible_check_mode
+    - __synapse_update_config_test.rc != 0
+
+#
+# Stop and back up before a version change or a restore
+#
+
+# The marker keeps scheduled sets from starting until this run reaches the
+# health check (service.yml removes it) or the host reboots (/run). A
+# running scheduled set finishes first: it would start Synapse again on its
+# exit. A failure in the block starts Synapse again if it ran and leaves
+# the installed release untouched.
+- name: Update | Stop Synapse and take the pre-update backup set
+  when: __synapse_version_changed | bool or synapse_update_restore | length > 0
+  block:
+    - name: Update | Mark the update in progress for the backup script
+      ansible.builtin.copy:
+        content: "{{ synapse_update_restore if synapse_update_restore | length > 0 else synapse_version }}\n"
+        dest: '{{ __synapse_update_marker }}'
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Update | Wait for a running backup set to finish
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - '{{ __synapse_backup_service_name }}'
+      register: __synapse_backup_active
+      until: __synapse_backup_active.stdout not in ['active', 'activating', 'deactivating']
+      retries: 360
+      delay: 10
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Update | Read the state of Synapse
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=LoadState,ActiveState
+          - '{{ __synapse_service_name }}'
+      register: __synapse_unit_state
+      changed_when: false
+      check_mode: false
+
+    # Also a unit in its restart loop (activating) stops here
+    - name: Update | Stop Synapse before the version change or the restore
+      ansible.builtin.systemd_service:
+        name: '{{ __synapse_service_name }}'
+        state: stopped
+      when: "'LoadState=loaded' in __synapse_unit_state.stdout_lines"
+
+    # The script writes synapse-<installed version>-<timestamp>, keeps the
+    # newest synapse_backup_update_keep pre-update sets and never removes
+    # the set named for a restore. A restore repeated after a run that left
+    # its marker (a failed restore) takes no set of the broken state, which
+    # would rotate out the set taken before that run.
+    - name: Update | Take the pre-update backup set
+      ansible.builtin.command:
+        argv: >-
+          {{ [__synapse_backup_script, 'update']
+             + ([synapse_update_restore] if synapse_update_restore | length > 0 else []) }}
+      register: __synapse_update_backup
+      changed_when: true
+      when:
+        - synapse_backup_enabled | bool
+        - __synapse_installed_version | length > 0
+        - not (__synapse_restore_retry | bool)
+
+    - name: Update | Report the skipped pre-update set
+      ansible.builtin.debug:
+        msg: >-
+          {{ __synapse_update_marker }} of an earlier run exists: the restore
+          takes no pre-update set of the current state, the sets taken before
+          that run stay.
+      when:
+        - synapse_backup_enabled | bool
+        - __synapse_restore_retry | bool
+
+  rescue:
+    - name: Update | Start Synapse again after the failure
+      ansible.builtin.systemd_service:
+        name: '{{ __synapse_service_name }}'
+        state: started
+      when:
+        - __synapse_unit_state is defined
+        - __synapse_unit_state.stdout_lines | default([])
+          | select('match', '^ActiveState=(active|activating|reloading)$') | list | length > 0
+
+    - name: Update | Remove the update marker after the failure
+      ansible.builtin.file:
+        path: '{{ __synapse_update_marker }}'
+        state: absent
+      when: not __synapse_marker_before.stat.exists | default(false)
+
+    - name: Update | Fail with the reason
+      ansible.builtin.fail:
+        msg: >-
+          '{{ ansible_failed_task.name | default('') }}' failed before
+          {{ 'the restore' if synapse_update_restore | length > 0 else 'the update to ' ~ synapse_version }}:
+          {{ ansible_failed_result.msg | default('') }}
+          {{ ansible_failed_result.stderr | default('') }}
+          Synapse {{ __synapse_installed_version }} stays installed with its data
+          and was started again if it ran.
+
+#
+# Restore
+#
+
+- name: Update | Restore a backup set
+  when: synapse_update_restore | length > 0
+  vars:
+    __synapse_restore_dir: '{{ synapse_backup_dir }}/{{ synapse_update_restore }}'
+  block:
+    - name: Update | Find the content of the data directory
+      ansible.builtin.find:
+        paths: '{{ __synapse_data_dir }}'
+        file_type: any
+        hidden: true
+      register: __synapse_data_entries
+
+    - name: Update | Empty the data directory before the restore
+      ansible.builtin.file:
+        path: '{{ item.path }}'
+        state: absent
+      loop: '{{ __synapse_data_entries.files }}'
+      loop_control:
+        label: '{{ item.path | basename }}'
+
+    # Entries are relative to the data directory and keep their owners
+    - name: Update | Restore the data directory
+      ansible.builtin.unarchive:
+        src: '{{ __synapse_restore_dir }}/data.tar.gz'
+        dest: '{{ __synapse_data_dir }}'
+        remote_src: true
+
+    - name: Update | Restore the SQLite database
+      ansible.builtin.copy:
+        src: '{{ __synapse_restore_dir }}/homeserver.db'
+        dest: '{{ __synapse_data_dir }}/homeserver.db'
+        remote_src: true
+        owner: '{{ __synapse_user }}'
+        group: '{{ __synapse_group }}'
+        mode: '0600'
+      when: synapse_db_type == 'sqlite'
+
+    # The database is recreated rather than restored in place: pg_restore
+    # --clean only drops objects contained in the dump, tables of newer
+    # migrations would survive
+    - name: Update | Drop the PostgreSQL database before the restore
+      community.postgresql.postgresql_db:
+        name: '{{ synapse_db_name }}'
+        login_port: '{{ synapse_db_port | int }}'
+        state: absent
+      become: true
+      become_user: postgres
+      when: __synapse_db_local | bool
+
+    - name: Update | Recreate the PostgreSQL database
+      community.postgresql.postgresql_db:
+        name: '{{ synapse_db_name }}'
+        login_port: '{{ synapse_db_port | int }}'
+        owner: '{{ synapse_db_user }}'
+        encoding: UTF8
+        lc_collate: C
+        lc_ctype: C
+        template: template0
+        state: present
+      become: true
+      become_user: postgres
+      when: __synapse_db_local | bool
+
+    # One transaction: a failing dump leaves the recreated database empty
+    # rather than half restored
+    - name: Update | Restore the PostgreSQL database
+      ansible.builtin.shell:
+        cmd: >-
+          runuser -u postgres -- pg_restore --single-transaction --exit-on-error
+          -p {{ synapse_db_port | int }}
+          -d {{ synapse_db_name | quote }} < {{ (__synapse_restore_dir ~ '/db.dump') | quote }}
+      changed_when: true
+      when: __synapse_db_local | bool
+
+    - name: Update | Remind to unset synapse_update_restore
+      ansible.builtin.debug:
+        msg: >-
+          Backup set {{ synapse_update_restore }} restored. Do not pass
+          synapse_update_restore again, otherwise the next run restores it
+          again.
+
+  # Synapse stays stopped and the marker stays, so no scheduled set
+  # overwrites the retention with the half restored state
+  rescue:
+    - name: Update | Fail on a restore that did not finish
+      ansible.builtin.fail:
+        msg: |
+          The restore of {{ synapse_update_restore }} failed at
+          '{{ ansible_failed_task.name | default('') }}':
+          {{ ansible_failed_result.msg | default('') }}
+          {{ ansible_failed_result.stderr | default('') }}
+          Synapse is stopped; the data directory and the database may be
+          incomplete. Fix the cause and restore again: the set
+          {{ synapse_update_restore }}{{
+            (', or the pre-update set taken just before (' ~ __synapse_backup_written ~ ')')
+            if __synapse_backup_written | length > 0 else '' }}.
+          A repeated restore takes no further pre-update set while the marker
+          below exists, so these sets stay; the set named in synapse_update_restore is
+          never removed.
+          Scheduled sets stay blocked ({{ __synapse_update_marker }}) until
+          Synapse answers again.
+      vars:
+        __synapse_backup_written: >-
+          {{ ((__synapse_update_backup.stdout | default('')
+               | regex_findall('(?m)^Backup set .*/([^/ ]+) completed')) + ['']) | first }}

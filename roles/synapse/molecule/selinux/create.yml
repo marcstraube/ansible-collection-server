@@ -1,0 +1,55 @@
+---
+- name: Create Vagrant instances
+  hosts: localhost
+  gather_facts: false
+  vars:
+    __molecule_scenario_directory: "{{ lookup('env', 'MOLECULE_SCENARIO_DIRECTORY') }}"
+    __molecule_ephemeral_directory: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+    __molecule_platform_name: "{{ lookup('env', 'MOLECULE_PLATFORM_NAME') }}"
+    __molecule_all_platforms:
+      - name: synapse-selinux-rocky-9
+        port: 2241
+      - name: synapse-selinux-rocky-10
+        port: 2242
+  tasks:
+    - name: Create | Check if Vagrant is installed
+      ansible.builtin.command: vagrant --version
+      register: __molecule_vagrant_version
+      changed_when: false
+      failed_when: false
+
+    - name: Create | Fail if Vagrant is not installed
+      ansible.builtin.fail:
+        msg: Vagrant is not installed. Please install Vagrant and vagrant-libvirt first.
+      when: __molecule_vagrant_version.rc != 0
+
+    - name: Create | Copy Vagrantfile to ephemeral directory
+      ansible.builtin.copy:
+        src: "{{ __molecule_scenario_directory }}/Vagrantfile"
+        dest: "{{ __molecule_ephemeral_directory }}/Vagrantfile"
+        mode: "0644"
+
+    - name: Create | Set platforms to create
+      ansible.builtin.set_fact:
+        __molecule_active_platforms: >-
+          {{ __molecule_all_platforms | selectattr('name', 'eq', __molecule_platform_name) | list
+             if __molecule_platform_name | length > 0
+             else __molecule_all_platforms }}
+
+    - name: Create | Start Vagrant VMs
+      ansible.builtin.command:
+        cmd: vagrant up --provider=libvirt
+        chdir: "{{ __molecule_ephemeral_directory }}"
+      register: __molecule_vagrant_up
+      changed_when: "'already running' not in __molecule_vagrant_up.stdout"
+
+    - name: Create | Wait for SSH to be available
+      ansible.builtin.wait_for:
+        host: 127.0.0.1
+        port: "{{ item.port }}"
+        delay: 5
+        timeout: 300
+        state: started
+      loop: "{{ __molecule_active_platforms }}"
+      loop_control:
+        label: "{{ item.name }} (port {{ item.port }})"

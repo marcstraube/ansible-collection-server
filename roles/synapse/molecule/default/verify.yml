@@ -1,0 +1,542 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __verify_url: 'http://127.0.0.1:8008'
+    __verify_container: '{{ __molecule_container | bool }}'
+    __verify_debian: "{{ ansible_facts['os_family'] == 'Debian' }}"
+    # Paths, group and unit per install method and platform
+    __verify_config_dir: "{{ '/etc/matrix-synapse' if __verify_debian | bool else '/etc/synapse' }}"
+    __verify_data_dir: >-
+      {{ '/var/lib/synapse/data' if __verify_container | bool
+         else ('/var/lib/matrix-synapse' if __verify_debian | bool else '/var/lib/synapse') }}
+    __verify_user: "{{ 'matrix-synapse' if __verify_debian | bool else 'synapse' }}"
+    __verify_service: "{{ 'matrix-synapse.service' if __verify_debian | bool else 'synapse.service' }}"
+    __verify_secrets: >-
+      {{ [] if synapse_registration_shared_secret | default('') | length == 0
+         else ['registration_shared_secret']
+              + (['macaroon_secret_key'] if synapse_macaroon_secret_key | default('') | length > 0 else [])
+              + (['form_secret'] if synapse_form_secret | default('') | length > 0 else []) }}
+    __verify_transports: '{{ synapse_matrix_rtc_transports | default([]) }}'
+    __verify_app_services: '{{ synapse_app_services | default([]) }}'
+
+  tasks:
+    - name: Verify | Load the role defaults
+      ansible.builtin.include_vars:
+        file: '{{ playbook_dir }}/../../defaults/main.yml'
+        name: __verify_defaults
+
+    #
+    # Service and listener
+    #
+
+    - name: Verify | Read the state of the unit
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - '{{ __verify_service }}'
+      register: __verify_active
+      changed_when: false
+      failed_when: false
+
+    - name: Verify | Assert Synapse runs
+      ansible.builtin.assert:
+        that:
+          - __verify_active.stdout == 'active'
+        fail_msg: '{{ __verify_service }} is {{ __verify_active.stdout }}'
+        quiet: true
+
+    - name: Verify | Query the client API versions
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/_matrix/client/versions'
+        return_content: true
+      register: __verify_versions
+
+    - name: Verify | Assert the client API answers
+      ansible.builtin.assert:
+        that:
+          - __verify_versions.json.versions | length > 0
+        quiet: true
+
+    - name: Verify | Assert the listener does not answer on the host address
+      ansible.builtin.wait_for:
+        host: "{{ ansible_facts['default_ipv4']['address'] }}"
+        port: 8008
+        state: stopped
+        timeout: 2
+      when: ansible_facts['default_ipv4']['address'] is defined
+
+    #
+    # Configuration
+    #
+
+    - name: Verify | Read homeserver.yaml
+      ansible.builtin.slurp:
+        src: '{{ __verify_config_dir }}/homeserver.yaml'
+      register: __verify_config_file
+
+    - name: Verify | Read the debconf settings of the package (Debian)
+      ansible.builtin.slurp:
+        src: '{{ __verify_config_dir }}/conf.d/{{ item }}'
+      loop:
+        - server_name.yaml
+        - report_stats.yaml
+      register: __verify_confd
+      when: __verify_debian | bool
+
+    - name: Verify | Record the effective configuration
+      ansible.builtin.set_fact:
+        __verify_config: >-
+          {{ __verify_config_file.content | b64decode | from_yaml
+             | combine(__verify_confd.results | default([]) | selectattr('content', 'defined')
+                       | map(attribute='content')
+                       | map('b64decode') | map('from_yaml') | list) }}
+
+    - name: Verify | Assert the settings of the role
+      ansible.builtin.assert:
+        that:
+          - __verify_config.server_name == 'example.com'
+          - __verify_config.public_baseurl == 'https://matrix.example.com/'
+          - __verify_config.report_stats == false
+          - __verify_config.listeners[0].bind_addresses == ['127.0.0.1']
+          - __verify_config.database.name == ('sqlite3' if synapse_db_type == 'sqlite' else 'psycopg2')
+          - __verify_config.signing_key_path == __verify_data_dir ~ '/signing.key'
+          - __verify_config.rc_login.address.burst_count == 50
+          - "'enable_registration' not in __verify_config"
+        fail_msg: '{{ __verify_config | to_nice_yaml }}'
+        quiet: true
+
+    - name: Verify | Assert the federation settings
+      ansible.builtin.assert:
+        that:
+          - >-
+            (__verify_config.federation_domain_whitelist | default('unset'))
+            == ([] if not synapse_federation_enabled | default(true) | bool
+                else (synapse_federation_domain_whitelist | default([])
+                      if synapse_federation_domain_whitelist | default([]) | length > 0 else 'unset'))
+        fail_msg: '{{ __verify_config.federation_domain_whitelist | default("unset") | to_json }}'
+        quiet: true
+
+    # The role enables the features calls (transports) and the
+    # lk-jwt-service registration use, nothing else
+    - name: Verify | Assert the experimental features
+      ansible.builtin.assert:
+        that:
+          - >-
+            __verify_config.experimental_features | default({}) | dict2items | selectattr('value')
+            | map(attribute='key') | sort | list
+            == ((['msc3266_enabled', 'msc4143_enabled', 'msc4222_enabled'] if __verify_transports | length > 0 else [])
+                + (['msc4502_enabled', 'msc4512_enabled']
+                   if __verify_app_services | selectattr('id', 'equalto', 'lk-jwt-service') | list | length > 0
+                   else [])) | sort
+          - >-
+            __verify_config.max_event_delay_duration | default('unset')
+            == ('24h' if __verify_transports | length > 0 else 'unset')
+        fail_msg: '{{ __verify_config.experimental_features | default({}) | to_json }}'
+        quiet: true
+
+    #
+    # Secrets and files
+    #
+
+    - name: Verify | Assert the secret options
+      ansible.builtin.assert:
+        that:
+          - >-
+            __verify_config.registration_shared_secret_path
+            == (__verify_data_dir ~ '/registration_shared_secret'
+                if 'registration_shared_secret' not in __verify_secrets
+                else (__verify_config_dir ~ '/secrets/registration_shared_secret' if __verify_container | bool
+                      else '/run/credentials/' ~ __verify_service ~ '/registration_shared_secret'))
+          - ('macaroon_secret_key_path' in __verify_config) == ('macaroon_secret_key' in __verify_secrets)
+          - ('form_secret_path' in __verify_config) == ('form_secret' in __verify_secrets)
+          - "'registration_shared_secret' not in __verify_config"
+          - "'macaroon_secret_key' not in __verify_config"
+        fail_msg: >-
+          {{ __verify_config | dict2items | selectattr('key', 'match', '.*_path$') | items2dict | to_json }}
+        quiet: true
+
+    - name: Verify | Read the files of the role
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop: >-
+        {{ [__verify_config_dir ~ '/homeserver.yaml', __verify_config_dir ~ '/log_config.yaml',
+            __verify_config_dir ~ '/secrets', __verify_config_dir ~ '/appservices']
+           + (__verify_secrets | map('regex_replace', '^', __verify_config_dir ~ '/secrets/') | list)
+           + (__verify_app_services | map(attribute='id')
+              | map('regex_replace', '^(.*)$', __verify_config_dir ~ '/appservices/\1.yaml') | list) }}
+      register: __verify_files
+
+    # Package method: the secrets are readable for root only (systemd hands
+    # them to the service); container method: for the group of the service
+    - name: Verify | Assert the owners and permissions
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == 'root'
+          - item.stat.gr_name == __verify_expected[0]
+          - item.stat.mode == __verify_expected[1]
+        fail_msg: >-
+          {{ item.item }}: {{ item.stat.pw_name | default('-') }}:{{ item.stat.gr_name | default('-') }}
+          {{ item.stat.mode | default('-') }}, expected root:{{ __verify_expected | join(' ') }}
+        quiet: true
+      vars:
+        __verify_expected: >-
+          {{ (['root', '0700'] if not __verify_container | bool else [__verify_user, '0750'])
+             if item.item is match('.*/secrets$')
+             else ((['root', '0600'] if not __verify_container | bool else [__verify_user, '0640'])
+                   if item.item is match('.*/secrets/')
+                   else ([__verify_user, '0750'] if item.item is match('.*/appservices$')
+                         else [__verify_user, '0640'])) }}
+      loop: '{{ __verify_files.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    # The service user owns its home and the data directory, not their parent
+    - name: Verify | Read the base directory of the container method
+      ansible.builtin.stat:
+        path: /var/lib/synapse
+      register: __verify_base
+      when: __verify_container | bool
+
+    - name: Verify | Assert the base directory belongs to root
+      ansible.builtin.assert:
+        that:
+          - __verify_base.stat.isdir
+          - __verify_base.stat.pw_name == 'root'
+          - __verify_base.stat.gr_name == 'root'
+          - __verify_base.stat.mode == '0755'
+        quiet: true
+      when: __verify_container | bool
+
+    - name: Verify | Read the files Synapse created
+      ansible.builtin.stat:
+        path: '{{ __verify_data_dir }}/{{ item }}'
+      loop: >-
+        {{ ['signing.key', 'media_store']
+           + (['registration_shared_secret'] if 'registration_shared_secret' not in __verify_secrets else [])
+           + (['homeserver.db'] if synapse_db_type == 'sqlite' else []) }}
+      register: __verify_generated
+
+    - name: Verify | Assert Synapse created its files in its data directory
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == __verify_user
+        fail_msg: '{{ item.item }}: {{ item.stat.pw_name | default("missing") }}'
+        quiet: true
+      loop: '{{ __verify_generated.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    #
+    # Sandbox (package method) and container
+    #
+
+    - name: Verify | Read the sandbox of the package unit
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=ProtectSystem
+          - --property=PrivateUsers
+          - --property=NoNewPrivileges
+          - --property=Requires
+          - '{{ __verify_service }}'
+      register: __verify_sandbox
+      changed_when: false
+      when: not __verify_container | bool
+
+    # systemd hands the secrets to the running unit
+    - name: Verify | List the credentials of the package unit
+      ansible.builtin.find:
+        paths: '/run/credentials/{{ __verify_service }}'
+      register: __verify_credentials
+      when: not __verify_container | bool
+
+    - name: Verify | Assert the sandbox of the package unit
+      ansible.builtin.assert:
+        that:
+          - "'ProtectSystem=strict' in __verify_sandbox.stdout_lines"
+          - "'PrivateUsers=yes' in __verify_sandbox.stdout_lines"
+          - "'NoNewPrivileges=yes' in __verify_sandbox.stdout_lines"
+          - >-
+            __verify_credentials.files | map(attribute='path') | map('basename') | sort
+            == __verify_secrets | sort
+          - synapse_db_type != 'postgresql' or __verify_sandbox.stdout is search('Requires=.*postgresql')
+        fail_msg: >-
+          {{ __verify_sandbox.stdout }}
+          credentials: {{ __verify_credentials.files | map(attribute='path') | map('basename') | join(', ') }}
+        quiet: true
+      when: not __verify_container | bool
+
+    - name: Verify | List the containers of the synapse user
+      ansible.builtin.command:
+        argv:
+          - podman
+          - ps
+          - --format
+          - '{{ "{{" }}.Names{{ "}}" }} {{ "{{" }}.Image{{ "}}" }}'
+      become: true
+      become_user: synapse
+      environment:
+        XDG_RUNTIME_DIR: /run/synapse
+      register: __verify_containers
+      changed_when: false
+      when: __verify_container | bool
+
+    - name: Verify | Assert the container runs the image of the role default
+      ansible.builtin.assert:
+        that:
+          - >-
+            ('synapse docker.io/matrixdotorg/synapse:v'
+             ~ (synapse_version | default(__verify_defaults.synapse_version)))
+            in __verify_containers.stdout_lines
+        fail_msg: '{{ __verify_containers.stdout }}'
+        quiet: true
+      when: __verify_container | bool
+
+    #
+    # Accounts
+    #
+
+    - name: Verify | Log in with the password of every account
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/_matrix/client/v3/login'
+        method: POST
+        body_format: json
+        body:
+          type: 'm.login.password'
+          identifier:
+            type: 'm.id.user'
+            user: '{{ item.name }}'
+          password: '{{ item.password }}'
+        return_content: true
+      loop: '{{ synapse_users }}'
+      loop_control:
+        label: '{{ item.name }}'
+      register: __verify_logins
+
+    - name: Verify | Record the access tokens
+      ansible.builtin.set_fact:
+        __verify_tokens: >-
+          {{ dict(__verify_logins.results | map(attribute='item.name')
+                  | zip(__verify_logins.results | map(attribute='json.access_token'))) }}
+
+    - name: Verify | Log in with a wrong password
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/_matrix/client/v3/login'
+        method: POST
+        body_format: json
+        body:
+          type: 'm.login.password'
+          identifier:
+            type: 'm.id.user'
+            user: 'molecule-user'
+          password: 'wrong-password'  # pragma: allowlist secret
+        status_code: 403
+
+    - name: Verify | Query the accounts with the Admin API
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/_synapse/admin/v2/users/@{{ item.name }}:example.com'
+        headers:
+          Authorization: 'Bearer {{ __verify_tokens["molecule-admin"] }}'
+        return_content: true
+      loop: '{{ synapse_users }}'
+      loop_control:
+        label: '{{ item.name }}'
+      register: __verify_admin_api
+
+    - name: Verify | Assert the admin flags
+      ansible.builtin.assert:
+        that:
+          - item.json.admin == (item.item.admin | default(false))
+        fail_msg: '{{ item.item.name }}: admin {{ item.json.admin }}'
+        quiet: true
+      loop: '{{ __verify_admin_api.results }}'
+      loop_control:
+        label: '{{ item.item.name }}'
+
+    - name: Verify | Query the Admin API as a regular user
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/_synapse/admin/v2/users/@molecule-admin:example.com'
+        headers:
+          Authorization: 'Bearer {{ __verify_tokens["molecule-user"] }}'
+        status_code: 403
+
+    #
+    # Discovery and MatrixRTC
+    #
+
+    - name: Verify | Query the client well-known
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/.well-known/matrix/client'
+        return_content: true
+      register: __verify_well_known
+
+    - name: Verify | Assert the client well-known
+      ansible.builtin.assert:
+        that:
+          - __verify_well_known.json['m.homeserver'].base_url == 'https://matrix.example.com/'
+          - >-
+            __verify_well_known.json['org.matrix.msc4143.rtc_foci'] | default([])
+            == (__verify_transports | selectattr('livekit_service_url', 'defined')
+                | map(attribute='livekit_service_url')
+                | map('community.general.dict_kv', 'livekit_service_url')
+                | map('combine', {'type': 'livekit'}) | list)
+          - >-
+            synapse_extra_well_known_client_content is not defined
+            or __verify_well_known.json['io.element.e2ee'] == synapse_extra_well_known_client_content['io.element.e2ee']
+        fail_msg: '{{ __verify_well_known.json | to_json }}'
+        quiet: true
+
+    - name: Verify | Query the server well-known (not served by default)
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/.well-known/matrix/server'
+        status_code: 404
+
+    - name: Verify | Query the MatrixRTC transports
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/_matrix/client/v1/rtc/transports'
+        headers:
+          Authorization: 'Bearer {{ __verify_tokens["molecule-user"] }}'
+        return_content: true
+      register: __verify_rtc_transports
+
+    - name: Verify | Assert the MatrixRTC transports
+      ansible.builtin.assert:
+        that:
+          - >-
+            __verify_rtc_transports.json.transports
+            | map('dict2items') | map('rejectattr', 'value', 'none') | map('items2dict') | list
+            == __verify_transports
+        fail_msg: '{{ __verify_rtc_transports.json | to_json }}'
+        quiet: true
+
+    - name: Verify | Assert the stable LiveKit endpoints are advertised
+      ansible.builtin.assert:
+        that:
+          - __verify_versions.json.unstable_features['org.matrix.msc4195.stable'] | default(false)
+        fail_msg: '{{ __verify_versions.json.unstable_features | default({}) | to_json }}'
+        quiet: true
+      when: synapse_matrix_rtc_advertise_msc4195_stable | default(false) | bool
+
+    #
+    # Application services
+    #
+
+    # Synapse loaded the registration when its as_token authenticates
+    - name: Verify | Ask Synapse who the application services are
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/_matrix/client/v3/account/whoami'
+        headers:
+          Authorization: 'Bearer {{ item.as_token }}'
+        return_content: true
+      loop: '{{ __verify_app_services }}'
+      loop_control:
+        label: '{{ item.id }}'
+      register: __verify_whoami
+
+    - name: Verify | Assert the application services are loaded
+      ansible.builtin.assert:
+        that:
+          - item.json.user_id == '@' ~ item.item.sender_localpart ~ ':example.com'
+        fail_msg: '{{ item.item.id }}: {{ item.json | to_json }}'
+        quiet: true
+      loop: '{{ __verify_whoami.results }}'
+      loop_control:
+        label: '{{ item.item.id }}'
+
+    #
+    # Backup and restore
+    #
+
+    # side_effect created the account after the restored set
+    - name: Verify | Log in with the account created after the restored set
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/_matrix/client/v3/login'
+        method: POST
+        body_format: json
+        body:
+          type: 'm.login.password'
+          identifier:
+            type: 'm.id.user'
+            user: 'molecule-late'
+          password: 'molecule-late-password-not-for-production'  # pragma: allowlist secret
+        status_code: 403
+
+    - name: Verify | Read the backup script and directory
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /usr/local/bin/synapse-backup
+        - /var/backups/synapse
+      register: __verify_backup_files
+
+    - name: Verify | Assert the backup script and directory are root-only
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == 'root'
+          - item.stat.mode == ('0750' if item.item is match('.*/synapse-backup$') else '0700')
+        fail_msg: '{{ item.item }}: {{ item.stat.pw_name | default("-") }} {{ item.stat.mode | default("-") }}'
+        quiet: true
+      loop: '{{ __verify_backup_files.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Verify | Read the state of the backup timer
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - synapse-backup.timer
+      register: __verify_backup_timer
+      changed_when: false
+      failed_when: false
+
+    - name: Verify | Assert the backup timer runs
+      ansible.builtin.assert:
+        that:
+          - __verify_backup_timer.stdout == 'active'
+        fail_msg: 'synapse-backup.timer is {{ __verify_backup_timer.stdout }}'
+        quiet: true
+
+    - name: Verify | Find the backup sets
+      ansible.builtin.find:
+        paths: /var/backups/synapse
+        file_type: directory
+        patterns: 'synapse-*'
+      register: __verify_backup_sets
+
+    # Two scheduled runs with synapse_backup_keep 1; the restore wrote a
+    # pre-update set first
+    - name: Verify | Assert the rotation and the pre-update sets
+      ansible.builtin.assert:
+        that:
+          - __verify_names | select('match', '^synapse-scheduled-') | list | length == 1
+          - __verify_names | reject('match', '^synapse-scheduled-') | list | length >= 1
+        fail_msg: 'Backup sets: {{ __verify_names | join(", ") }}'
+        quiet: true
+      vars:
+        __verify_names: '{{ __verify_backup_sets.files | map(attribute="path") | map("basename") | sort }}'
+
+    - name: Verify | Read the files of the scheduled set
+      ansible.builtin.find:
+        paths: >-
+          {{ __verify_backup_sets.files | map(attribute='path')
+             | select('search', '/synapse-scheduled-') | first }}
+      register: __verify_set_files
+
+    - name: Verify | Assert the scheduled set is complete
+      ansible.builtin.assert:
+        that:
+          - >-
+            __verify_set_files.files | map(attribute='path') | map('basename') | sort
+            == (['VERSION', 'config.tar.gz', 'data.tar.gz']
+                + (['homeserver.db'] if synapse_db_type == 'sqlite' else ['db.dump'])) | sort
+        fail_msg: '{{ __verify_set_files.files | map(attribute="path") | map("basename") | join(", ") }}'
+        quiet: true

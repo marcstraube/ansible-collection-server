@@ -1,0 +1,77 @@
+{{ ansible_managed | comment }}
+# Synapse in a rootless podman container under the {{ __synapse_user }} user
+# (marcstraube.server.synapse), image {{ __synapse_container_image }}.
+
+[Unit]
+Description=Synapse Matrix homeserver (podman)
+Documentation=https://element-hq.github.io/synapse/latest/
+After=network-online.target
+Wants=network-online.target
+{% if __synapse_db_local | bool %}
+Requires={{ __synapse_db_service }}
+After={{ __synapse_db_service }}
+{% endif %}
+
+[Service]
+Type=simple
+User={{ __synapse_user }}
+Group={{ __synapse_group }}
+
+# The service runs rootless podman without a systemd user session, so
+# podman falls back to cgroupfs and cannot create a cgroup of its own.
+# Delegate lets the service user manage its cgroup, and --cgroups=split
+# places the container below it.
+Delegate=yes
+
+# Rootless podman keeps its runtime state in XDG_RUNTIME_DIR; systemd
+# creates the directory and keeps it across restarts
+RuntimeDirectory={{ __synapse_runtime_dir | basename }}
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+Environment="XDG_RUNTIME_DIR={{ __synapse_runtime_dir }}"
+
+# The first start after an image change copies the image layers into the
+# user namespace of the service user, which can take minutes
+TimeoutStartSec=600
+
+ExecStartPre=-/usr/bin/podman rm --force --ignore {{ __synapse_container_name }}
+
+# Host network: Synapse listens on {{ synapse_bind_addresses | join(', ') }} of the
+# host and reaches the database like a process on the host. keep-id maps the
+# service user onto the user of the image ({{ __synapse_container_uid }}), so its
+# group reads the configuration (mounted read-only) and the data directory
+# stays owned by {{ __synapse_user }}. Synapse needs no capabilities. Each entry
+# of synapse_podman_extra_args is one quoted word (systemd specifiers escaped).
+ExecStart=/usr/bin/podman run \
+  --name={{ __synapse_container_name }} \
+  --rm \
+  --cgroups=split \
+  --replace \
+  --log-driver=passthrough \
+  --network=host \
+  --userns=keep-id:uid={{ __synapse_container_uid }},gid={{ __synapse_container_uid }} \
+  --user={{ __synapse_container_uid }}:{{ __synapse_container_uid }} \
+  --cap-drop=all \
+  --security-opt=no-new-privileges \
+  --no-healthcheck \
+  --env=SYNAPSE_CONFIG_PATH={{ __synapse_config_file }} \
+{% for volume in __synapse_container_volumes %}
+  --volume={{ volume }} \
+{% endfor %}
+{% for arg in synapse_podman_extra_args %}
+  "{{ arg | replace('\\', '\\\\') | replace('"', '\\"') | replace('%', '%%') | replace('$', '$$') }}" \
+{% endfor %}
+  {{ __synapse_container_image }}
+
+ExecStop=/usr/bin/podman stop --time=30 {{ __synapse_container_name }}
+TimeoutStopSec=60
+
+Restart=on-failure
+RestartSec=10
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=synapse
+
+[Install]
+WantedBy=multi-user.target

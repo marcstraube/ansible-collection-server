@@ -1,0 +1,199 @@
+---
+# Runs after the backup tasks and before the install tasks, with every tag
+# (it only reads): reads the installed release, refuses downgrades and
+# checks a backup set named in synapse_update_restore, all before any
+# change. update_apply.yml acts on the result once the configuration of
+# this run is written; the image pull handler reads it as well.
+
+#
+# Installed and target release
+#
+
+# The image pull handler restarts only when 'Restart Synapse' did not run
+# in this role run; a result of an earlier role run in the same play does
+# not count
+- name: Update | Reset the restart result of an earlier role run
+  ansible.builtin.set_fact:
+    __synapse_restart:
+      skipped: true
+
+- name: Update | Check for the unit of the role (container method)
+  ansible.builtin.stat:
+    path: '{{ __synapse_unit_file }}'
+  register: __synapse_unit_stat
+  when: __synapse_install_method == 'container'
+
+# The deployed unit carries the image of the running container
+- name: Update | Read the unit of the role (container method)
+  ansible.builtin.slurp:
+    src: '{{ __synapse_unit_file }}'
+  register: __synapse_unit_content
+  when:
+    - __synapse_install_method == 'container'
+    - __synapse_unit_stat.stat.exists
+
+- name: Update | Read the installed package (package method)
+  ansible.builtin.package_facts:
+  when: __synapse_install_method == 'package'
+
+- name: Update | Set version facts
+  ansible.builtin.set_fact:
+    __synapse_installed_version: '{{ __synapse_installed }}'
+    # The package method follows the package; only the container method
+    # changes the release itself
+    __synapse_target_version: >-
+      {{ synapse_version if __synapse_install_method == 'container' else __synapse_installed }}
+    __synapse_version_changed: >-
+      {{ __synapse_install_method == 'container' and __synapse_installed | length > 0
+         and __synapse_installed != synapse_version }}
+    __synapse_downgrade: >-
+      {{ __synapse_install_method == 'container' and __synapse_installed | length > 0
+         and __synapse_installed is version(synapse_version, '>') }}
+  vars:
+    __synapse_pkg: "{{ ansible_facts['packages'][__synapse_main_package] | default([{}]) | first }}"
+    __synapse_installed: >-
+      {{ ((__synapse_unit_content.content | default('') | b64decode
+           | regex_findall('(?m):v([0-9]+\.[0-9]+\.[0-9]+)\s*$')) + ['']) | first
+         if __synapse_install_method == 'container'
+         else (__synapse_pkg_full_version | regex_replace(__synapse_upstream_pattern, '\g<1>')) }}
+
+#
+# Backup sets and guards
+#
+
+# A marker left by an earlier run (an update or a restore that did not
+# reach the health check) stays: this run neither removes it after a
+# failure nor backs up the state it guards
+- name: Update | Read the update marker of an earlier run
+  ansible.builtin.stat:
+    path: '{{ __synapse_update_marker }}'
+    get_checksum: false
+  register: __synapse_marker_before
+
+# The range the podman storage was built for (service.yml records it); the
+# image pull handler restarts only on an unchanged range
+- name: Update | Check the subordinate ID range record of the podman storage
+  ansible.builtin.stat:
+    path: '{{ __synapse_subid_state_file }}'
+    get_checksum: false
+  register: __synapse_subid_state_stat
+  when: __synapse_install_method == 'container'
+
+- name: Update | Read the subordinate ID range of the podman storage
+  ansible.builtin.slurp:
+    src: '{{ __synapse_subid_state_file }}'
+  register: __synapse_subid_state_before
+  when:
+    - __synapse_install_method == 'container'
+    - __synapse_subid_state_stat.stat.exists
+
+- name: Update | Set the subordinate ID range fact
+  ansible.builtin.set_fact:
+    __synapse_subid_recorded: >-
+      {{ __synapse_subid_state_before.content | default('') | b64decode | trim }}
+
+- name: Update | Set the restore retry fact
+  ansible.builtin.set_fact:
+    __synapse_restore_retry: >-
+      {{ (__synapse_marker_before.stat.exists | default(false)) and synapse_update_restore | length > 0 }}
+
+# A set is complete once its VERSION file exists (the script writes it
+# last and only then renames the set to its name); unfinished sets keep a
+# hidden .partial- name
+- name: Update | List the complete backup sets
+  ansible.builtin.find:
+    paths: '{{ synapse_backup_dir }}'
+    file_type: file
+    patterns: 'VERSION'
+    recurse: true
+    depth: 2
+  register: __synapse_backup_versions
+  failed_when: false
+
+- name: Update | Set the backup sets fact
+  ansible.builtin.set_fact:
+    __synapse_backup_sets: >-
+      {{ __synapse_backup_versions.files | default([]) | map(attribute='path') | map('dirname')
+         | map('basename') | select('match', __synapse_set_pattern) | sort }}
+
+- name: Update | Refuse a downgrade without a backup set to restore
+  ansible.builtin.assert:
+    that:
+      - not __synapse_downgrade | bool or synapse_update_restore | length > 0
+    fail_msg: |
+      Refusing to downgrade Synapse from {{ __synapse_installed_version }} to
+      {{ synapse_version }}: the database migrations of Synapse are forward-only.
+
+      Restore the backup set taken before the upgrade by passing
+      synapse_update_restore with its name together with the lower version.
+      Backup sets in {{ synapse_backup_dir }}:
+      {% for set in __synapse_backup_sets %}
+        - {{ set }}
+      {% else %}
+        (none)
+      {% endfor %}
+
+# A restore replaces the database and the data directory together; a
+# database on another host is not part of a set
+- name: Update | Validate the backup set to restore
+  ansible.builtin.assert:
+    that:
+      - synapse_db_type == 'sqlite' or __synapse_db_local | bool
+      - synapse_update_restore in __synapse_backup_sets
+      - synapse_update_restore | regex_replace(__synapse_set_pattern, '\g<1>') == __synapse_target_version
+    fail_msg: |
+      {% if not (synapse_db_type == 'sqlite' or __synapse_db_local | bool) %}
+      synapse_update_restore needs the database on this host: the set holds no
+      dump of the database on {{ synapse_db_host }}. Restore that database there
+      and the data directory from data.tar.gz by hand.
+      {% else %}
+      synapse_update_restore '{{ synapse_update_restore }}' is not a complete
+      backup set in {{ synapse_backup_dir }}, or its version does not match
+      the Synapse version {{ __synapse_target_version | default('(not installed)', true) }}.
+      A set restores the data of the version in its name; with the container
+      method pass that synapse_version alongside, with the package method the
+      installed package must carry it.
+      Complete backup sets:
+      {% for set in __synapse_backup_sets %}
+        - {{ set }}
+      {% else %}
+        (none)
+      {% endfor %}
+      {% endif %}
+  when: synapse_update_restore | length > 0
+
+- name: Update | Check the files of the backup set to restore
+  ansible.builtin.stat:
+    path: '{{ synapse_backup_dir }}/{{ synapse_update_restore }}/{{ item }}'
+    get_checksum: false
+  loop: >-
+    {{ ['VERSION', 'data.tar.gz']
+       + (['db.dump'] if __synapse_db_local | bool else [])
+       + (['homeserver.db'] if synapse_db_type == 'sqlite' else []) }}
+  register: __synapse_restore_files
+  when: synapse_update_restore | length > 0
+
+- name: Update | Assert the backup set to restore is complete
+  ansible.builtin.assert:
+    that:
+      - __synapse_missing | length == 0
+    fail_msg: >-
+      Backup set {{ synapse_update_restore }} lacks {{ __synapse_missing | join(', ') }};
+      nothing was changed. Restore another set.
+    quiet: true
+  vars:
+    __synapse_missing: >-
+      {{ __synapse_restore_files.results | rejectattr("stat.exists") | map(attribute="item") | list }}
+  when: synapse_update_restore | length > 0
+
+# Without synapse_backup_enabled an update has no set to go back to
+- name: Update | Warn about a version change without a pre-update set
+  ansible.builtin.debug:
+    msg: >-
+      synapse_backup_enabled is false: the update from
+      {{ __synapse_installed_version }} to {{ synapse_version }} runs without
+      a pre-update backup set. Synapse migrates the database on start and
+      cannot go back to {{ __synapse_installed_version }} without one.
+  when:
+    - __synapse_version_changed | bool
+    - not synapse_backup_enabled | bool

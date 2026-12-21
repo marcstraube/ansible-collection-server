@@ -1,0 +1,20 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: true
+
+  vars:
+    podman_compose_enabled: false
+    podman_docker_enabled: false
+    podman_docker_alias_enabled: false
+    podman_docker_socket_symlink_enabled: false
+    podman_tools: []
+
+  tasks:
+    - name: Converge | Include podman role
+      ansible.builtin.include_role:
+        name: marcstraube.common.podman
+
+    - name: Converge | Include synapse role  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'

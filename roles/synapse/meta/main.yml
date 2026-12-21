@@ -1,0 +1,31 @@
+---
+galaxy_info:
+  author: Marc Straube
+  description: >-
+    Install and configure the Synapse Matrix homeserver from the distribution
+    package or as a rootless Podman container
+  license: MIT
+  min_ansible_version: '2.19'
+
+  platforms:
+    - name: ArchLinux
+      versions:
+        - all
+
+    - name: Debian
+      versions:
+        - trixie
+
+    - name: EL
+      versions:
+        - all
+
+  galaxy_tags:
+    - matrix
+    - synapse
+    - chat
+    - homeserver
+    - federation
+    - podman
+
+dependencies: []

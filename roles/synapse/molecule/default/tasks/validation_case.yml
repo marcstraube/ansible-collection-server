@@ -1,0 +1,35 @@
+---
+# Runs the role with the settings of one validation case (__case.vars over
+# the settings of the instance in __base) and records the failure message
+# under __case.key. A case that does not fail records nothing.
+- name: Side Effect | Run the role with invalid settings
+  block:
+    - name: Side Effect | Include synapse role with invalid settings  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        synapse_install_method: '{{ __case.vars.synapse_install_method | default(__base.synapse_install_method) }}'
+        synapse_version: '{{ __case.vars.synapse_version | default(__base.synapse_version) }}'
+        synapse_server_name: '{{ __case.vars.synapse_server_name | default(__base.synapse_server_name) }}'
+        synapse_public_baseurl: '{{ __case.vars.synapse_public_baseurl | default(__base.synapse_public_baseurl) }}'
+        synapse_bind_addresses: '{{ __case.vars.synapse_bind_addresses | default(__base.synapse_bind_addresses) }}'
+        synapse_db_type: '{{ __case.vars.synapse_db_type | default(__base.synapse_db_type) }}'
+        synapse_db_password: '{{ __case.vars.synapse_db_password | default(__base.synapse_db_password) }}'
+        synapse_registration_shared_secret: >-
+          {{ __case.vars.synapse_registration_shared_secret | default(__base.synapse_registration_shared_secret) }}
+        synapse_federation_enabled: >-
+          {{ __case.vars.synapse_federation_enabled | default(__base.synapse_federation_enabled) }}
+        synapse_federation_domain_whitelist: >-
+          {{ __case.vars.synapse_federation_domain_whitelist | default(__base.synapse_federation_domain_whitelist) }}
+        synapse_matrix_rtc_transports: >-
+          {{ __case.vars.synapse_matrix_rtc_transports | default(__base.synapse_matrix_rtc_transports) }}
+        synapse_rc_delayed_event_mgmt: >-
+          {{ __case.vars.synapse_rc_delayed_event_mgmt | default(__base.synapse_rc_delayed_event_mgmt) }}
+        synapse_app_services: '{{ __case.vars.synapse_app_services | default(__base.synapse_app_services) }}'
+        synapse_users: '{{ __case.vars.synapse_users | default(__base.synapse_users) }}'
+        synapse_config_extra: '{{ __case.vars.synapse_config_extra | default(__base.synapse_config_extra) }}'
+  rescue:
+    - name: Side Effect | Record the failure of the case
+      ansible.builtin.set_fact:
+        __side_effect_failures: >-
+          {{ __side_effect_failures | default({}) | combine({__case.key: ansible_failed_result | to_json}) }}

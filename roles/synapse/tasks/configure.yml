@@ -1,0 +1,159 @@
+---
+# Writes homeserver.yaml, the log configuration, the secret files and the
+# application service registrations. service.yml tests a changed
+# configuration with the running release before it restarts Synapse
+# (python -m synapse.config); a failing start fails the run anyway.
+
+# The package method keeps the directories of the package
+- name: Configure | Configuration directory (container method)
+  ansible.builtin.file:
+    path: '{{ __synapse_config_dir }}'
+    state: directory
+    owner: root
+    group: '{{ __synapse_group }}'
+    mode: '0750'
+  when: __synapse_install_method == 'container'
+
+- name: Configure | Data directory (container method)
+  ansible.builtin.file:
+    path: '{{ __synapse_data_dir }}'
+    state: directory
+    owner: '{{ __synapse_user }}'
+    group: '{{ __synapse_group }}'
+    mode: '0700'
+  when: __synapse_install_method == 'container'
+
+#
+# Secrets
+#
+# Package method: readable for root only; systemd copies them into the
+# credentials directory of the unit at every start (LoadCredential), owned
+# by the service user. Container method: readable for the group of the
+# service user, which reads them in the container. An emptied secret
+# removes its file (Synapse falls back to its own value).
+
+- name: Configure | Secrets directory
+  ansible.builtin.file:
+    path: '{{ __synapse_secrets_dir }}'
+    state: directory
+    owner: root
+    group: "{{ 'root' if __synapse_install_method == 'package' else __synapse_group }}"
+    mode: "{{ '0700' if __synapse_install_method == 'package' else '0750' }}"
+
+- name: Configure | Deploy the secret files
+  ansible.builtin.copy:
+    content: '{{ item.value }}'
+    dest: '{{ __synapse_secrets_dir }}/{{ item.name }}'
+    owner: root
+    group: "{{ 'root' if __synapse_install_method == 'package' else __synapse_group }}"
+    mode: "{{ '0600' if __synapse_install_method == 'package' else '0640' }}"
+  loop: '{{ __synapse_secrets | selectattr("name", "in", __synapse_secrets_set) | list }}'
+  loop_control:
+    label: '{{ item.name }}'
+  register: __synapse_secret_files
+  no_log: true
+  diff: false
+  notify: Restart Synapse
+
+- name: Configure | Remove the files of unset secrets
+  ansible.builtin.file:
+    path: '{{ __synapse_secrets_dir }}/{{ item }}'
+    state: absent
+  loop: '{{ __synapse_secrets | map(attribute="name") | difference(__synapse_secrets_set) }}'
+  register: __synapse_secret_removed
+  notify: Restart Synapse
+
+#
+# Application services
+#
+
+- name: Configure | Application service directory
+  ansible.builtin.file:
+    path: '{{ __synapse_app_services_dir }}'
+    state: directory
+    owner: root
+    group: '{{ __synapse_group }}'
+    mode: '0750'
+
+# The registration holds both tokens of the application service
+- name: Configure | Deploy the application service registrations
+  ansible.builtin.template:
+    src: appservice.yaml.j2
+    dest: '{{ __synapse_app_services_dir }}/{{ item.id }}.yaml'
+    owner: root
+    group: '{{ __synapse_group }}'
+    mode: '0640'
+  loop: '{{ synapse_app_services }}'
+  loop_control:
+    label: '{{ item.id }}'
+  register: __synapse_app_service_result
+  no_log: true
+  diff: false
+  notify: Restart Synapse
+
+# Registrations of removed entries leave the directory of the role
+- name: Configure | Find the registrations of removed application services
+  ansible.builtin.find:
+    paths: '{{ __synapse_app_services_dir }}'
+    patterns: '*.yaml'
+    excludes: "{{ synapse_app_services | map(attribute='id') | map('regex_replace', '$', '.yaml') | list }}"
+  register: __synapse_old_app_services
+
+- name: Configure | Remove the registrations of removed application services
+  ansible.builtin.file:
+    path: '{{ item.path }}'
+    state: absent
+  loop: '{{ __synapse_old_app_services.files | default([]) }}'
+  loop_control:
+    label: '{{ item.path | basename }}'
+  register: __synapse_app_service_removed
+  notify: Restart Synapse
+
+#
+# Configuration
+#
+
+- name: Configure | Deploy the log configuration
+  ansible.builtin.template:
+    src: log_config.yaml.j2
+    dest: '{{ __synapse_log_config_file }}'
+    owner: root
+    group: '{{ __synapse_group }}'
+    mode: '0640'
+  register: __synapse_log_config_result
+  notify: Restart Synapse
+
+# homeserver.yaml holds the database password and synapse_config_extra may
+# carry secrets of upstream settings, also on the side of the old file when
+# they are removed: the task never shows a diff or its arguments
+- name: Configure | Deploy homeserver.yaml
+  ansible.builtin.template:
+    src: homeserver.yaml.j2
+    dest: '{{ __synapse_config_file }}'
+    owner: root
+    group: '{{ __synapse_group }}'
+    mode: '0640'
+  register: __synapse_homeserver_result
+  no_log: true
+  diff: false
+  notify: Restart Synapse
+
+# The unit of the Debian package also reads conf.d/, after homeserver.yaml:
+# the package keeps server_name and report_stats there (debconf reads them
+# back on upgrades), so they carry the values of the role
+- name: Configure | Deploy the debconf settings of the package (Debian)
+  ansible.builtin.template:
+    src: 'conf.d-{{ item }}.j2'
+    dest: '{{ __synapse_config_dir }}/conf.d/{{ item }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - 'server_name.yaml'
+    - 'report_stats.yaml'
+  when:
+    - __synapse_install_method == 'package'
+    - ansible_facts['os_family'] == 'Debian'
+    - not (ansible_check_mode and __synapse_version_before | default("") | length == 0)
+  register: __synapse_confd_result
+  notify: Restart Synapse

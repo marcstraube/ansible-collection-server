@@ -1,0 +1,11 @@
+{{ ansible_managed | comment }}
+
+[Unit]
+Description=Timer for the Synapse backup set
+
+[Timer]
+OnCalendar={{ synapse_backup_on_calendar }}
+Persistent=true
+
+[Install]
+WantedBy=timers.target

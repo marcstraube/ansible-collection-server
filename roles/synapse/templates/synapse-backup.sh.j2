@@ -1,0 +1,233 @@
+#!/bin/bash
+{{ ansible_managed | comment }}
+#
+# Writes one backup set of Synapse:
+{% if __synapse_db_local | bool %}
+#   db.dump        pg_dump -Fc of the PostgreSQL database on this host
+{% elif synapse_db_type == 'sqlite' %}
+#   homeserver.db  consistent copy of the SQLite database (backup API)
+{% else %}
+#   (the PostgreSQL database runs on another host and is backed up there)
+{% endif %}
+#   data.tar.gz    the data directory {{ __synapse_data_dir }}: signing key,
+#                  media store, a registration secret Synapse generated
+#   config.tar.gz  {{ __synapse_config_dir }}: homeserver.yaml, the secret
+#                  files and the application service registrations
+# The version in the set name is the one of the installed release.
+#
+# Usage: synapse-backup [scheduled|update [<set to keep>]]
+#
+#   scheduled  (default) Set synapse-scheduled-<version>-<timestamp>, run
+#              by {{ __synapse_backup_service_name }}.
+{% if synapse_backup_stop_service | bool %}
+#              Stops Synapse while the set is written and starts it again
+#              afterwards, also when the backup fails.
+{% else %}
+#              Takes the set from the running server.
+{% endif %}
+#   update     Set synapse-<version>-<timestamp>, run by the role before a
+#              version change or a restore. The set named as the second
+#              argument (the set a restore reads) is never removed.
+#
+# A set is written into .partial-<name> and renamed to its name once it is
+# complete, the VERSION file last; a failed run removes the partial
+# directory. Only complete sets (with VERSION) count for the rotation and
+# for a restore.
+#
+# The runs hold {{ __synapse_backup_lock }}, so the timer, a manual run and
+# the pre-update set of the role wait for each other. A scheduled set
+# refuses to start while {{ __synapse_update_marker }} exists: the role
+# sets it before an update or a restore stops Synapse and removes it once
+# Synapse answers again; a reboot clears it as well.
+#
+# The retention is count-based and separate per kind: the set just written
+# counts, older sets of the same kind beyond the count are removed.
+# Scheduled sets kept: {{ synapse_backup_keep | int }}
+# Pre-update sets kept: {{ synapse_backup_update_keep | int }}
+
+set -euo pipefail
+umask 077
+
+KIND="${1:-scheduled}"
+PROTECT="${2:-}"
+BACKUP_DIR={{ synapse_backup_dir | quote }}
+BACKUP_DIR="${BACKUP_DIR%/}"
+DATA_DIR={{ __synapse_data_dir | quote }}
+CONFIG_DIR={{ __synapse_config_dir | quote }}
+SERVICE="{{ __synapse_service_name }}"
+LOCK="{{ __synapse_backup_lock }}"
+MARKER="{{ __synapse_update_marker }}"
+
+case "${KIND}" in
+    scheduled)
+        PREFIX="synapse-scheduled-"
+        KEEP={{ synapse_backup_keep | int }}
+        ;;
+    update)
+        PREFIX="synapse-"
+        KEEP={{ synapse_backup_update_keep | int }}
+        ;;
+    *)
+        echo "Usage: $0 [scheduled|update [<set to keep>]]" >&2
+        exit 64
+        ;;
+esac
+
+exec 9> "${LOCK}"
+if ! flock -n 9; then
+    echo "Waiting for the backup run that holds ${LOCK}"
+    flock 9
+fi
+
+if [ "${KIND}" = scheduled ] && [ -e "${MARKER}" ]; then
+    echo "An update or a restore of Synapse by the role is in progress (${MARKER}): no scheduled set." >&2
+    echo "The role removes it when Synapse answers again, a reboot clears /run;" >&2
+    echo "after an aborted run remove it by hand once Synapse is fine again." >&2
+    exit 75
+fi
+
+# Upstream release of the installed Synapse
+{% if __synapse_install_method == 'container' %}
+# (the image tag in the unit of the role)
+VERSION=$(grep -oE ':v[0-9]+\.[0-9]+\.[0-9]+[[:space:]]*$' "{{ __synapse_unit_file }}" 2>/dev/null \
+    | head -n 1 | sed -E 's/^:v//; s/[[:space:]]+$//' || true)
+{% elif ansible_facts['os_family'] == 'Debian' %}
+VERSION=$(dpkg-query -W -f='${Version}' {{ __synapse_main_package | quote }} 2>/dev/null \
+    | sed -E 's/^[0-9]+://; s/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/' || true)
+{% else %}
+VERSION=$(pacman -Q {{ __synapse_main_package | quote }} 2>/dev/null | cut -d' ' -f2 \
+    | sed -E 's/^[0-9]+://; s/^([0-9]+\.[0-9]+\.[0-9]+).*/\1/' || true)
+{% endif %}
+if ! [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Synapse is not installed: no release version found" >&2
+    exit 1
+fi
+
+NAME="${PREFIX}${VERSION}-$(date +%Y%m%dT%H%M%S)"
+SET="${BACKUP_DIR}/${NAME}"
+PARTIAL="${BACKUP_DIR}/.partial-${NAME}"
+RESTART=0
+
+# Every exit removes an unfinished set and starts Synapse again when this
+# run stopped it, so a failing dump leaves neither a partial set nor
+# Synapse down. TERM and INT exit through the same path.
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    if [ -d "${PARTIAL}" ]; then
+        echo "Removing the unfinished set ${PARTIAL}" >&2
+        rm -rf -- "${PARTIAL}"
+    fi
+    if [ -n "${WORK:-}" ]; then
+        rm -rf -- "${WORK}"
+    fi
+    if [ "${RESTART}" = 1 ]; then
+        echo "Starting ${SERVICE} again"
+        systemctl start "${SERVICE}" || rc=1
+    fi
+    exit "${rc}"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+if [ -e "${SET}" ]; then
+    echo "Backup set ${SET} exists already" >&2
+    exit 1
+fi
+echo "Writing backup set ${SET}"
+mkdir -p "${BACKUP_DIR}"
+mkdir -m 0700 "${PARTIAL}"
+
+{% if synapse_backup_stop_service | bool %}
+# A scheduled set is taken with Synapse stopped, so the database and the
+# media store are of the same moment
+if [ "${KIND}" = scheduled ] && systemctl is-active --quiet "${SERVICE}"; then
+    echo "Stopping ${SERVICE} for the backup"
+    RESTART=1
+    systemctl stop "${SERVICE}"
+fi
+
+{% endif %}
+{% if __synapse_db_local | bool %}
+# pg_dump runs as the postgres user over the local socket (peer
+# authentication) and gives a consistent copy of a running server; the
+# redirect keeps the dump root-owned. setpriv opens no PAM session, which
+# could print a message of the day into the dump.
+setpriv --reuid=postgres --regid=postgres --init-groups -- \
+    pg_dump -Fc -p {{ synapse_db_port | int }} {{ synapse_db_name | quote }} > "${PARTIAL}/db.dump"
+{% elif synapse_db_type == 'sqlite' %}
+# The backup API of SQLite copies a consistent state, also from a running
+# server; a plain copy of a live database file may be torn. Synapse writes
+# the data directory, so the copy runs as its user ({{ __synapse_user }}): a
+# database swapped for a symlink reaches nothing that user cannot read. It
+# copies into a work directory of its own in the data directory (same file
+# system, left out of data.tar.gz) and writes the copy to file descriptor
+# 3, which root opened in the set.
+WORK="${DATA_DIR}/.synapse-backup-${NAME}"
+# Work directories of runs that were killed (this run holds the lock)
+find "${DATA_DIR}" -mindepth 1 -maxdepth 1 -name '.synapse-backup-*' -exec rm -rf -- {} + \
+    || echo "Warning: could not remove every leftover work directory in ${DATA_DIR}" >&2
+if [ -e "${DATA_DIR}/homeserver.db" ] || [ -L "${DATA_DIR}/homeserver.db" ]; then
+    if [ -L "${DATA_DIR}/homeserver.db" ] || [ ! -f "${DATA_DIR}/homeserver.db" ]; then
+        echo "${DATA_DIR}/homeserver.db is not a regular file" >&2
+        exit 1
+    fi
+    setpriv --reuid={{ __synapse_user | quote }} --regid={{ __synapse_group | quote }} --init-groups -- \
+        /usr/bin/python3 -I -c '
+import os, shutil, sqlite3, stat, sys
+if not stat.S_ISREG(os.lstat(sys.argv[1]).st_mode):
+    sys.exit(sys.argv[1] + " is not a regular file")
+os.mkdir(sys.argv[2], 0o700)
+try:
+    copy = os.path.join(sys.argv[2], "homeserver.db")
+    src = sqlite3.connect(sys.argv[1])
+    dst = sqlite3.connect(copy)
+    with dst:
+        src.backup(dst)
+    dst.close()
+    src.close()
+    with open(copy, "rb") as data, os.fdopen(3, "wb") as out:
+        shutil.copyfileobj(data, out)
+finally:
+    shutil.rmtree(sys.argv[2])
+' "${DATA_DIR}/homeserver.db" "${WORK}" 3> "${PARTIAL}/homeserver.db"
+fi
+{% endif %}
+
+# Entries are relative to the directories and keep their owners. tar exits
+# 1 when a file changed while it was read, which a copy of a running server
+# accepts (uploads arrive as new files).
+TAR_RC=0
+tar --warning=no-file-changed -czf "${PARTIAL}/data.tar.gz" -C "${DATA_DIR}" \
+    --exclude=./homeserver.db --exclude=./homeserver.db-wal --exclude=./homeserver.db-shm \
+    --exclude=./homeserver.db-journal --exclude='./.synapse-backup-*' . || TAR_RC=$?
+if [ "${TAR_RC}" -gt 1 ]; then
+    echo "Archiving ${DATA_DIR} failed (tar exit status ${TAR_RC})" >&2
+    exit "${TAR_RC}"
+fi
+tar -czf "${PARTIAL}/config.tar.gz" -C "${CONFIG_DIR}" .
+
+echo "${VERSION}" > "${PARTIAL}/VERSION"
+mv -T -- "${PARTIAL}" "${SET}"
+
+# Rotation: complete sets of this kind, newest first, without the set just
+# written and the protected set; everything beyond the retention is
+# removed. A pre-update rotation leaves the scheduled sets alone.
+FIND_ARGS=("${BACKUP_DIR}" -mindepth 1 -maxdepth 1 -type d -name "${PREFIX}*" ! -path "${SET}")
+if [ "${KIND}" = update ]; then
+    FIND_ARGS+=(! -name 'synapse-scheduled-*')
+fi
+if [ -n "${PROTECT}" ]; then
+    FIND_ARGS+=(! -path "${BACKUP_DIR}/${PROTECT}")
+fi
+find "${FIND_ARGS[@]}" -exec test -e '{}/VERSION' ';' -printf '%T@ %p\n' \
+    | sort -rn \
+    | tail -n +$((KEEP > 1 ? KEEP : 1)) \
+    | cut -d' ' -f2- \
+    | while IFS= read -r OLD_SET; do
+        echo "Removing backup set ${OLD_SET} beyond the retention of ${KEEP}"
+        rm -rf -- "${OLD_SET}"
+    done
+
+echo "Backup set ${SET} completed: $(date)"

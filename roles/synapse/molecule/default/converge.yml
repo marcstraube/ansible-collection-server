@@ -1,0 +1,27 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: true
+
+  vars:
+    podman_compose_enabled: false
+    podman_docker_enabled: false
+    podman_docker_alias_enabled: false
+    podman_docker_socket_symlink_enabled: false
+    podman_tools: []
+    # Files of the image owned by IDs the reduced subordinate range cannot
+    # map stay owned by root instead of failing the pull
+    podman_storage_options:
+      overlay:
+        mountopt: 'nodev,metacopy=on'
+        ignore_chown_errors: 'true'
+
+  tasks:
+    - name: Converge | Include podman role
+      ansible.builtin.include_role:
+        name: marcstraube.common.podman
+      when: __molecule_container | bool
+
+    - name: Converge | Include synapse role  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'

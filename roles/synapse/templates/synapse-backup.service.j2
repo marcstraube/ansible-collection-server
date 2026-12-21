@@ -1,0 +1,12 @@
+{{ ansible_managed | comment }}
+
+[Unit]
+Description=Synapse backup set
+Documentation=https://element-hq.github.io/synapse/latest/usage/administration/backups.html
+
+[Service]
+Type=oneshot
+ExecStart={{ __synapse_backup_script }} scheduled
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=synapse-backup

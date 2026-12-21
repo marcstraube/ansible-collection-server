@@ -1,0 +1,19 @@
+---
+- name: Destroy Vagrant instances
+  hosts: localhost
+  gather_facts: false
+  vars:
+    __molecule_ephemeral_directory: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}"
+  tasks:
+    - name: Destroy | Check for the Vagrantfile in the ephemeral directory
+      ansible.builtin.stat:
+        path: "{{ __molecule_ephemeral_directory }}/Vagrantfile"
+      register: __molecule_vagrantfile
+
+    - name: Destroy | Destroy Vagrant VMs
+      ansible.builtin.command:
+        cmd: vagrant destroy -f
+        chdir: "{{ __molecule_ephemeral_directory }}"
+      when: __molecule_vagrantfile.stat.exists
+      register: __molecule_vagrant_destroy
+      changed_when: "'Removing domain' in __molecule_vagrant_destroy.stdout"

@@ -1,0 +1,8 @@
+{{ ansible_managed | comment }}
+#
+# Read after homeserver.yaml by the unit of the Debian package, which keeps
+# the server name here (debconf matrix-synapse/server-name). The package
+# reads the value back into debconf on an upgrade and writes it unquoted:
+# the value stays unquoted here, so an upgrade leaves the file unchanged.
+
+server_name: {{ synapse_server_name | to_json if synapse_server_name is match('^\[') else synapse_server_name }}

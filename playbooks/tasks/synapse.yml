@@ -1,0 +1,64 @@
+---
+# =============================================================================
+# Synapse Matrix Homeserver Tasks
+# =============================================================================
+# Task file for Synapse deployment — single source of truth.
+# Import it from a play with `ansible.builtin.import_tasks`.
+#
+# Stack: podman (container method), postgresql (local database), synapse,
+# nginx.
+#
+# Synapse listens on 127.0.0.1 over plain HTTP; nginx terminates TLS in
+# front of it. The nginx site, its certificate and the well-known files of
+# the server name come from the inventory (nginx_sites); see the README of
+# the synapse role for the locations.
+#
+# podman runs for the container method, which Rocky Linux and hosts other
+# than x86_64 use whatever synapse_install_method says. postgresql runs
+# before synapse, which creates its database and user on a server of this
+# host; the role is gated on postgresql_enabled as well, and a database on
+# another host needs neither.
+#
+# Roles are imported statically (import_role) so their internal sub-tags are
+# exposed to --tags / --list-tags. Run `ansible-playbook … --list-tags` to see
+# the full set. Dynamic include_role would hide sub-tags behind the include.
+# =============================================================================
+
+- name: Synapse | Import podman role
+  ansible.builtin.import_role:
+    name: marcstraube.common.podman
+  tags:
+    - synapse
+    - podman
+  when:
+    - synapse_enabled | bool
+    - >-
+      synapse_install_method | default('package') == 'container'
+      or ansible_facts['os_family'] not in ['Archlinux', 'Debian']
+      or ansible_facts['architecture'] != 'x86_64'
+
+- name: Synapse | Import postgresql role
+  ansible.builtin.import_role:
+    name: marcstraube.server.postgresql
+  tags:
+    - synapse
+    - postgresql
+  when:
+    - synapse_enabled | bool
+    - synapse_db_type | default('postgresql') == 'postgresql'
+    - synapse_db_host | default('127.0.0.1') in ['127.0.0.1', '::1', 'localhost']
+
+- name: Synapse | Import synapse role
+  ansible.builtin.import_role:
+    name: marcstraube.server.synapse
+  tags:
+    - synapse
+  when: synapse_enabled | bool
+
+- name: Synapse | Import nginx role
+  ansible.builtin.import_role:
+    name: marcstraube.server.nginx
+  tags:
+    - synapse
+    - nginx
+  when: synapse_enabled | bool

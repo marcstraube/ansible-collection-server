@@ -1,0 +1,52 @@
+---
+# Compares the Synapse package with the minimum version, using the
+# distribution's own version rules (Debian revisions such as +trixie1,
+# Arch Linux package releases). Passes when the installed version or the
+# version the update would install meets the minimum.
+#
+# Input:
+#   __synapse_check_stage      'pre' (before the package task) or 'post'
+#   __synapse_check_installed  installed version, '' when not installed
+#   __synapse_check_candidate  version the update would install, '' if none
+#
+# A minimum without an epoch takes the epoch of the compared version: dpkg
+# and vercmp treat a missing epoch as 0.
+
+- name: Version Check | Compare with the minimum version
+  ansible.builtin.command:
+    argv: '{{ __synapse_vercmp_argv[ansible_facts["os_family"]] }}'
+  vars:
+    __synapse_check_minimum: >-
+      {{ (item.split(':') | first ~ ':' ~ __synapse_minimum)
+         if (':' not in (__synapse_minimum | string) and item is match('^[0-9]+:'))
+         else (__synapse_minimum | string) }}
+    # dpkg answers with its exit code, vercmp prints -1, 0 or 1
+    __synapse_vercmp_argv:
+      Debian: ['dpkg', '--compare-versions', '{{ item }}', 'ge', '{{ __synapse_check_minimum }}']
+      Archlinux: ['vercmp', '{{ item }}', '{{ __synapse_check_minimum }}']
+  loop: '{{ [__synapse_check_installed, __synapse_check_candidate] | select | unique | list }}'
+  register: __synapse_check_result
+  changed_when: false
+  failed_when: __synapse_check_result.rc not in [0, 1]
+  check_mode: false
+
+- name: Version Check | Assert the minimum version
+  ansible.builtin.assert:
+    that:
+      - __synapse_check_met | length > 0
+    fail_msg: >-
+      synapse_packages_minimum requires {{ __synapse_minimum }};
+      installed: {{ __synapse_check_installed | default('none', true) }}{{
+        ('; the update would install: ' ~ (__synapse_check_candidate | default('none', true)))
+        if __synapse_check_stage == 'pre' else '' }}.
+      The repository does not carry the required version yet{{
+        ', nothing was changed' if __synapse_check_stage == 'pre' else '' }}.
+    success_msg: >-
+      {{ __synapse_main_package }} {{ (__synapse_check_met + ['']) | first }} meets the
+      minimum {{ __synapse_minimum }}
+  vars:
+    __synapse_check_met: >-
+      {{ (__synapse_check_result.results | default([]) | selectattr('rc', 'eq', 0) | map(attribute='item') | list)
+         if ansible_facts['os_family'] == 'Debian'
+         else (__synapse_check_result.results | default([]) | selectattr('stdout', 'in', ['0', '1'])
+               | map(attribute='item') | list) }}

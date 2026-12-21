@@ -1,0 +1,31 @@
+---
+#
+# synapse — Debian
+#
+
+# Package of the package method from packages.matrix.org (amd64 only). The
+# package bundles psycopg2 in its virtualenv; libpq is a recommendation.
+__synapse_packages:
+  - matrix-synapse-py3
+__synapse_packages_postgresql:
+  - libpq5
+__synapse_package_architectures:
+  - 'x86_64'
+
+# Name of the repository file of packages.matrix.org
+__synapse_repo_name: 'matrix-org'
+
+# Configuration, data directory, user and unit of the package. The unit
+# also reads conf.d/, where the package keeps server_name and report_stats
+# (debconf).
+__synapse_pkg_config_dir: '/etc/matrix-synapse'
+__synapse_pkg_data_dir: '/var/lib/matrix-synapse'
+__synapse_pkg_user: 'matrix-synapse'
+__synapse_pkg_group: 'matrix-synapse'
+__synapse_pkg_service_name: 'matrix-synapse.service'
+__synapse_pkg_runtime_dir: 'matrix-synapse'
+__synapse_pkg_pid_file: ''
+__synapse_pkg_register_command: '/usr/bin/register_new_matrix_user'
+
+# Python interpreter of the package (configuration test)
+__synapse_pkg_python: '/opt/venvs/matrix-synapse/bin/python'

@@ -1,0 +1,6 @@
+{{ ansible_managed | comment }}
+#
+# Read after homeserver.yaml by the unit of the Debian package, which keeps
+# this setting here (debconf matrix-synapse/report-stats).
+
+report_stats: {{ synapse_report_stats | bool | to_json }}

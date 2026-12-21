@@ -1,0 +1,68 @@
+---
+- name: Reload Synapse systemd units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: synapse_enabled | bool
+  # Container-safety for molecule (a container without systemd as PID 1
+  # cannot reload); allowed for daemon_reload handlers by the role
+  # conventions. The task that starts the unit reloads with
+  # daemon_reload: true and fails visibly.
+  failed_when: false
+
+# A check run cannot restart a unit the run has not deployed yet; report
+# the failure and continue so the remaining diffs show
+- name: Restart Synapse
+  ansible.builtin.systemd_service:
+    name: '{{ __synapse_service_name }}'
+    state: restarted
+  register: __synapse_restart
+  when: synapse_service_enabled | bool
+  ignore_errors: '{{ ansible_check_mode }}'
+
+# The image pull of install.yml (container method) notifies 'Synapse image
+# pulled'. A pull without anything else to apply (pull policy 'always', an
+# image loaded again) restarts a running Synapse (try-restart: a stopped
+# one, e.g. after a failed restore, stays stopped). Every other case
+# belongs to the tasks of the role, so the restart is left out when
+# 'Restart Synapse' ran already, the unit of the role did not exist at the
+# start of the run (service.yml starts it), this run changes the release
+# or restores a set (update_apply.yml and service.yml), or the subordinate
+# ID range differs from the one the podman storage was built for
+# (service.yml moves the storage first). It holds the backup lock without
+# waiting: during a backup run (which may stop and start Synapse itself)
+# it skips.
+- name: Restart Synapse after an image pull
+  ansible.builtin.command:
+    argv:
+      - flock
+      - --nonblock
+      - --conflict-exit-code
+      - '75'
+      - '{{ __synapse_backup_lock }}'
+      - systemctl
+      - try-restart
+      - '{{ __synapse_service_name }}'
+  register: __synapse_pull_restart
+  changed_when: __synapse_pull_restart.rc == 0
+  failed_when: __synapse_pull_restart.rc not in [0, 75]
+  when:
+    - synapse_enabled | bool
+    - synapse_service_enabled | bool
+    - not ansible_check_mode
+    - __synapse_install_method == 'container'
+    - __synapse_restart is not defined or __synapse_restart is skipped
+    - __synapse_unit_stat.stat.exists | default(false)
+    - not (__synapse_version_changed | default(true) | bool)
+    - synapse_update_restore | length == 0
+    - __synapse_subid_recorded | default('')
+      == synapse_subid_start | string ~ ':' ~ synapse_subid_count | string
+  listen: Synapse image pulled
+
+- name: Restart Synapse backup timer
+  ansible.builtin.systemd_service:
+    name: '{{ __synapse_backup_timer_name }}'
+    state: restarted
+  when:
+    - synapse_backup_enabled | bool
+    - synapse_backup_timer_enabled | bool
+  ignore_errors: '{{ ansible_check_mode }}'

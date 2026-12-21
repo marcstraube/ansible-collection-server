@@ -1,0 +1,33 @@
+# marcstraube.server.synapse/molecule/selinux/Vagrantfile
+#
+# Rocky Linux VMs with SELinux enforcing (libvirt). MOLECULE_PLATFORM_NAME
+# filters which VM to create. SSH reaches each VM through a port forwarded
+# on 127.0.0.1.
+
+platform = ENV['MOLECULE_PLATFORM_NAME'] || ''
+
+VMS = {
+  "synapse-selinux-rocky-9"  => { box: "cloud-image/rocky-9",  port: 2241 },
+  "synapse-selinux-rocky-10" => { box: "cloud-image/rocky-10", port: 2242 },
+}
+
+Vagrant.configure("2") do |config|
+  config.vm.box_check_update = false
+  config.vm.synced_folder ".", "/vagrant", disabled: true
+
+  VMS.each do |name, vm|
+    next unless platform.empty? || platform == name
+
+    config.vm.define name do |node|
+      node.vm.box = vm[:box]
+      node.vm.hostname = name
+      node.vm.network "forwarded_port", guest: 22, host: vm[:port], host_ip: "127.0.0.1", id: "ssh-molecule"
+
+      node.vm.provider "libvirt" do |lv|
+        lv.memory = 2048
+        lv.cpus = 2
+        lv.default_prefix = "molecule-"
+      end
+    end
+  end
+end

@@ -1,0 +1,465 @@
+---
+# Deploys the drop-in (package method) or the unit (container method),
+# starts Synapse and waits for its health check. A configuration error
+# stops Synapse at the start, which the wait reports with the journalctl
+# command that shows the reason.
+
+# The unit name depends on the packages: postgresql.service from the
+# distribution, postgresql-<version>.service from PGDG on Rocky Linux.
+- name: Service | List the PostgreSQL units
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - list-unit-files
+      - --type=service
+      - --no-legend
+      - --plain
+      - 'postgresql*.service'
+  register: __synapse_db_unit_files
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - __synapse_db_local | bool
+    - synapse_db_service | length == 0
+
+- name: Service | Set PostgreSQL unit fact
+  ansible.builtin.set_fact:
+    __synapse_db_service: >-
+      {{ synapse_db_service if synapse_db_service | length > 0
+         else (__synapse_db_units | first if __synapse_db_units | length == 1 else '') }}
+  vars:
+    __synapse_db_units: >-
+      {{ __synapse_db_unit_files.stdout_lines | default([])
+         | map('split') | map('first')
+         | select('match', __synapse_db_unit_pattern) | list }}
+  when: __synapse_db_local | bool
+
+# In check mode on a new host the postgresql role has not installed the
+# server yet, so a missing unit is only an error in a real run
+- name: Service | Validate the PostgreSQL unit
+  ansible.builtin.assert:
+    that:
+      - __synapse_db_service | length > 0
+    fail_msg: |
+      synapse_db_host points to this host, but no single PostgreSQL unit was
+      found ({{ __synapse_db_unit_files.stdout_lines | default([]) | join(', ') or 'none' }}).
+      Run the marcstraube.server.postgresql role before this role, or set
+      synapse_db_service to the unit Synapse depends on.
+    quiet: true
+  when:
+    - __synapse_db_local | bool
+    - not ansible_check_mode
+
+- name: Service | Drop-in directory of the package unit
+  ansible.builtin.file:
+    path: '{{ __synapse_dropin_file | dirname }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: __synapse_install_method == 'package'
+
+- name: Service | Deploy the drop-in of the package unit
+  ansible.builtin.template:
+    src: synapse-dropin.conf.j2
+    dest: '{{ __synapse_dropin_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: __synapse_install_method == 'package'
+  notify:
+    - Reload Synapse systemd units
+    - Restart Synapse
+
+# Applies the file contexts of install.yml to the files the role wrote.
+# container_file_t is a customizable type: restorecon reports files that
+# carry it already as 'not reset as customized', which is no change.
+- name: Service | Apply the SELinux labels of the mounted directories
+  ansible.builtin.command:
+    argv:
+      - restorecon
+      - -R
+      - -v
+      - '{{ __synapse_config_dir }}'
+      - '{{ __synapse_data_dir }}'
+  register: __synapse_restorecon
+  changed_when: __synapse_restorecon.stdout is search('^Relabeled ', multiline=true)
+  when:
+    - __synapse_install_method == 'container'
+    - __synapse_selinux | bool
+    - not ansible_check_mode
+
+- name: Service | Deploy systemd service file
+  ansible.builtin.template:
+    src: synapse.service.j2
+    dest: '{{ __synapse_unit_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: __synapse_install_method == 'container'
+  notify:
+    - Reload Synapse systemd units
+    - Restart Synapse
+
+# The install masked the unit of a new Debian host until the configuration
+# of the role is in place; the restart below starts it
+- name: Service | Unmask the package unit (Debian)
+  ansible.builtin.systemd_service:
+    name: '{{ __synapse_service_name }}'
+    masked: false
+  when:
+    - __synapse_install_method == 'package'
+    - ansible_facts['os_family'] == 'Debian'
+  ignore_errors: '{{ ansible_check_mode }}'
+
+# A changed configuration is tested with the running release before the
+# restart: a refused one fails the run while the server keeps serving. The
+# package method skips the test when a secret changed, since its credentials
+# only reach the unit at the restart. A stopped server (new host, update of
+# the container method, tested in update_apply.yml) starts directly.
+- name: Service | Test a changed configuration before the restart
+  when:
+    - synapse_service_enabled | bool
+    - not ansible_check_mode
+    - >-
+      ([__synapse_homeserver_result, __synapse_log_config_result, __synapse_app_service_result,
+        __synapse_app_service_removed, __synapse_confd_result, __synapse_secret_files, __synapse_secret_removed]
+       | select('changed') | list | length > 0)
+    - >-
+      __synapse_install_method == 'container'
+      or not ((__synapse_secret_files is changed) or (__synapse_secret_removed is changed))
+  vars:
+    __synapse_homeserver_result: {}
+    __synapse_log_config_result: {}
+    __synapse_app_service_result: {}
+    __synapse_app_service_removed: {}
+    __synapse_confd_result: {}
+    __synapse_secret_files: {}
+    __synapse_secret_removed: {}
+  block:
+    - name: Service | Read whether Synapse runs
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - '{{ __synapse_service_name }}'
+      register: __synapse_pretest_active
+      changed_when: false
+      failed_when: false
+
+    - name: Service | Test the configuration with the running release (package method)
+      ansible.builtin.command:
+        argv: '{{ __synapse_config_test_command }}'
+      register: __synapse_pretest_package
+      changed_when: false
+      failed_when: false
+      no_log: true
+      when:
+        - __synapse_install_method == 'package'
+        - __synapse_pretest_active.stdout == 'active'
+
+    - name: Service | Test the configuration with the running release (container method)
+      ansible.builtin.command:
+        argv: >-
+          {{ __synapse_container_job_prefix
+             + ['--entrypoint=python', __synapse_container_image, '-m', 'synapse.config']
+             + (__synapse_config_paths | map('regex_replace', '^', '--config-path=') | list) }}
+      become: true
+      become_user: '{{ __synapse_user }}'
+      environment:
+        XDG_RUNTIME_DIR: '{{ __synapse_runtime_dir }}'
+      register: __synapse_pretest_container
+      changed_when: false
+      failed_when: false
+      no_log: true
+      when:
+        - __synapse_install_method == 'container'
+        - __synapse_pretest_active.stdout == 'active'
+
+    - name: Service | Fail on a configuration the running release refuses
+      ansible.builtin.fail:
+        msg: |
+          Synapse keeps running with its previous configuration in memory:
+          the release it runs refuses the configuration this run wrote, which
+          stays in place for the next start. Fix the inventory and run the
+          role again before Synapse restarts; the role restarts it then.
+          Exit code {{ __synapse_pretest.rc | default('none') }}. The output can quote
+          secrets and is not shown; run the test on the host to see it{{
+            (' (as ' ~ __synapse_user ~ ', XDG_RUNTIME_DIR=' ~ __synapse_runtime_dir ~ ')')
+            if __synapse_install_method == 'container' else '' }}:
+          {{ __synapse_pretest_command | map('quote') | join(' ') }}
+      vars:
+        __synapse_pretest: >-
+          {{ __synapse_pretest_package if __synapse_install_method == 'package'
+             else __synapse_pretest_container }}
+        __synapse_pretest_command: >-
+          {{ __synapse_config_test_command if __synapse_install_method == 'package'
+             else (__synapse_container_job_prefix
+                   + ['--entrypoint=python', __synapse_container_image, '-m', 'synapse.config']
+                   + (__synapse_config_paths | map('regex_replace', '^', '--config-path=') | list)) }}
+      when:
+        - __synapse_pretest_active.stdout == 'active'
+        - __synapse_pretest.rc | default(0) != 0
+
+# The user namespace of podman keeps the subordinate ID range it started
+# with until a migrate, and the image layers stay owned by IDs of the old
+# range: Synapse does not start from them. The podman storage of the
+# service user holds images only (the data and the configuration are bind
+# mounts, containers run with --rm), so removing it and a fresh pull
+# restore it. A file of root records the range the storage was built for: the
+# pause process that holds the namespace ends with the unit, after which
+# the ID maps show the new range while the layers keep the old one. A
+# missing record (new host) falls back to the ID maps. Placed after the
+# configuration test, so a refused configuration leaves the server running.
+- name: Service | Apply the subordinate ID range to podman
+  when:
+    - __synapse_install_method == 'container'
+    - not ansible_check_mode
+  vars:
+    __synapse_subid_range: '{{ synapse_subid_start }}:{{ synapse_subid_count }}'
+    __synapse_id_map_line: ['1', '{{ synapse_subid_start | string }}', '{{ synapse_subid_count | string }}']
+  block:
+    - name: Service | Read the subordinate ID range of the podman storage
+      ansible.builtin.slurp:
+        src: '{{ __synapse_subid_state_file }}'
+      register: __synapse_subid_state
+      failed_when: false
+
+    - name: Service | Read the ID maps of the podman instance
+      ansible.builtin.command:
+        argv:
+          - podman
+          - unshare
+          - cat
+          - '/proc/self/{{ item }}'
+      become: true
+      become_user: '{{ __synapse_user }}'
+      environment:
+        XDG_RUNTIME_DIR: '{{ __synapse_runtime_dir }}'
+      loop:
+        - uid_map
+        - gid_map
+      register: __synapse_id_maps
+      changed_when: false
+
+    - name: Service | Move podman to the subordinate ID range
+      when: >-
+        (__synapse_subid_state.content is defined
+         and (__synapse_subid_state.content | b64decode | trim) != __synapse_subid_range)
+        or (__synapse_id_maps.results
+            | map(attribute='stdout_lines')
+            | map('map', 'split')
+            | map('select', 'equalto', __synapse_id_map_line)
+            | map('list') | select('equalto', []) | list | length > 0)
+      block:
+        - name: Service | Fail on a moved range without an image pull
+          ansible.builtin.fail:
+            msg: |
+              The subordinate ID range of {{ __synapse_user }} changed, and the
+              image layers of its podman storage belong to the old range.
+              synapse_podman_pull_policy 'never' leaves no way to fetch the
+              image again; stop {{ __synapse_service_name }}, as {{ __synapse_user }}
+              (XDG_RUNTIME_DIR={{ __synapse_runtime_dir }}) run 'podman system reset --force',
+              as root remove {{ __synapse_container_home }}/.local/share/containers/storage,
+              as {{ __synapse_user }} run 'podman system migrate', load
+              {{ __synapse_container_image }}, write '{{ __synapse_subid_range }}' to
+              {{ __synapse_subid_state_file }} and run the role again.
+          when: synapse_podman_pull_policy == 'never'
+
+        # The unit would restart the container from the half-reset storage
+        - name: Service | Stop Synapse before the reset
+          ansible.builtin.systemd_service:
+            name: '{{ __synapse_service_name }}'
+            state: stopped
+          notify: Restart Synapse
+
+        # The reset runs in the namespace of the new range, which cannot
+        # remove layers owned by IDs of the old one
+        - name: Service | Reset the podman storage of the old range
+          ansible.builtin.command:
+            argv:
+              - podman
+              - system
+              - reset
+              - --force
+          become: true
+          become_user: '{{ __synapse_user }}'
+          environment:
+            XDG_RUNTIME_DIR: '{{ __synapse_runtime_dir }}'
+          changed_when: true
+
+        # Root removes what the reset left. The service user owns the path
+        # below its home: every directory is opened relative to its parent
+        # without following a symlink or opening anything else, and the
+        # walk stays on the file system of the storage.
+        - name: Service | Remove the image storage of the old range
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/python3
+              - -I
+              - -c
+              - |
+                import errno, os, stat, sys
+                FLAGS = (os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+                         | os.O_NONBLOCK | os.O_CLOEXEC)
+
+                def clear(fd, dev):
+                    for name in os.listdir(fd):
+                        try:
+                            os.unlink(name, dir_fd=fd)
+                            continue
+                        except FileNotFoundError:
+                            continue
+                        except OSError as error:
+                            if error.errno not in (errno.EISDIR, errno.EPERM):
+                                raise
+                        child = os.open(name, FLAGS, dir_fd=fd)
+                        try:
+                            if os.fstat(child).st_dev != dev:
+                                sys.exit('another file system below the storage: ' + name)
+                            clear(child, dev)
+                        finally:
+                            os.close(child)
+                        os.rmdir(name, dir_fd=fd)
+
+                parts = sys.argv[2].split('/')
+                fd = os.open(sys.argv[1], FLAGS)
+                for name in parts:
+                    try:
+                        child = os.open(name, FLAGS, dir_fd=fd)
+                    except FileNotFoundError:
+                        sys.exit(0)
+                    if name != parts[-1]:
+                        os.close(fd)
+                        fd = child
+                clear(child, os.fstat(child).st_dev)
+                os.close(child)
+                os.rmdir(parts[-1], dir_fd=fd)
+                print('removed')
+              - '{{ __synapse_container_base }}'
+              - '{{ __synapse_container_home | relpath(__synapse_container_base) }}/.local/share/containers/storage'
+          register: __synapse_storage_removed
+          changed_when: "'removed' in __synapse_storage_removed.stdout"
+
+        - name: Service | Migrate podman to the subordinate ID range
+          ansible.builtin.command:
+            argv:
+              - podman
+              - system
+              - migrate
+          become: true
+          become_user: '{{ __synapse_user }}'
+          environment:
+            XDG_RUNTIME_DIR: '{{ __synapse_runtime_dir }}'
+          changed_when: true
+
+        - name: Service | Pull the Synapse image into the new range
+          containers.podman.podman_image:
+            name: '{{ synapse_podman_image }}'
+            tag: 'v{{ synapse_version }}'
+          retries: 5
+          delay: 10
+          become: true
+          become_user: '{{ __synapse_user }}'
+          environment:
+            XDG_RUNTIME_DIR: '{{ __synapse_runtime_dir }}'
+
+        - name: Service | Read the ID maps after the reset
+          ansible.builtin.command:
+            argv:
+              - podman
+              - unshare
+              - cat
+              - '/proc/self/{{ item }}'
+          become: true
+          become_user: '{{ __synapse_user }}'
+          environment:
+            XDG_RUNTIME_DIR: '{{ __synapse_runtime_dir }}'
+          loop:
+            - uid_map
+            - gid_map
+          register: __synapse_id_maps_reset
+          changed_when: false
+
+        # A missing or not setuid newuidmap/newgidmap, or a range the host
+        # refuses, leaves podman on a single ID; each run would reset again
+        - name: Service | Fail on podman without the subordinate ID range
+          ansible.builtin.fail:
+            msg: |
+              podman of {{ __synapse_user }} still does not map the range
+              {{ __synapse_subid_range }} of /etc/subuid and /etc/subgid
+              (newuidmap and newgidmap must be installed and setuid root):
+              {{ __synapse_id_maps_reset.results | map(attribute='stdout') | join(' / ') }}
+          when: >-
+            __synapse_id_maps_reset.results
+            | map(attribute='stdout_lines')
+            | map('map', 'split')
+            | map('select', 'equalto', __synapse_id_map_line)
+            | map('list') | select('equalto', []) | list | length > 0
+
+    - name: Service | Record the subordinate ID range of the podman storage
+      ansible.builtin.copy:
+        content: "{{ __synapse_subid_range }}\n"
+        dest: '{{ __synapse_subid_state_file }}'
+        owner: root
+        group: root
+        mode: '0644'
+
+- name: Service | Flush handlers to apply pending restarts
+  ansible.builtin.meta: flush_handlers
+
+# A check run on a new host has not installed the unit; report the failure
+# and continue so the remaining diffs show
+- name: Service | Manage Synapse service
+  ansible.builtin.systemd_service:
+    name: '{{ __synapse_service_name }}'
+    enabled: "{{ synapse_service_enabled | bool }}"
+    state: "{{ synapse_service_enabled | bool | ternary('started', 'stopped') }}"
+    daemon_reload: true
+  ignore_errors: '{{ ansible_check_mode }}'
+
+# /health answers 'OK' once Synapse listens; the first start creates the
+# database schema before. The wait verifies the deployment, which a check
+# run does not perform.
+- name: Service | Check that Synapse is ready
+  when:
+    - synapse_service_enabled | bool
+    - not ansible_check_mode
+  block:
+    - name: Service | Wait for the health check of Synapse
+      ansible.builtin.uri:
+        url: '{{ __synapse_local_url }}/health'
+        return_content: true
+        status_code: 200
+        timeout: 5
+      register: __synapse_ready
+      until: __synapse_ready.status | default(0) == 200
+      retries: '{{ ((synapse_ready_timeout | int) / 5) | round(0, "ceil") | int }}'
+      delay: 5
+
+    # Scheduled sets may run again (update_apply.yml or the Debian update in
+    # install.yml set the marker)
+    - name: Service | Remove the update marker
+      ansible.builtin.file:
+        path: '{{ __synapse_update_marker }}'
+        state: absent
+  rescue:
+    - name: Service | Fail on a Synapse that does not start
+      ansible.builtin.fail:
+        msg: |
+          {{ __synapse_service_name }} does not answer its health check on
+          {{ __synapse_local_url }}/health
+          ({{ ansible_failed_result.msg | default('') }}). An invalid value in
+          synapse_config_extra, an unreachable database or one with another
+          locale stops Synapse at the start. The journal can quote secrets
+          of the configuration and is not shown here; read it on the host:
+          journalctl --unit={{ __synapse_service_name }} --lines=40 --no-pager
+
+# A stopped service has no health check to wait for; the update or the
+# restore is complete, so scheduled sets may run again
+- name: Service | Remove the update marker of a disabled service
+  ansible.builtin.file:
+    path: '{{ __synapse_update_marker }}'
+    state: absent
+  when: not synapse_service_enabled | bool

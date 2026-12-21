@@ -9,7 +9,8 @@
 Ansible roles for self-hosted server infrastructure: web servers, Let's
 Encrypt certificates, PostgreSQL, MariaDB, n8n and Activepieces workflow
 automation, Foundry Virtual Tabletop, the Forgejo Git forge, Forgejo
-Actions runners and keepalived failover. The roles build on
+Actions runners, the Synapse Matrix homeserver and keepalived failover.
+The roles build on
 [marcstraube.common](https://github.com/marcstraube/ansible-collection-common)
 for the base system (podman, pki, firewalld, fail2ban).
 
@@ -71,6 +72,7 @@ for the base system (podman, pki, firewalld, fail2ban).
 | **foundryvtt**     | Foundry Virtual Tabletop instances, each on its own release     |
 | **forgejo**        | Forgejo Git forge: LTS binary, backup, update, Actions runners  |
 | **forgejo_runner** | Forgejo Actions runner on rootless Podman or Docker             |
+| **synapse**        | Synapse Matrix homeserver: package or rootless Podman container |
 
 ### High Availability
 
@@ -126,6 +128,7 @@ package database. Other platforms skip the upgrade.
 | `marcstraube.server.foundryvtt`      | `foundryvtt_servers`     | nodejs, foundryvtt, nginx                    |
 | `marcstraube.server.forgejo`         | `forgejo_servers`        | postgresql or mariadb, pki, forgejo, nginx   |
 | `marcstraube.server.forgejo_runner`  | `forgejo_runner_servers` | podman or docker, forgejo_runner             |
+| `marcstraube.server.synapse`         | `synapse_servers`        | podman, postgresql, synapse, nginx           |
 | `marcstraube.server.wazuh_server`    | `wazuh_servers`          | pki, wazuh_server                            |
 
 Every role in a stack is gated on its `<role>_enabled` toggle, so the
@@ -146,8 +149,8 @@ The roles are imported statically, so their sub-tags stay visible to
 `--tags` and `--list-tags`. A play of your own can import the task files
 under `playbooks/tasks/` instead: `system_update.yml` for the upgrade and
 `web_server.yml`, `database_server.yml`, `mail_server.yml`, `n8n.yml`,
-`activepieces.yml`, `foundryvtt.yml`, `forgejo.yml`, `forgejo_runner.yml`
-or `wazuh_server.yml` for the stack.
+`activepieces.yml`, `foundryvtt.yml`, `forgejo.yml`, `forgejo_runner.yml`,
+`synapse.yml` or `wazuh_server.yml` for the stack.
 
 `keepalived` belongs to no stack and has no playbook of its own: it runs
 next to the service it protects, for example on the hosts of the

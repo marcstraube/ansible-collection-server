@@ -1,0 +1,364 @@
+---
+#
+# Role Control
+#
+
+# Enable the synapse role
+synapse_enabled: false
+
+# Enable and start the synapse service
+synapse_service_enabled: true
+
+#
+# Installation
+#
+
+# Install method:
+#   'package'   - Distribution package: Arch Linux extra/matrix-synapse,
+#                 Debian matrix-synapse-py3 from the packages.matrix.org
+#                 repository (default). Both exist for x86_64 only.
+#   'container' - Official image docker.io/matrixdotorg/synapse of
+#                 synapse_version as a rootless Podman container
+#                 (marcstraube.common.podman).
+# Platforms without a package (Rocky Linux, Debian and Arch Linux on
+# aarch64) use 'container' with 'package' as well.
+synapse_install_method: 'package'
+
+# Synapse release of the container method: the image tag is
+# 'v<synapse_version>'. The default is bumped by the update-synapse-version
+# workflow. The package method installs what the repository carries (Arch
+# Linux and packages.matrix.org keep the newest release only) and ignores
+# it; both methods require Synapse 1.167.0 or newer.
+synapse_version: '1.167.1'
+
+#
+# Package Updates
+#
+
+# State of the Synapse package of the package method:
+#   'present' installs a missing package and never updates (default).
+#   'latest'  updates the installed Synapse packages in one transaction and
+#             restarts Synapse while it still runs the replaced release.
+# Pass 'latest' for a targeted update instead of setting it in inventory:
+#   --tags synapse -e synapse_packages_state=latest
+# Ignored on Arch Linux: updating single packages is a partial upgrade there,
+# Synapse updates with the full system upgrade (run the role with 'latest'
+# together with it to restart Synapse on the new release). The container
+# method follows synapse_version instead.
+synapse_packages_state: 'present'
+
+# Lowest acceptable version of the package, checked before the update
+# (nothing changes when the repository does not offer it yet) and again
+# after it. Meant to be passed with the update command to require a fix.
+# Either an upstream version, which accepts every distribution release of
+# it:
+#   -e synapse_packages_minimum=1.167.1
+# or the full distribution version:
+#   -e synapse_packages_minimum=1.167.1+trixie1
+# A mapping per platform (keys '<os_family>-<major>' or '<os_family>')
+# covers mixed hosts in one run; a host without a matching key fails:
+#   -e @synapse-minimum.yml
+# Package method only.
+synapse_packages_minimum: ''
+
+# Debian: address and signing key of the packages.matrix.org repository
+# (URL or local key file); point them at an internal mirror for hosts
+# without internet access
+synapse_repo_uris: 'https://packages.matrix.org/debian/'
+synapse_repo_signed_by: 'https://packages.matrix.org/debian/matrix-org-archive-keyring.gpg'
+
+# Container image and pull policy (missing, always or never) of the
+# container method
+synapse_podman_image: 'docker.io/matrixdotorg/synapse'
+synapse_podman_pull_policy: 'missing'
+
+# Further options of podman run for the Synapse container (list of
+# strings, one argument each, e.g. ['--memory=2g'])
+synapse_podman_extra_args: []
+
+# Subordinate ID range of the synapse user for rootless podman; it must not
+# overlap with the ranges of other users in /etc/subuid and /etc/subgid
+synapse_subid_start: 296608
+synapse_subid_count: 65536
+
+#
+# Updates (container method)
+#
+# A change of synapse_version on a host with a deployed container is an
+# update: the role pulls the new image, tests the configuration with it,
+# stops Synapse, writes a pre-update backup set and starts the new release,
+# which migrates the database. The migrations are forward-only, so a lower
+# version is refused unless the backup set taken before the upgrade is
+# restored with it (synapse_update_restore). The default of synapse_version
+# moves with the collection: pin it in the inventory to update only on
+# purpose.
+
+# Name of a backup set to restore, e.g. 'synapse-1.167.0-20261219T120000'
+# or 'synapse-scheduled-1.167.1-20261220T030000'. Takes a fresh pre-update
+# set, then replaces the database and the data directory (signing key,
+# media store) with the set; the version in the set name must match the
+# installed (package) or requested (container) Synapse version. Pass it
+# with -e for one run; never set it in the inventory.
+synapse_update_restore: ''
+
+#
+# Server
+#
+
+# Server name (REQUIRED): the domain part of the user IDs
+# (@alice:example.com). It cannot be changed once the database exists.
+synapse_server_name: ''
+
+# Public URL of the client API (REQUIRED, https), the address of the TLS
+# reverse proxy in front of Synapse, e.g. 'https://matrix.example.com/'
+synapse_public_baseurl: ''
+
+# Report anonymous usage statistics to matrix.org (report_stats)
+synapse_report_stats: false
+
+#
+# Listener
+#
+# HTTP listener of the client and federation APIs without TLS: a TLS
+# reverse proxy in front of it serves them (see README).
+
+# Port of the listener
+synapse_port: 8008
+
+# Addresses of the listener
+synapse_bind_addresses:
+  - '127.0.0.1'
+
+#
+# Secrets
+#
+# From the vault, at least 16 characters (e.g. `openssl rand -hex 32`).
+# The role writes each one to a file of its own and sets the *_path option.
+# Empty: Synapse creates a
+# registration secret in its data directory on the first start, derives the
+# macaroon key from it and has no form secret.
+
+# Shared secret of the registration API (registration_shared_secret_path);
+# the role registers synapse_users with it
+synapse_registration_shared_secret: ''
+
+# Secret of guest, SSO login and unsubscribe tokens (macaroon_secret_key_path)
+synapse_macaroon_secret_key: ''
+
+# Secret of the form HMACs of the consent pages (form_secret_path)
+synapse_form_secret: ''
+
+#
+# Database
+#
+# Synapse creates and migrates its tables itself; the database server may
+# run on another host and does not have to be managed by Ansible.
+
+# Database type: 'postgresql' or 'sqlite'. Upstream: "SQLite is only
+# acceptable for testing purposes. SQLite should not be used in a
+# production server."
+synapse_db_type: 'postgresql'
+
+# Host name or IP address of the PostgreSQL server (TCP)
+synapse_db_host: '127.0.0.1'
+
+# Port of the PostgreSQL server
+synapse_db_port: 5432
+
+# Database name, user and password (REQUIRED with PostgreSQL)
+synapse_db_name: 'synapse'
+synapse_db_user: 'synapse'
+synapse_db_password: ''
+
+# Connect with TLS and verify the server certificate against
+# synapse_db_tls_ca_file (sslmode verify-full). Without TLS the connection
+# is unencrypted: only for a private network or WireGuard.
+synapse_db_tls: false
+synapse_db_tls_ca_file: ''
+
+# Create the database (UTF8, locale C, template0) and its owner
+# synapse_db_user. Only for a PostgreSQL server on this host
+# (synapse_db_host a loopback address); requires the
+# marcstraube.server.postgresql role to run first.
+synapse_db_create: true
+
+# PostgreSQL unit the service requires when synapse_db_host is an address
+# of the host itself. Empty detects postgresql.service or
+# postgresql-<version>.service (PGDG on Rocky Linux) from the installed
+# unit files; set it when several versions are installed.
+synapse_db_service: ''
+
+# Connections of the database pool (cp_min, cp_max)
+synapse_db_cp_min: 5
+synapse_db_cp_max: 10
+
+#
+# Federation
+#
+
+# Federate with other homeservers. false sets an empty
+# federation_domain_whitelist: Synapse talks to no other server.
+synapse_federation_enabled: true
+
+# Servers Synapse federates with (federation_domain_whitelist); empty
+# allows every server
+synapse_federation_domain_whitelist: []
+
+#
+# Discovery
+#
+# Synapse serves /.well-known/matrix/client with public_baseurl as
+# m.homeserver and this content; the web server of the server name passes
+# it on (see README).
+
+# Further content of /.well-known/matrix/client
+# (extra_well_known_client_content), merged over the MatrixRTC part the
+# role derives from synapse_matrix_rtc_transports
+synapse_extra_well_known_client_content: {}
+
+# Serve /.well-known/matrix/server (serve_server_wellknown); it always
+# names <server_name>:443, so it is only useful when the server name points
+# to the host of Synapse
+synapse_serve_server_wellknown: false
+
+#
+# MatrixRTC
+#
+# Voice and video calls (Element Call) with a LiveKit SFU and its
+# authorization service lk-jwt-service, which runs as an application
+# service (synapse_app_services). Example:
+#   synapse_matrix_rtc_transports:
+#     - type: 'm.livekit'
+#       url: 'wss://matrix-rtc.example.com/livekit/sfu'
+#     - type: 'livekit'
+#       url: 'wss://matrix-rtc.example.com/livekit/sfu'
+#       livekit_service_url: 'https://matrix-rtc.example.com/livekit/jwt'
+
+# Transports of /_matrix/client/v1/rtc/transports (matrix_rtc.transports):
+# 'm.livekit' with url (stable) and the deprecated 'livekit' with url
+# and/or livekit_service_url for older clients
+synapse_matrix_rtc_transports: []
+
+# Advertise the stable LiveKit endpoints (org.matrix.msc4195.stable) while
+# lk-jwt-service 0.10.0 or newer proxies them
+# (matrix_rtc.advertise_msc4195_stable)
+synapse_matrix_rtc_advertise_msc4195_stable: false
+
+# Longest delay of delayed events (max_event_delay_duration), which calls
+# need to leave a call; empty turns delayed events off. Default: 24h with
+# transports, off without.
+synapse_max_event_delay_duration: "{{ '24h' if synapse_matrix_rtc_transports | length > 0 else '' }}"
+
+# Rate limit of the delayed event management (rc_delayed_event_mgmt); calls
+# refresh their delayed leave every five seconds. Empty: upstream default.
+synapse_rc_delayed_event_mgmt: >-
+  {{ {'per_second': 1, 'burst_count': 20} if synapse_matrix_rtc_transports | length > 0 else {} }}
+
+# Experimental features (experimental_features), merged over the ones the
+# role enables: msc3266, msc4143 and msc4222 with transports (Element
+# Call), msc4502 and msc4512 for an application service that uses them
+# (lk-jwt-service)
+synapse_experimental_features: {}
+
+#
+# Application Services
+#
+# Registration files of bridges and the LiveKit authorization service. An
+# entry is the content of the file, with any keys; id, as_token, hs_token,
+# sender_localpart, namespaces and url (null for no events) are required.
+# The tokens come from the vault and are given to the service as well.
+# Example (lk-jwt-service):
+#   synapse_app_services:
+#     - id: 'lk-jwt-service'
+#       as_token: '{{ vault_synapse_lk_jwt_as_token }}'
+#       hs_token: '{{ vault_synapse_lk_jwt_hs_token }}'
+#       sender_localpart: '_lk_jwt_service'
+#       url: null
+#       namespaces:
+#         users:
+#           - exclusive: false
+#             regex: '.*'
+#       io.element.msc4502.scopes:
+#         - 'urn:matrix:client:io.element.msc4502:rooms:is_joined'
+#       io.element.msc4512.proxy_prefix: 'rtc/livekit'
+#       io.element.msc4512.proxy_url: 'http://127.0.0.1:8080'
+
+# Application service registrations (app_service_config_files)
+synapse_app_services: []
+
+#
+# Accounts
+#
+# Accounts the role registers once through the registration API: the
+# password only applies when the account is created. Later changes go
+# through a client or the Admin API (see README). Open registration stays
+# off. Example:
+#   synapse_users:
+#     - name: 'admin'
+#       password: '{{ vault_synapse_admin_password }}'
+#       admin: true
+
+# Accounts (list of name, password and admin)
+synapse_users: []
+
+#
+# Logging and Service
+#
+
+# Log level of the root logger: DEBUG, INFO, WARNING, ERROR or CRITICAL;
+# Synapse logs to the journal
+synapse_log_level: 'INFO'
+
+# Seconds the role waits for /health after a (re)start; the first start
+# creates the database schema
+synapse_ready_timeout: 300
+
+#
+# Backup
+#
+# A backup set is a subdirectory of synapse_backup_dir with db.dump
+# (pg_dump -Fc of a PostgreSQL database on this host) or homeserver.db (a
+# consistent copy of the SQLite database), data.tar.gz (the data directory:
+# signing key, media store, a registration secret Synapse generated) and
+# config.tar.gz (homeserver.yaml, the secret files and the application
+# service registrations). The script /usr/local/bin/synapse-backup writes a
+# set; synapse-backup.timer runs it on a schedule and the role runs it
+# before a version change or a restore. Scheduled sets are named
+# synapse-scheduled-<version>-<timestamp>, pre-update sets
+# synapse-<version>-<timestamp>; the retention is count-based and separate
+# per kind. A database on another host is backed up there.
+
+# Write backup sets (scheduled and before a version change or a restore).
+# With false a version change runs without a pre-update set (the role
+# warns) and synapse_update_restore is refused.
+synapse_backup_enabled: true
+
+# Directory for the backup sets (root, 0700); not inside the data directory
+synapse_backup_dir: '/var/backups/synapse'
+
+# Scheduled sets to keep (synapse-scheduled-<version>-<timestamp>)
+synapse_backup_keep: 7
+
+# Pre-update sets to keep (synapse-<version>-<timestamp>)
+synapse_backup_update_keep: 3
+
+# Stop Synapse while a scheduled set is written, for a media store and a
+# database of the same moment; Synapse starts again afterwards, also when
+# the backup fails. With false the set is taken from the running server.
+synapse_backup_stop_service: true
+
+# Enable and start the synapse-backup timer
+synapse_backup_timer_enabled: true
+
+# Schedule of the timer (systemd OnCalendar)
+synapse_backup_on_calendar: 'daily'
+
+#
+# Extra Configuration
+#
+
+# Further settings of homeserver.yaml, merged recursively over the settings
+# of the role (e.g. {'max_upload_size': '100M'}). The settings with a role
+# variable (server_name, listeners, database, the secrets, matrix_rtc, ...)
+# stay with the role; the run names the variable to use instead.
+synapse_config_extra: {}

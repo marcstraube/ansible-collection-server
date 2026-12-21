@@ -1,0 +1,133 @@
+---
+name: Update Synapse Version
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'  # Weekly Monday 6:00 UTC
+  workflow_dispatch:       # Manual trigger
+
+# The job only reads the repository; the pull request is pushed and opened
+# with the release bot app token.
+permissions:
+  contents: read
+
+jobs:
+  update-synapse:
+    name: Check for new Synapse release
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      # The role default follows the latest stable release (GitHub marks
+      # it as latest; drafts and release candidates never are). Tags carry
+      # a 'v'. Only the container method uses the default: the package
+      # method installs the release of the distribution repository.
+      - name: Get latest Synapse release
+        id: synapse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          CURRENT=$(grep '^synapse_version:' roles/synapse/defaults/main.yml \
+            | sed "s/.*'\(.*\)'/\1/")
+          if ! [[ "$CURRENT" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected synapse_version in the role defaults: '$CURRENT'"
+            exit 1
+          fi
+          TAG=$(gh api repos/element-hq/synapse/releases/latest --jq '.tag_name')
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected tag of the latest Synapse release: '$TAG'"
+            exit 1
+          fi
+          LATEST="${TAG#v}"
+          NEWER=$(printf '%s\n%s\n' "$CURRENT" "$LATEST" | sort -V | tail -n 1)
+          if [[ "$LATEST" != "$CURRENT" && "$NEWER" == "$LATEST" ]]; then
+            UPDATE=true
+          else
+            UPDATE=false
+          fi
+          {
+            echo "latest=$LATEST"
+            echo "current=$CURRENT"
+            echo "update=$UPDATE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Current: $CURRENT, Latest: $LATEST, update: $UPDATE"
+
+      # The image of a release appears on Docker Hub some time after the
+      # GitHub release; until it exists for both architectures the job
+      # proposes nothing and the next run tries again.
+      - name: Check the image of the release
+        id: image
+        if: steps.synapse.outputs.update == 'true'
+        env:
+          LATEST: ${{ steps.synapse.outputs.latest }}
+        run: |
+          set -euo pipefail
+          URL="https://hub.docker.com/v2/namespaces/matrixdotorg/repositories/synapse/tags/v${LATEST}"
+          if ! TAG_JSON=$(curl -fsSL "$URL"); then
+            echo "::notice::Image docker.io/matrixdotorg/synapse:v${LATEST} not published yet"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ARCHES=$(jq -r '[.images[] | select(.os == "linux") | .architecture] | sort | unique | join(" ")' <<< "$TAG_JSON")
+          for ARCH in amd64 arm64; do
+            if ! [[ " $ARCHES " == *" $ARCH "* ]]; then
+              echo "::notice::Image v${LATEST} has no ${ARCH} build yet (${ARCHES})"
+              echo "ready=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Update defaults/main.yml
+        if: steps.synapse.outputs.update == 'true' && steps.image.outputs.ready == 'true'
+        run: |
+          sed -i \
+            -e "s/^synapse_version: '.*'/synapse_version: '${{ steps.synapse.outputs.latest }}'/" \
+            roles/synapse/defaults/main.yml
+
+      # Pull requests opened with github.token do not trigger the CI
+      # workflow; the release bot app token lets the bump PR run the
+      # synapse molecule matrix.
+      - name: Generate release bot token
+        if: steps.synapse.outputs.update == 'true' && steps.image.outputs.ready == 'true'
+        uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+
+      - name: Create Pull Request
+        if: steps.synapse.outputs.update == 'true' && steps.image.outputs.ready == 'true'
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          commit-message: >-
+            chore(synapse): update Synapse version
+            ${{ steps.synapse.outputs.current }} →
+            ${{ steps.synapse.outputs.latest }}
+          branch: chore/update-synapse-${{ steps.synapse.outputs.latest }}
+          title: >-
+            chore(synapse): update Synapse version to
+            ${{ steps.synapse.outputs.latest }}
+          body: |
+            Automated update of `synapse_version` in `roles/synapse/defaults/main.yml`.
+
+            - **Previous:** `${{ steps.synapse.outputs.current }}`
+            - **New:** `${{ steps.synapse.outputs.latest }}`
+
+            The image `docker.io/matrixdotorg/synapse:v${{ steps.synapse.outputs.latest }}` exists for amd64 and arm64.
+
+            Read the release notes and the upgrade notes before merging: Synapse migrates the database on the first start of a new release and cannot go back, and experimental features (MatrixRTC, lk-jwt-service) may change.
+
+            - Release notes: https://github.com/element-hq/synapse/releases/tag/v${{ steps.synapse.outputs.latest }}
+            - Upgrade notes: https://element-hq.github.io/synapse/latest/upgrade.html
+
+            The version only applies to the container method; the package method installs the release of the distribution repository.
+
+            ---
+            This PR was created automatically by the `update-synapse-version` workflow.
+          labels: dependencies
+          delete-branch: true

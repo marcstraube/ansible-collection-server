@@ -1,0 +1,21 @@
+---
+#
+# synapse — Rocky Linux and other EL
+#
+
+# No package: EL runs the container method
+__synapse_packages: []
+__synapse_packages_postgresql: []
+__synapse_package_architectures: []
+
+__synapse_pkg_config_dir: ''
+__synapse_pkg_data_dir: ''
+__synapse_pkg_user: ''
+__synapse_pkg_group: ''
+__synapse_pkg_service_name: ''
+__synapse_pkg_runtime_dir: ''
+__synapse_pkg_pid_file: ''
+__synapse_pkg_register_command: ''
+
+# Python interpreter of the package (configuration test)
+__synapse_pkg_python: ''

@@ -1,0 +1,61 @@
+---
+# Deploys the backup script with the oneshot service and the timer that
+# run it. Imported before the update tasks, which run the script for the
+# set they take before a version change or a restore. The unit files are
+# always deployed; the toggles only decide whether the timer runs.
+
+# setpriv runs the database copy as the owner of the database
+- name: Backup | Install setpriv (util-linux)
+  ansible.builtin.package:
+    name: util-linux
+    state: present
+  retries: 3
+  delay: 5
+
+- name: Backup | Create backup directory
+  ansible.builtin.file:
+    path: '{{ synapse_backup_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Backup | Deploy backup script
+  ansible.builtin.template:
+    src: synapse-backup.sh.j2
+    dest: '{{ __synapse_backup_script }}'
+    owner: root
+    group: root
+    mode: '0750'
+
+- name: Backup | Deploy backup service file
+  ansible.builtin.template:
+    src: synapse-backup.service.j2
+    dest: '/etc/systemd/system/{{ __synapse_backup_service_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload Synapse systemd units
+
+- name: Backup | Deploy backup timer file
+  ansible.builtin.template:
+    src: synapse-backup.timer.j2
+    dest: '/etc/systemd/system/{{ __synapse_backup_timer_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload Synapse systemd units
+    - Restart Synapse backup timer
+
+# A check run has not deployed the unit yet, so report the failure and
+# continue.
+- name: Backup | Manage backup timer
+  ansible.builtin.systemd_service:
+    name: '{{ __synapse_backup_timer_name }}'
+    enabled: '{{ __synapse_backup_timer_active }}'
+    state: "{{ __synapse_backup_timer_active | ternary('started', 'stopped') }}"
+    daemon_reload: true
+  vars:
+    __synapse_backup_timer_active: '{{ synapse_backup_enabled | bool and synapse_backup_timer_enabled | bool }}'
+  ignore_errors: '{{ ansible_check_mode }}'

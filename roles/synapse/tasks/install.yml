@@ -1,0 +1,557 @@
+---
+# Installs Synapse: the distribution package (package method; Arch Linux
+# extra, Debian packages.matrix.org) or the official image as a rootless
+# Podman container (container method). Both refuse a Synapse older than
+# the role supports before the package or the image changes.
+
+#
+# Package method: repository (Debian)
+#
+
+- name: Install | apt prerequisites (Debian)
+  ansible.builtin.package:
+    name:
+      - 'ca-certificates'
+      - 'python3-debian'
+    state: present
+  register: __synapse_apt_prerequisites
+  retries: 3
+  delay: 5
+  when:
+    - __synapse_install_method == 'package'
+    - ansible_facts['os_family'] == 'Debian'
+
+# signed_by takes the key URL directly: the module downloads the key and
+# stores it next to the .sources file. The suite is the release code name.
+- name: Install | packages.matrix.org repository (Debian)
+  ansible.builtin.deb822_repository:
+    name: '{{ __synapse_repo_name }}'
+    types: deb
+    uris: '{{ synapse_repo_uris }}'
+    suites: "{{ ansible_facts['distribution_release'] }}"
+    components: main
+    signed_by: '{{ synapse_repo_signed_by }}'
+    state: present
+  register: __synapse_apt_repo
+  retries: 5
+  delay: 10
+  when:
+    - __synapse_install_method == 'package'
+    - ansible_facts['os_family'] == 'Debian'
+    - not (ansible_check_mode and __synapse_apt_prerequisites is changed)
+
+- name: Install | Update apt cache (Debian)
+  ansible.builtin.apt:
+    update_cache: true
+  retries: 3
+  delay: 5
+  when:
+    - __synapse_install_method == 'package'
+    - ansible_facts['os_family'] == 'Debian'
+    - __synapse_apt_repo is changed
+    - not ansible_check_mode
+
+# A targeted update must see the current repository state.
+# check_mode: false: the cache holds no package, and --check must report
+# the update the real run would install.
+- name: Install | Refresh package metadata for update (Debian)
+  ansible.builtin.apt:
+    update_cache: true
+  changed_when: false
+  check_mode: false
+  retries: 3
+  delay: 5
+  when:
+    - __synapse_install_method == 'package'
+    - ansible_facts['os_family'] == 'Debian'
+    - synapse_packages_state == 'latest'
+    - not (ansible_check_mode and __synapse_apt_repo is changed)
+
+#
+# Package method: versions before the install
+#
+
+# The facts hold the version before the update (for the minimum check, the
+# restart and the report) and the installed packages of the Synapse family
+- name: Install | Gather package facts
+  ansible.builtin.package_facts:
+  when: __synapse_install_method == 'package'
+  tags:
+    - always
+
+# Full version of the main package as the package manager writes it:
+# [epoch:]version[-release]
+- name: Install | Record the installed Synapse version
+  ansible.builtin.set_fact:
+    __synapse_version_before: '{{ __synapse_pkg_full_version }}'
+  vars:
+    __synapse_pkg: "{{ ansible_facts['packages'][__synapse_main_package] | default([{}]) | first }}"
+  when: __synapse_install_method == 'package'
+  tags:
+    - always
+
+# Ask the package manager which version the package task would install,
+# resolved like the install (apt honors pinning). Arch Linux installs a
+# missing package from the sync database and otherwise keeps the installed
+# version, which the system upgrade updates. Read-only, so also under
+# --check.
+- name: Install | Query the version the install would add (Debian)
+  ansible.builtin.command:
+    argv:
+      - apt-cache
+      - policy
+      - '{{ __synapse_main_package }}'
+  environment:
+    LC_ALL: C
+  register: __synapse_candidate_apt
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - __synapse_install_method == 'package'
+    - ansible_facts['os_family'] == 'Debian'
+    - synapse_packages_state == 'latest' or __synapse_version_before | length == 0
+  tags:
+    - always
+
+- name: Install | Query the version the install would add (Archlinux)
+  ansible.builtin.command:
+    argv:
+      - pacman
+      - --sync
+      - --info
+      - '{{ __synapse_main_package }}'
+  environment:
+    LC_ALL: C
+  register: __synapse_candidate_pacman
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - __synapse_install_method == 'package'
+    - ansible_facts['os_family'] == 'Archlinux'
+    - __synapse_version_before | length == 0
+  tags:
+    - always
+
+- name: Install | Record the version the install would add
+  ansible.builtin.set_fact:
+    __synapse_version_candidate: >-
+      {{ ((((__synapse_candidate_apt.stdout | default('')) | regex_findall('(?m)^ *Candidate: *([^ ]+)$')) + [''])
+          | first | replace('(none)', ''))
+         ~ ((((__synapse_candidate_pacman.stdout | default('')) | regex_findall('(?m)^Version *: *([^ ]+)$')) + [''])
+            | first) }}
+  when: __synapse_install_method == 'package'
+  tags:
+    - always
+
+# The release the run ends with: the candidate for a new host or an
+# update, the installed package otherwise. A check run on a new Debian
+# host has not added the repository; the package task reports the install.
+- name: Install | Assert the package carries a supported Synapse
+  ansible.builtin.assert:
+    that:
+      - __synapse_end_version | length > 0
+      - >-
+        __synapse_end_version | regex_replace(__synapse_upstream_pattern, '\g<1>')
+        is version(__synapse_min_version, '>=')
+    fail_msg: >-
+      {% if __synapse_end_version | length == 0 %}The package of Synapse is not available
+      from the repositories of this host; on Debian check synapse_repo_uris.{% else %}The package
+      carries Synapse {{ __synapse_end_version }}; the role needs {{ __synapse_min_version }} or
+      newer. Update the package (Arch Linux: system upgrade; Debian: synapse_packages_state
+      'latest'), or use synapse_install_method 'container'.{% endif %}
+    quiet: true
+  vars:
+    __synapse_end_version: >-
+      {{ __synapse_version_candidate
+         if __synapse_version_candidate | length > 0
+            and (synapse_packages_state == 'latest' or __synapse_version_before | length == 0)
+         else __synapse_version_before }}
+  when:
+    - __synapse_install_method == 'package'
+    - not (ansible_check_mode and __synapse_end_version | length == 0)
+  tags:
+    - always
+
+# Pre-check: nothing changes when neither the installed version nor the
+# candidate meets the minimum
+- name: Install | Check the minimum version before the update
+  ansible.builtin.include_tasks:
+    file: version_check.yml
+    apply:
+      tags:
+        - always
+  vars:
+    __synapse_check_stage: 'pre'
+    __synapse_check_installed: '{{ __synapse_version_before }}'
+    __synapse_check_candidate: '{{ __synapse_version_candidate }}'
+  when:
+    - __synapse_install_method == 'package'
+    - __synapse_minimum | length > 0
+    # A check run on a new Debian host has neither (see the assert above)
+    - not (ansible_check_mode and (__synapse_version_before ~ __synapse_version_candidate) | length == 0)
+  tags:
+    - always
+
+#
+# Package method: install and update
+#
+
+# The package starts Synapse after its installation, with its sample
+# configuration: that start would create an SQLite database and a signing
+# key of its own. Masked, the start fails quietly; service.yml unmasks the
+# unit once the configuration of the role is in place.
+- name: Install | Mask the unit before the first install (Debian)
+  ansible.builtin.systemd_service:
+    name: '{{ __synapse_service_name }}'
+    masked: true
+  when:
+    - __synapse_install_method == 'package'
+    - ansible_facts['os_family'] == 'Debian'
+    - __synapse_version_before | length == 0
+
+# Synapse migrates the database on the first start of the new release and
+# cannot go back: a set of the installed release comes first (taken from
+# the running server). The marker keeps scheduled sets, which stop and
+# start Synapse, out of the update until service.yml sees Synapse healthy.
+- name: Install | Take the pre-update backup set (Debian)
+  when:
+    - __synapse_install_method == 'package'
+    - synapse_packages_state == 'latest'
+    - ansible_facts['os_family'] == 'Debian'
+    - synapse_backup_enabled | bool
+    - __synapse_version_before | length > 0
+    - __synapse_version_candidate | length > 0
+    - __synapse_version_candidate != __synapse_version_before
+    - not ansible_check_mode
+    - not (__synapse_restore_retry | default(false) | bool)
+  block:
+    - name: Install | Mark the update in progress for the backup script
+      ansible.builtin.copy:
+        content: "{{ __synapse_version_candidate }}\n"
+        dest: '{{ __synapse_update_marker }}'
+        owner: root
+        group: root
+        mode: '0644'
+      register: __synapse_marker_written
+
+    # A set named for a restore stays out of the rotation
+    - name: Install | Take the pre-update backup set
+      ansible.builtin.command:
+        argv: >-
+          {{ [__synapse_backup_script, 'update']
+             + ([synapse_update_restore] if synapse_update_restore | length > 0 else []) }}
+      changed_when: true
+  rescue:
+    # Nothing was updated; a marker of an earlier run stays
+    - name: Install | Remove the update marker after the failure
+      ansible.builtin.file:
+        path: '{{ __synapse_update_marker }}'
+        state: absent
+      when: not __synapse_marker_before.stat.exists | default(false)
+
+    - name: Install | Fail with the reason
+      ansible.builtin.fail:
+        msg: >-
+          The pre-update backup set failed, nothing was updated:
+          {{ ansible_failed_result.stderr | default(ansible_failed_result.msg | default('')) }}
+          {{ ('The marker ' ~ __synapse_update_marker ~ ' of an earlier run stays.')
+             if __synapse_marker_before.stat.exists | default(false) else '' }}
+
+# A targeted update covers every installed package of the Synapse family,
+# so parts pulled in as dependencies move in the same transaction. A failed
+# transaction leaves the release running: scheduled sets may run again.
+- name: Install | Install or update the Synapse package
+  when: __synapse_install_method == 'package'
+  block:
+    - name: Install | Synapse package
+      ansible.builtin.package:
+        name: >-
+          {{ (__synapse_packages
+              + (__synapse_packages_postgresql if synapse_db_type == 'postgresql'
+                 and ansible_facts['os_family'] != 'Archlinux' else [])
+              + ((ansible_facts['packages'] | default({}) | list | select('match', __synapse_update_pattern) | list)
+                 if synapse_packages_state == 'latest' and ansible_facts['os_family'] == 'Debian' else []))
+             | unique }}
+        state: "{{ synapse_packages_state if ansible_facts['os_family'] == 'Debian' else 'present' }}"
+      register: __synapse_packages_result
+      retries: 3
+      delay: 5
+  rescue:
+    # The marker this run wrote goes only while the installed release is
+    # unchanged: a transaction that failed after unpacking leaves the new
+    # release on disk, which a scheduled set must not start
+    - name: Install | Re-read the installed package after the failed transaction
+      ansible.builtin.package_facts:
+
+    - name: Install | Decide on the update marker after the failed transaction
+      ansible.builtin.set_fact:
+        __synapse_marker_release: >-
+          {{ (__synapse_marker_before.stat.exists | default(false))
+             or (__synapse_marker_written is defined and __synapse_marker_written is changed
+                 and __synapse_pkg_full_version != __synapse_version_before) }}
+      vars:
+        __synapse_pkg: "{{ ansible_facts['packages'][__synapse_main_package] | default([{}]) | first }}"
+
+    - name: Install | Remove the update marker after the failed transaction
+      ansible.builtin.file:
+        path: '{{ __synapse_update_marker }}'
+        state: absent
+      when:
+        - __synapse_marker_written is defined
+        - __synapse_marker_written is changed
+        - not __synapse_marker_release | bool
+
+    - name: Install | Fail with the reason of the transaction
+      ansible.builtin.fail:
+        msg: >-
+          The package transaction failed:
+          {{ ansible_failed_result.msg | default('') }}
+          {{ ansible_failed_result.stderr | default('') }}
+          {{ ('The marker ' ~ __synapse_update_marker ~ ' stays and blocks scheduled sets: '
+              ~ ('it is of an earlier run.' if __synapse_marker_before.stat.exists | default(false)
+                 else 'the installed package changed from ' ~ (__synapse_version_before | default('none', true))
+                      ~ ' to ' ~ (__synapse_pkg_full_version | default('none', true))
+                      ~ '. Repair the package, then run the role again.'))
+             if __synapse_marker_release | bool else '' }}
+      vars:
+        __synapse_pkg: "{{ ansible_facts['packages'][__synapse_main_package] | default([{}]) | first }}"
+
+# An optional dependency of the package for the PostgreSQL feature
+- name: Install | PostgreSQL driver as dependency (Archlinux)
+  community.general.pacman:
+    name: '{{ __synapse_packages_postgresql }}'
+    state: present
+    reason: dependency
+  retries: 3
+  delay: 5
+  when:
+    - __synapse_install_method == 'package'
+    - ansible_facts['os_family'] == 'Archlinux'
+    - synapse_db_type == 'postgresql'
+
+# Re-read the installed packages: the facts gathered before show the old
+# versions
+- name: Install | Gather package facts after the install
+  ansible.builtin.package_facts:
+  when:
+    - __synapse_install_method == 'package'
+    - not ansible_check_mode
+    - (__synapse_packages_result | default({})) is changed or __synapse_minimum | length > 0
+  tags:
+    - always
+
+- name: Install | Record the Synapse version after the install
+  ansible.builtin.set_fact:
+    __synapse_version_after: '{{ __synapse_pkg_full_version }}'
+  vars:
+    __synapse_pkg: "{{ ansible_facts['packages'][__synapse_main_package] | default([{}]) | first }}"
+  when:
+    - __synapse_install_method == 'package'
+    - not ansible_check_mode
+  tags:
+    - always
+
+- name: Install | Report the Synapse version change
+  ansible.builtin.debug:
+    msg: >-
+      {{ __synapse_main_package }} {{ __synapse_version_before | default('none', true) }}
+      -> {{ __synapse_version_after }}
+  when:
+    - __synapse_install_method == 'package'
+    - not ansible_check_mode
+    - __synapse_packages_result is changed
+    - __synapse_version_before != __synapse_version_after
+
+# A running Synapse keeps the modules of the replaced release loaded. The
+# Debian package restarts it itself, but policy-rc.d can prevent that, and
+# pacman never restarts it. Synapse runs in the Python interpreter, which
+# the update does not replace (/proc/<pid>/exe stays valid), so the role
+# compares the release the running server reports with the installed one
+# and restarts only while they differ: an update never restarts it twice,
+# and a run that could not restart (failed configuration test) restarts on
+# the next run. On Arch Linux run the role with 'latest' together with the
+# system upgrade.
+- name: Install | Restart Synapse on a replaced release
+  ansible.builtin.include_tasks:
+    file: package_restart.yml
+  when:
+    - __synapse_install_method == 'package'
+    - synapse_packages_state == 'latest'
+    - synapse_service_enabled | bool
+
+# Post-check: the transaction can install something else than the queried
+# candidate
+- name: Install | Check the minimum version after the update
+  ansible.builtin.include_tasks:
+    file: version_check.yml
+    apply:
+      tags:
+        - always
+  vars:
+    __synapse_check_stage: 'post'
+    __synapse_check_installed: '{{ __synapse_version_after }}'
+    __synapse_check_candidate: ''
+  when:
+    - __synapse_install_method == 'package'
+    - __synapse_minimum | length > 0
+    - not ansible_check_mode
+  tags:
+    - always
+
+# The update of the package method ends here: once Synapse answers on the
+# installed release (package_restart.yml) or the service is disabled,
+# scheduled sets may run again, also in a run without the service tasks.
+# Otherwise the marker stays until service.yml sees Synapse healthy; a
+# restore of this run removes it there as well.
+- name: Install | Remove the update marker after the package update (Debian)
+  ansible.builtin.file:
+    path: '{{ __synapse_update_marker }}'
+    state: absent
+  when:
+    - __synapse_install_method == 'package'
+    - not ansible_check_mode
+    - __synapse_marker_written is defined
+    - __synapse_marker_written is changed
+    - synapse_update_restore | length == 0
+    - not synapse_service_enabled | bool or __synapse_package_release_ready | default(false) | bool
+
+#
+# Container method
+#
+
+- name: Install | Verify podman is available
+  ansible.builtin.command: podman --version
+  register: __synapse_podman_version
+  changed_when: false
+  check_mode: false
+  when: __synapse_install_method == 'container'
+
+# acl: Ansible hands the files of a task run as the service user over
+# through ACLs when it connects as an unprivileged user (setfacl).
+# SELinux: semanage for the file contexts of the mounts below.
+- name: Install | Install the tools of the container method
+  ansible.builtin.package:
+    name: >-
+      {{ ['acl']
+         + (['policycoreutils-python-utils'] if __synapse_selinux | bool else []) }}
+    state: present
+  when: __synapse_install_method == 'container'
+
+# The container reads the configuration directory and writes the data
+# directory. Rootless podman cannot relabel a directory owned by root
+# (:z fails with lsetxattr: operation not permitted), so the role gives
+# both the container label in the file context policy, which restorecon
+# applies (see service.yml) and which survives a relabel of the host.
+- name: Install | Label the mounted directories for the container (SELinux)
+  community.general.sefcontext:
+    target: '{{ item | regex_escape }}(/.*)?'
+    setype: container_file_t
+    state: present
+  loop:
+    - '{{ __synapse_config_dir }}'
+    - '{{ __synapse_data_dir }}'
+  when:
+    - __synapse_install_method == 'container'
+    - __synapse_selinux | bool
+
+# Root-owned, so the service user cannot swap the data directory or its
+# home for a symlink
+- name: Install | Base directory of the container method
+  ansible.builtin.file:
+    path: '{{ __synapse_container_base }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: __synapse_install_method == 'container'
+
+- name: Install | Service group
+  ansible.builtin.group:
+    name: '{{ __synapse_group }}'
+    system: true
+    state: present
+  register: __synapse_group_result
+  when: __synapse_install_method == 'container'
+
+- name: Install | Service user
+  ansible.builtin.user:
+    name: '{{ __synapse_user }}'
+    group: '{{ __synapse_group }}'
+    comment: 'Synapse Matrix homeserver'
+    home: '{{ __synapse_container_home }}'
+    shell: '/usr/sbin/nologin'
+    system: true
+    create_home: true
+    state: present
+  register: __synapse_user_result
+  when:
+    - __synapse_install_method == 'container'
+    - not (ansible_check_mode and __synapse_group_result is changed)
+
+- name: Install | Home directory of the service user
+  ansible.builtin.file:
+    path: '{{ __synapse_container_home }}'
+    state: directory
+    owner: '{{ __synapse_user }}'
+    group: '{{ __synapse_group }}'
+    mode: '0750'
+  when:
+    - __synapse_install_method == 'container'
+    - not (ansible_check_mode and __synapse_user_result is changed)
+
+# Rootless podman maps the users of the container onto a subordinate ID
+# range of the service user
+- name: Install | Configure subordinate UIDs
+  ansible.builtin.lineinfile:
+    path: /etc/subuid
+    regexp: '^{{ __synapse_user }}:'
+    line: '{{ __synapse_user }}:{{ synapse_subid_start }}:{{ synapse_subid_count }}'
+    create: true
+    owner: root
+    group: root
+    mode: '0644'
+  when: __synapse_install_method == 'container'
+
+- name: Install | Configure subordinate GIDs
+  ansible.builtin.lineinfile:
+    path: /etc/subgid
+    regexp: '^{{ __synapse_user }}:'
+    line: '{{ __synapse_user }}:{{ synapse_subid_start }}:{{ synapse_subid_count }}'
+    create: true
+    owner: root
+    group: root
+    mode: '0644'
+  when: __synapse_install_method == 'container'
+
+# Rootless podman keeps its runtime state in XDG_RUNTIME_DIR. The unit has
+# systemd create the directory; the image pull below runs before the unit
+# exists.
+- name: Install | Podman runtime directory
+  ansible.builtin.file:
+    path: '{{ __synapse_runtime_dir }}'
+    state: directory
+    owner: '{{ __synapse_user }}'
+    group: '{{ __synapse_group }}'
+    mode: '0700'
+  when:
+    - __synapse_install_method == 'container'
+    - not (ansible_check_mode and __synapse_user_result is changed)
+
+- name: Install | Pull the Synapse image
+  containers.podman.podman_image:
+    name: '{{ synapse_podman_image }}'
+    tag: 'v{{ synapse_version }}'
+    pull: "{{ synapse_podman_pull_policy != 'never' }}"
+    force: "{{ synapse_podman_pull_policy == 'always' }}"
+  retries: 5
+  delay: 10
+  become: true
+  become_user: '{{ __synapse_user }}'
+  environment:
+    XDG_RUNTIME_DIR: '{{ __synapse_runtime_dir }}'
+  when:
+    - __synapse_install_method == 'container'
+    - not (ansible_check_mode and __synapse_user_result is changed)
+  notify: Synapse image pulled

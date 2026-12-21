@@ -1,0 +1,104 @@
+---
+# Restarts Synapse (package method, synapse_packages_state 'latest') while
+# the running server still reports another release than the installed
+# package. The configuration is tested with the installed release first;
+# when the test fails, the role does not restart and the running server
+# keeps serving with the old release.
+
+- name: Package Restart | Read the state of Synapse
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-active
+      - '{{ __synapse_service_name }}'
+  register: __synapse_restart_active
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Answers without authentication: {"server_version": "1.167.1"}
+- name: Package Restart | Read the release of the running server
+  ansible.builtin.uri:
+    url: '{{ __synapse_local_url }}/_synapse/admin/v1/server_version'
+    return_content: true
+    timeout: 10
+  register: __synapse_running_version
+  failed_when: false
+  check_mode: false
+  when: __synapse_restart_active.stdout == 'active'
+
+# Check mode installs nothing, so a pending update or a package replaced
+# outside the role (Arch Linux system upgrade) reports the restart
+- name: Package Restart | Decide on the restart for a replaced release
+  ansible.builtin.set_fact:
+    __synapse_restart_release: >-
+      {{ __synapse_restart_active.stdout == 'active'
+         and __synapse_running | length > 0
+         and ((not ansible_check_mode
+               and __synapse_running != __synapse_version_after | regex_replace(__synapse_upstream_pattern, '\g<1>'))
+              or (ansible_check_mode
+                  and ((__synapse_packages_result | default({})) is changed
+                       or __synapse_running != __synapse_version_before
+                          | regex_replace(__synapse_upstream_pattern, '\g<1>')))) }}
+  vars:
+    __synapse_running: '{{ __synapse_running_version.json.server_version | default("") }}'
+
+- name: Package Restart | Test the configuration with the installed release
+  ansible.builtin.command:
+    argv: '{{ __synapse_config_test_command }}'
+  register: __synapse_config_test
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  # The output quotes the refused values, secrets included; the failure
+  # names the command instead
+  no_log: true
+  when:
+    - __synapse_restart_release | bool
+    - not ansible_check_mode
+
+- name: Package Restart | Fail on a configuration the installed release refuses
+  ansible.builtin.fail:
+    msg: |
+      Synapse {{ __synapse_running_version.json.server_version | default('') }} keeps running:
+      the installed release {{ __synapse_version_after }} refuses the configuration
+      (exit code {{ __synapse_config_test.rc | default('none') }}). The output can
+      quote secrets and is not shown; run the test on the host to see it:
+      {{ __synapse_config_test_command | map('quote') | join(' ') }}
+      Fix the configuration and run the role again; it restarts Synapse then.
+  when:
+    - __synapse_restart_release | bool
+    - not ansible_check_mode
+    - __synapse_config_test.rc != 0
+
+# Right away, not through the handler: a failing post-check would otherwise
+# skip the restart and leave the old release running
+- name: Package Restart | Restart Synapse on the installed release
+  ansible.builtin.systemd_service:
+    name: '{{ __synapse_service_name }}'
+    state: restarted
+  when: __synapse_restart_release | bool
+
+- name: Package Restart | Wait for the health check after the restart
+  ansible.builtin.uri:
+    url: '{{ __synapse_local_url }}/health'
+    status_code: 200
+    timeout: 5
+  register: __synapse_restart_ready
+  until: __synapse_restart_ready.status | default(0) == 200
+  retries: '{{ ((synapse_ready_timeout | int) / 5) | round(0, "ceil") | int }}'
+  delay: 5
+  when:
+    - __synapse_restart_release | bool
+    - not ansible_check_mode
+
+# Synapse answers on the installed release: after the restart above, or
+# because it ran that release already (the Debian package restarts it
+# itself). install.yml removes the update marker of the package update then.
+- name: Package Restart | Record whether Synapse answers on the installed release
+  ansible.builtin.set_fact:
+    __synapse_package_release_ready: >-
+      {{ not ansible_check_mode
+         and (__synapse_restart_release | bool
+              or (__synapse_running_version.json.server_version | default('')
+                  == __synapse_version_after | regex_replace(__synapse_upstream_pattern, '\g<1>'))) }}

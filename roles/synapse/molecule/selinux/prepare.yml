@@ -1,0 +1,47 @@
+---
+# The VMs run SELinux enforcing as installed; the scenario refuses to run
+# otherwise and changes no SELinux setting. The audit tools read the
+# denials in verify.
+- name: Prepare
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    - name: Prepare | Read the SELinux mode
+      ansible.builtin.command: getenforce
+      register: __prepare_selinux
+      changed_when: false
+
+    - name: Prepare | Assert SELinux is enforcing
+      ansible.builtin.assert:
+        that:
+          - __prepare_selinux.stdout == 'Enforcing'
+        fail_msg: 'SELinux is {{ __prepare_selinux.stdout }} on {{ inventory_hostname }}'
+        quiet: true
+
+    - name: Prepare | Install the audit tools
+      ansible.builtin.dnf:
+        name:
+          - audit
+          - policycoreutils
+        state: present
+      retries: 3
+      delay: 5
+
+    # ausearch finds no denial when auditd does not log them
+    - name: Prepare | Read the state of auditd
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - auditd
+      register: __prepare_auditd
+      changed_when: false
+      failed_when: false
+
+    - name: Prepare | Assert auditd runs
+      ansible.builtin.assert:
+        that:
+          - __prepare_auditd.stdout == 'active'
+        fail_msg: 'auditd is {{ __prepare_auditd.stdout }} on {{ inventory_hostname }}: verify could not see denials'
+        quiet: true

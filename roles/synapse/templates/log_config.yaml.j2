@@ -1,0 +1,30 @@
+{{ ansible_managed | comment }}
+#
+# Synapse logs to standard error, which systemd (and podman with the
+# passthrough log driver) passes to the journal; the journal stores the
+# time and the level itself.
+
+version: 1
+
+formatters:
+  journal_fmt:
+    format: '%(name)s: [%(request)s] %(levelname)s %(message)s'
+
+filters:
+  context:
+    (): synapse.logging.context.LoggingContextFilter
+    request: ''
+
+handlers:
+  console:
+    class: logging.StreamHandler
+    formatter: journal_fmt
+    filters:
+      - context
+
+root:
+  level: {{ synapse_log_level }}
+  handlers:
+    - console
+
+disable_existing_loggers: false

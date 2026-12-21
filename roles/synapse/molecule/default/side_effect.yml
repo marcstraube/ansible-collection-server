@@ -1,0 +1,663 @@
+---
+# Validation: every case fails before any change, with its message and
+# without a secret in any output. The service, account, discovery and
+# application service tests follow in verify.yml.
+
+- name: Side Effect — Validation
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __test_secret: 'molecule-validation-secret-not-for-production'  # pragma: allowlist secret
+    # Secrets given in the wrong place; no failure message may show them
+    __test_swapped_secret: 'swapped-secret-must-never-appear-0123456789'  # pragma: allowlist secret
+    __test_bad_secret: "secret with spaces must never appear"  # pragma: allowlist secret
+    __test_token: 'molecule-validation-token-not-for-production'  # pragma: allowlist secret
+    __test_app_service:
+      id: 'molecule-case'
+      as_token: '{{ __test_token }}-as'
+      hs_token: '{{ __test_token }}-hs'
+      sender_localpart: 'casebot'
+      url: null
+      namespaces: {}
+    # One case per check: key, settings and the expected part of the
+    # failure message
+    __side_effect_cases:
+      - key: 'unknown_install_method'
+        vars:
+          synapse_install_method: 'pip'
+        message: "synapse_install_method must be 'package' or 'container' (got 'pip')."
+      - key: 'version_too_old'
+        vars:
+          synapse_version: '1.166.0'
+        message: 'synapse_version 1.166.0 is older than 1.167.0'
+      - key: 'no_server_name'
+        vars:
+          synapse_server_name: ''
+        message: 'synapse_server_name must be set to a host name with an optional port'
+      - key: 'baseurl_not_https'
+        vars:
+          synapse_public_baseurl: 'http://matrix.example.com/'
+        message: 'synapse_public_baseurl must be the https URL of the client API'
+      - key: 'bind_address_host_name'
+        vars:
+          synapse_bind_addresses: ['localhost']
+        message: 'synapse_bind_addresses must be a non-empty list of IPv4 or IPv6 addresses'
+      - key: 'unknown_db_type'
+        vars:
+          synapse_db_type: 'mysql'
+        message: "synapse_db_type must be 'postgresql' or 'sqlite' (got 'mysql')."
+      - key: 'no_db_password'
+        vars:
+          synapse_db_type: 'postgresql'
+          synapse_db_password: ''
+        message: 'synapse_db_password must be set (from the vault)'
+      - key: 'db_password_with_line_break'
+        vars:
+          synapse_db_type: 'postgresql'
+          synapse_db_password: "{{ __test_swapped_secret }}\n"
+        message: 'synapse_db_password must be set (from the vault), a single line'
+        not_message: '{{ __test_swapped_secret }}'
+      - key: 'secret_with_spaces'
+        vars:
+          synapse_registration_shared_secret: '{{ __test_bad_secret }}'
+        message: 'synapse_registration_shared_secret must be empty or a single word'
+        not_message: '{{ __test_bad_secret }}'
+      - key: 'whitelist_without_federation'
+        vars:
+          synapse_federation_enabled: false
+          synapse_federation_domain_whitelist: ['example.org']
+        message: 'synapse_federation_domain_whitelist has no effect with synapse_federation_enabled false'
+      - key: 'whitelist_invalid_name'
+        vars:
+          synapse_federation_domain_whitelist: ['not a server']
+        message: 'synapse_federation_domain_whitelist must be a list of server names'
+      - key: 'transport_without_url'
+        vars:
+          synapse_matrix_rtc_transports:
+            - type: 'm.livekit'
+        message: 'synapse_matrix_rtc_transports entry 0: needs url'
+      - key: 'transport_unknown_key'
+        vars:
+          synapse_matrix_rtc_transports:
+            - type: 'm.livekit'
+              url: 'wss://matrix-rtc.example.com/livekit/sfu'
+              service_url: 'https://matrix-rtc.example.com/livekit/jwt'
+        message: 'synapse_matrix_rtc_transports entry 0: has unknown keys: service_url.'
+      - key: 'transports_mapping'
+        vars:
+          synapse_matrix_rtc_transports:
+            type: 'm.livekit'
+        message: 'synapse_matrix_rtc_transports must be a list of transports.'
+      - key: 'rc_delayed_event_mgmt_invalid'
+        vars:
+          synapse_rc_delayed_event_mgmt:
+            per_second: 'fast'
+            burst_count: 20
+        message: 'synapse_rc_delayed_event_mgmt must be empty or a mapping of per_second'
+      - key: 'app_service_missing_keys'
+        vars:
+          synapse_app_services:
+            - id: 'molecule-case'
+              as_token: '{{ __test_token }}-as'
+              hs_token: '{{ __test_token }}-hs'
+        message: 'synapse_app_services entry 0: misses sender_localpart, namespaces, url'
+        not_message: '{{ __test_token }}'
+      - key: 'app_service_short_token'
+        vars:
+          synapse_app_services:
+            - "{{ __test_app_service | combine({'as_token': 'short-tok'}) }}"
+        message: 'synapse_app_services entry 0: as_token and hs_token must be set (from the vault)'
+        not_message: 'short-tok'
+      - key: 'app_service_shared_token'
+        vars:
+          synapse_app_services:
+            - '{{ __test_app_service }}'
+            - "{{ __test_app_service | combine({'id': 'molecule-other', 'sender_localpart': 'otherbot',
+                                                'hs_token': __test_token ~ '-other'}) }}"
+        message: 'and differ from each other and from the tokens of every other application service.'
+        not_message: '{{ __test_token }}'
+      - key: 'app_service_token_as_id'
+        vars:
+          synapse_app_services:
+            - "{{ __test_app_service | combine({'id': __test_bad_secret}) }}"
+        message: 'synapse_app_services entry 0: id must be up to 64 characters'
+        not_message: '{{ __test_bad_secret }}'
+      - key: 'user_without_password'
+        vars:
+          synapse_users:
+            - name: 'molecule-case'
+        message: 'synapse_users entry 0: password must be set (from the vault)'
+      - key: 'user_password_as_name'
+        vars:
+          synapse_users:
+            - name: '{{ __test_bad_secret }}'
+              password: 'molecule-case'  # pragma: allowlist secret
+        message: 'synapse_users entry 0: name must be a user name'
+        not_message: '{{ __test_bad_secret }}'
+      - key: 'user_duplicate'
+        vars:
+          synapse_users:
+            - {name: 'molecule-case', password: '{{ __test_secret }}'}
+            - {name: 'molecule-case', password: '{{ __test_secret }}'}
+        message: 'synapse_users entry 0: name appears more than once in synapse_users.'
+        not_message: '{{ __test_secret }}'
+      - key: 'user_admin_not_boolean'
+        vars:
+          synapse_users:
+            - {name: 'molecule-case', password: '{{ __test_secret }}', admin: 'maybe'}
+        message: 'synapse_users entry 0: admin must be true or false.'
+      - key: 'users_mapping'
+        vars:
+          synapse_users:
+            name: 'molecule-case'
+            password: '{{ __test_secret }}'
+        message: 'synapse_users must be a list of accounts with name and password.'
+        not_message: '{{ __test_secret }}'
+      - key: 'reserved_extra_keys'
+        vars:
+          synapse_config_extra:
+            database:
+              name: 'sqlite3'
+            registration_shared_secret: '{{ __test_swapped_secret }}'
+        message: >-
+          synapse_config_extra must not set settings of the role; use the role variables instead:
+          database (synapse_db_*); registration_shared_secret (synapse_registration_shared_secret).
+        not_message: '{{ __test_swapped_secret }}'
+    # Every secret the cases and the instance carry; no message may show one
+    __side_effect_secrets: >-
+      {{ [__test_secret, __test_swapped_secret, __test_bad_secret, __test_token, synapse_db_password]
+         + (synapse_users | map(attribute='password') | list)
+         + ([synapse_registration_shared_secret | default(''), synapse_macaroon_secret_key | default(''),
+             synapse_form_secret | default('')] | select | list)
+         + (synapse_app_services | default([]) | map(attribute='as_token') | list)
+         + (synapse_app_services | default([]) | map(attribute='hs_token') | list) }}
+    __side_effect_host_cases: >-
+      {{ (__side_effect_cases | rejectattr('os_families', 'defined') | list)
+         + (__side_effect_cases | selectattr('os_families', 'defined')
+            | selectattr('os_families', 'contains', ansible_facts['os_family']) | list) }}
+    __side_effect_config_dir: >-
+      {{ '/etc/matrix-synapse' if ansible_facts['os_family'] == 'Debian' else '/etc/synapse' }}
+
+  tasks:
+    # set_fact resolves the settings now, so the cases can fall back to
+    # them without referring to the variables they override
+    - name: Side Effect | Record the settings of the instance
+      ansible.builtin.set_fact:
+        __base:
+          synapse_install_method: "{{ 'container' if __molecule_container | bool else 'package' }}"
+          synapse_version: '{{ synapse_version | default("1.167.1") }}'
+          synapse_server_name: '{{ synapse_server_name }}'
+          synapse_public_baseurl: '{{ synapse_public_baseurl }}'
+          synapse_bind_addresses: "{{ synapse_bind_addresses | default(['127.0.0.1']) }}"
+          synapse_db_type: '{{ synapse_db_type }}'
+          synapse_db_password: '{{ synapse_db_password }}'
+          synapse_registration_shared_secret: "{{ synapse_registration_shared_secret | default('') }}"
+          synapse_federation_enabled: '{{ synapse_federation_enabled | default(true) }}'
+          synapse_federation_domain_whitelist: '{{ synapse_federation_domain_whitelist | default([]) }}'
+          synapse_matrix_rtc_transports: '{{ synapse_matrix_rtc_transports | default([]) }}'
+          synapse_rc_delayed_event_mgmt: >-
+            {{ {'per_second': 1, 'burst_count': 20}
+               if synapse_matrix_rtc_transports | default([]) | length > 0 else {} }}
+          synapse_app_services: '{{ synapse_app_services | default([]) }}'
+          synapse_users: '{{ synapse_users }}'
+          synapse_config_extra: '{{ synapse_config_extra | default({}) }}'
+      no_log: true
+
+    - name: Side Effect | Read the configuration before the cases
+      ansible.builtin.stat:
+        path: '{{ __side_effect_config_dir }}/homeserver.yaml'
+      register: __side_effect_before
+
+    - name: Side Effect | Run the validation cases
+      ansible.builtin.include_tasks: tasks/validation_case.yml
+      loop: '{{ __side_effect_host_cases }}'
+      loop_control:
+        loop_var: __case
+        label: '{{ __case.key }}'
+
+    - name: Side Effect | Assert every case failed with its message
+      ansible.builtin.assert:
+        that:
+          - __side_effect_failures[item.key] is defined
+          - item.message | trim in __side_effect_failures[item.key] | default('')
+          - item.not_message is not defined or item.not_message not in __side_effect_failures[item.key] | default('')
+        fail_msg: >-
+          {{ item.key }}: expected '{{ item.message | trim }}', got
+          {{ __side_effect_failures[item.key] | default('no failure') }}
+        quiet: true
+      loop: '{{ __side_effect_host_cases }}'
+      loop_control:
+        label: '{{ item.key }}'
+
+    # The message of the assert above may show a failure; this one names
+    # the cases only
+    - name: Side Effect | Assert no failure shows a secret
+      ansible.builtin.assert:
+        that:
+          - __side_effect_leaks | length == 0
+        fail_msg: 'A failure message shows a secret: {{ __side_effect_leaks | join(", ") }}'
+        quiet: true
+      vars:
+        __side_effect_leaks: >-
+          {% set leaks = [] %}{% for key, failure in __side_effect_failures.items() %}{%
+          for secret in __side_effect_secrets %}{% if secret | length > 0 and secret in failure %}{%
+          set _ = leaks.append(key) %}{% endif %}{% endfor %}{% endfor %}{{ leaks | unique | list }}
+
+    - name: Side Effect | Read the configuration after the cases
+      ansible.builtin.stat:
+        path: '{{ __side_effect_config_dir }}/homeserver.yaml'
+      register: __side_effect_after
+
+    - name: Side Effect | Assert the cases changed nothing
+      ansible.builtin.assert:
+        that:
+          - __side_effect_before.stat.checksum == __side_effect_after.stat.checksum
+        quiet: true
+
+# Package method: the update with synapse_packages_state 'latest' from the
+# release prepare installed. Arch Linux updates with the system upgrade
+# (here a sync of the package), Debian with the role.
+- name: Side Effect — Package update
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __side_effect_service: >-
+      {{ 'matrix-synapse.service' if ansible_facts['os_family'] == 'Debian' else 'synapse.service' }}
+    __side_effect_package: >-
+      {{ 'matrix-synapse-py3' if ansible_facts['os_family'] == 'Debian' else 'matrix-synapse' }}
+    # systemd's message of a started unit
+    __side_effect_started_id: '39f53479d3a045ac8e11786248231fbf'
+
+  tasks:
+    - name: Side Effect | Run the package update cases
+      when: not __molecule_container | bool
+      block:
+        - name: Side Effect | Read the installed package before the update
+          ansible.builtin.package_facts:
+
+        - name: Side Effect | Record the version before the update
+          ansible.builtin.set_fact:
+            __side_effect_version_before: "{{ ansible_facts['packages'][__side_effect_package][0].version }}"
+
+        - name: Side Effect | Update with a minimum the repository does not offer
+          block:
+            - name: Side Effect | Include synapse role with an unavailable minimum  # noqa: role-name[path]
+              ansible.builtin.include_role:
+                name: '{{ playbook_dir }}/../..'
+              vars:
+                synapse_packages_state: 'latest'
+                synapse_packages_minimum: '99.0.0'
+          rescue:
+            - name: Side Effect | Record the failure of the unavailable minimum
+              ansible.builtin.set_fact:
+                __side_effect_minimum_failure: '{{ ansible_failed_result.msg | default("") }}'
+
+        - name: Side Effect | Read the installed package after the refused update
+          ansible.builtin.package_facts:
+
+        - name: Side Effect | Assert the unavailable minimum failed without a change
+          ansible.builtin.assert:
+            that:
+              - __side_effect_minimum_failure is defined
+              - "'synapse_packages_minimum requires 99.0.0' in __side_effect_minimum_failure"
+              - "'nothing was changed' in __side_effect_minimum_failure"
+              - ansible_facts['packages'][__side_effect_package][0].version == __side_effect_version_before
+            fail_msg: '{{ __side_effect_minimum_failure | default("no failure") }}'
+            quiet: true
+
+        # The system upgrade of Arch Linux replaces the package and never
+        # restarts Synapse
+        - name: Side Effect | Update the package like the system upgrade (Arch)
+          community.general.pacman:
+            name: matrix-synapse
+            state: latest
+          when: ansible_facts['os_family'] == 'Archlinux'
+
+        - name: Side Effect | Query the version of the repository
+          ansible.builtin.command:
+            argv: >-
+              {{ ['apt-cache', 'policy', __side_effect_package] if ansible_facts['os_family'] == 'Debian'
+                 else ['pacman', '-Q', __side_effect_package] }}
+          environment:
+            LC_ALL: C
+          register: __side_effect_repo_version
+          changed_when: false
+
+        # The full distribution version form (1.167.1+trixie1, 1.167.1-1)
+        - name: Side Effect | Record the full version of the repository
+          ansible.builtin.set_fact:
+            __side_effect_full_version: >-
+              {{ ((__side_effect_repo_version.stdout | regex_findall('(?m)^ *Candidate: *(\S+)$'))
+                  if ansible_facts['os_family'] == 'Debian'
+                  else (__side_effect_repo_version.stdout | regex_findall('^\S+ (\S+)$'))) | first }}
+
+        - name: Side Effect | Assert the repository carries a newer release
+          ansible.builtin.assert:
+            that:
+              - __side_effect_full_version is not match('^1\.167\.0\b')
+            fail_msg: 'The repository still carries {{ __side_effect_full_version }}'
+            quiet: true
+
+        - name: Side Effect | Record the time before the update
+          ansible.builtin.command:
+            argv: [date, '+%s']
+          register: __side_effect_update_time
+          changed_when: false
+
+        - name: Side Effect | Include synapse role with the update  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            synapse_packages_state: 'latest'
+            synapse_packages_minimum: '{{ __side_effect_full_version }}'
+
+        - name: Side Effect | Count the starts of Synapse since the update
+          ansible.builtin.command:
+            argv:
+              - journalctl
+              - --unit={{ __side_effect_service }}
+              - --since=@{{ __side_effect_update_time.stdout }}
+              - MESSAGE_ID={{ __side_effect_started_id }}
+              - --output=cat
+              - --no-pager
+          register: __side_effect_starts
+          changed_when: false
+
+        - name: Side Effect | Read the release of the running server
+          ansible.builtin.uri:
+            url: 'http://127.0.0.1:8008/_synapse/admin/v1/server_version'
+            return_content: true
+          register: __side_effect_running
+
+        - name: Side Effect | Assert Synapse runs the update after exactly one start
+          ansible.builtin.assert:
+            that:
+              - __side_effect_starts.stdout_lines | length == 1
+              - >-
+                __side_effect_running.json.server_version
+                == __side_effect_full_version | regex_replace('^([0-9]+\.[0-9]+\.[0-9]+).*$', '\g<1>')
+            fail_msg: >-
+              starts: {{ __side_effect_starts.stdout_lines | length }}, running
+              {{ __side_effect_running.json.server_version }}, installed {{ __side_effect_full_version }}
+            quiet: true
+
+# A changed subordinate ID range (container method, Rocky Linux 9): the
+# role migrates the podman instance of the service user, otherwise the
+# container fails with gid_map/uid_map errors, and Synapse starts again
+- name: Side Effect — Subordinate ID range
+  hosts: synapse-rocky-9
+  gather_facts: true
+
+  vars:
+    # Files of the image owned by an ID outside the range of the podman
+    # instance show as the overflow ID 65534 in its user namespace (the
+    # image is mounted, a container would need that ID mapped)
+    __side_effect_unmapped_files:
+      - podman
+      - unshare
+      - sh
+      - -c
+      - >-
+        mnt=$(podman image mount "$1") || exit 1;
+        find "$mnt" -xdev \( -uid 65534 -o -gid 65534 \) -print; rc=$?;
+        podman image unmount "$1" >/dev/null; exit $rc
+      - sh
+      - >-
+        {{ __side_effect_defaults.synapse_podman_image }}:v{{
+           synapse_version | default(__side_effect_defaults.synapse_version) }}
+
+  tasks:
+    - name: Side Effect | Load the role defaults
+      ansible.builtin.include_vars:
+        file: '{{ playbook_dir }}/../../defaults/main.yml'
+        name: __side_effect_defaults
+
+    # The pause process of podman ends with the unit: the ID maps show the
+    # new range at once, only the recorded range tells the reset is due
+    - name: Side Effect | Stop Synapse before the range change
+      ansible.builtin.systemd_service:
+        name: synapse.service
+        state: stopped
+
+    - name: Side Effect | Include synapse role with a moved ID range  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        synapse_subid_start: 12000
+        synapse_subid_count: 40000
+
+    - name: Side Effect | Read the ID maps of the podman instance
+      ansible.builtin.command:
+        argv:
+          - podman
+          - unshare
+          - cat
+          - '/proc/self/{{ item }}'
+      become: true
+      become_user: synapse
+      environment:
+        XDG_RUNTIME_DIR: /run/synapse
+      loop:
+        - uid_map
+        - gid_map
+      register: __side_effect_id_maps
+      changed_when: false
+
+    - name: Side Effect | List the image files outside the moved range
+      ansible.builtin.command:
+        argv: '{{ __side_effect_unmapped_files }}'
+      become: true
+      become_user: synapse
+      environment:
+        XDG_RUNTIME_DIR: /run/synapse
+      register: __side_effect_unmapped
+      changed_when: false
+
+    - name: Side Effect | Read the recorded range
+      ansible.builtin.slurp:
+        src: /var/lib/synapse/subid-range
+      register: __side_effect_subid_record
+
+    - name: Side Effect | Wait for the health check after the range change
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1:8008/health'
+      register: __side_effect_subid_health
+      until: __side_effect_subid_health.status | default(0) == 200
+      retries: 60
+      delay: 5
+
+    - name: Side Effect | Assert podman uses the moved range
+      ansible.builtin.assert:
+        that:
+          - >-
+            __side_effect_id_maps.results
+            | map(attribute='stdout_lines')
+            | map('map', 'split')
+            | map('select', 'equalto', ['1', '12000', '40000'])
+            | map('list') | select('equalto', []) | list | length == 0
+          - __side_effect_unmapped.stdout_lines | length == 0
+          - __side_effect_subid_record.content | b64decode == '12000:40000\n'
+        fail_msg: >-
+          {{ __side_effect_id_maps.results | map(attribute='stdout') | list }}
+          {{ __side_effect_unmapped.stdout_lines[:20] }}
+        quiet: true
+
+    - name: Side Effect | Include synapse role with the range of the inventory  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+
+    - name: Side Effect | Read the ID maps after the range of the inventory
+      ansible.builtin.command:
+        argv:
+          - podman
+          - unshare
+          - cat
+          - '/proc/self/{{ item }}'
+      become: true
+      become_user: synapse
+      environment:
+        XDG_RUNTIME_DIR: /run/synapse
+      loop:
+        - uid_map
+        - gid_map
+      register: __side_effect_id_maps_back
+      changed_when: false
+
+    - name: Side Effect | List the image files outside the range of the inventory
+      ansible.builtin.command:
+        argv: '{{ __side_effect_unmapped_files }}'
+      become: true
+      become_user: synapse
+      environment:
+        XDG_RUNTIME_DIR: /run/synapse
+      register: __side_effect_unmapped_back
+      changed_when: false
+
+    - name: Side Effect | Read the recorded range of the inventory
+      ansible.builtin.slurp:
+        src: /var/lib/synapse/subid-range
+      register: __side_effect_subid_record_back
+
+    - name: Side Effect | Wait for the health check after the range of the inventory
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1:8008/health'
+      register: __side_effect_subid_health_back
+      until: __side_effect_subid_health_back.status | default(0) == 200
+      retries: 60
+      delay: 5
+
+    - name: Side Effect | Assert podman uses the range of the inventory again
+      ansible.builtin.assert:
+        that:
+          - >-
+            __side_effect_id_maps_back.results
+            | map(attribute='stdout_lines')
+            | map('map', 'split')
+            | map('select', 'equalto', ['1', synapse_subid_start | string, synapse_subid_count | string])
+            | map('list') | select('equalto', []) | list | length == 0
+          - __side_effect_unmapped_back.stdout_lines | length == 0
+          - >-
+            __side_effect_subid_record_back.content | b64decode
+            == synapse_subid_start | string ~ ':' ~ synapse_subid_count | string ~ '\n'
+        fail_msg: >-
+          {{ __side_effect_id_maps_back.results | map(attribute='stdout') | list }}
+          {{ __side_effect_unmapped_back.stdout_lines[:20] }}
+        quiet: true
+
+# Backup sets, the container update and the restore: Rocky Linux 10 updates
+# from the release of converge to the role default and goes back with the
+# restore of the pre-update set; the other instances restore their newest
+# scheduled set. An account created after the restored set must be gone
+# (verify).
+- name: Side Effect — Backup, update and restore
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __side_effect_url: 'http://127.0.0.1:8008'
+    __side_effect_update: "{{ inventory_hostname == 'synapse-rocky-10' }}"
+
+  tasks:
+    - name: Side Effect | Load the role defaults
+      ansible.builtin.include_vars:
+        file: '{{ playbook_dir }}/../../defaults/main.yml'
+        name: __side_effect_defaults
+
+    - name: Side Effect | Include synapse role with the update to the role default  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        synapse_version: '{{ __side_effect_defaults.synapse_version }}'
+      when: __side_effect_update | bool
+
+    - name: Side Effect | Run the scheduled backup
+      ansible.builtin.systemd_service:
+        name: synapse-backup.service
+        state: started
+
+    - name: Side Effect | Wait a second between the backup runs
+      ansible.builtin.wait_for:
+        timeout: 1
+
+    - name: Side Effect | Run the scheduled backup again (rotation)
+      ansible.builtin.systemd_service:
+        name: synapse-backup.service
+        state: started
+
+    - name: Side Effect | Wait for the health check after the backups
+      ansible.builtin.uri:
+        url: '{{ __side_effect_url }}/health'
+      register: __side_effect_health
+      until: __side_effect_health.status | default(0) == 200
+      retries: 60
+      delay: 5
+
+    - name: Side Effect | Log in as the admin
+      ansible.builtin.uri:
+        url: '{{ __side_effect_url }}/_matrix/client/v3/login'
+        method: POST
+        body_format: json
+        body:
+          type: 'm.login.password'
+          identifier:
+            type: 'm.id.user'
+            user: 'molecule-admin'
+          password: >-
+            {{ synapse_users | selectattr('name', 'equalto', 'molecule-admin')
+               | map(attribute='password') | first }}
+        return_content: true
+      register: __side_effect_admin
+      no_log: true
+
+    - name: Side Effect | Create an account the restore removes
+      ansible.builtin.uri:
+        url: '{{ __side_effect_url }}/_synapse/admin/v2/users/@molecule-late:example.com'
+        method: PUT
+        headers:
+          Authorization: 'Bearer {{ __side_effect_admin.json.access_token }}'
+        body_format: json
+        body:
+          password: 'molecule-late-password-not-for-production'  # pragma: allowlist secret
+        status_code: 201
+
+    - name: Side Effect | Find the backup sets
+      ansible.builtin.find:
+        paths: /var/backups/synapse
+        file_type: directory
+        patterns: 'synapse-*'
+      register: __side_effect_sets
+
+    - name: Side Effect | Downgrade without a set to restore
+      when: __side_effect_update | bool
+      block:
+        - name: Side Effect | Include synapse role with a downgrade  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            synapse_version: '1.167.0'
+      rescue:
+        - name: Side Effect | Record the refused downgrade
+          ansible.builtin.set_fact:
+            __side_effect_downgrade_failure: '{{ ansible_failed_result.msg | default("") }}'
+
+    - name: Side Effect | Assert the downgrade was refused
+      ansible.builtin.assert:
+        that:
+          - "'Refusing to downgrade Synapse from' in __side_effect_downgrade_failure | default('')"
+        fail_msg: '{{ __side_effect_downgrade_failure | default("no failure") }}'
+        quiet: true
+      when: __side_effect_update | bool
+
+    # Rocky Linux 10: the pre-update set of the update above, with its
+    # release; the others: the newest scheduled set
+    - name: Side Effect | Include synapse role with the restore  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        synapse_version: "{{ '1.167.0' if __side_effect_update | bool else __side_effect_defaults.synapse_version }}"
+        synapse_update_restore: >-
+          {{ (__side_effect_sets.files | map(attribute='path') | map('basename')
+              | select('match', '^synapse-1\.167\.0-' if __side_effect_update | bool else '^synapse-scheduled-')
+              | sort | last) }}

@@ -1,0 +1,6 @@
+{{ ansible_managed | comment }}
+#
+# Registration of the application service {{ item.id }}
+# (marcstraube.server.synapse, synapse_app_services).
+
+{{ item | to_nice_yaml(indent=2, sort_keys=false) }}

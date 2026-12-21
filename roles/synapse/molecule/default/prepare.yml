@@ -1,0 +1,230 @@
+---
+# Test environment: the PostgreSQL server of the instances that use one
+# through the role of this collection, and on the container instances the
+# setup rootless podman needs inside a test container.
+- name: Prepare
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __prepare_packages:
+      Archlinux:
+        - systemd
+        - dbus
+        - procps-ng
+        - sudo
+      Debian:
+        - systemd
+        - dbus
+        - procps
+        - gnupg
+        - ca-certificates
+        - locales
+        - sudo
+      RedHat:
+        - systemd
+        - dbus
+        - procps-ng
+        - glibc-langpack-en
+        - sudo
+
+  tasks:
+    # Sudo PAM bypass — required for tasks using `become_user` on
+    # geerlingguy Rocky containers under GitHub-hosted runners
+    # (test container only).
+
+    - name: Prepare | Bypass sudo PAM stack (RedHat container)
+      ansible.builtin.copy:
+        content: |
+          #%PAM-1.0
+          auth       sufficient   pam_permit.so
+          account    sufficient   pam_permit.so
+          password   sufficient   pam_permit.so
+          session    sufficient   pam_permit.so
+        dest: /etc/pam.d/sudo
+        owner: root
+        group: root
+        mode: '0644'
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Prepare | Disable sudoers authentication (RedHat container)
+      ansible.builtin.copy:
+        content: 'Defaults !authenticate'
+        dest: /etc/sudoers.d/molecule-no-auth
+        owner: root
+        group: root
+        mode: '0440'
+        validate: 'visudo -cf %s'
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Prepare | Update package cache (Arch)
+      community.general.pacman:
+        update_cache: true
+        upgrade: true
+      when: ansible_facts['os_family'] == 'Archlinux'
+
+    # The pacman ignore drop-in setup of marcstraube.common.package_management
+    # that the postgresql role expects; pacman fails on an Include glob
+    # without a match, so a file is in place before the Include line
+    - name: Prepare | Create pacman ignore drop-in directory (Arch)
+      ansible.builtin.file:
+        path: /etc/pacman.d/ignore.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      when: ansible_facts['os_family'] == 'Archlinux'
+
+    - name: Prepare | Create pacman ignore drop-in (Arch)
+      ansible.builtin.copy:
+        content: "# molecule\n"
+        dest: /etc/pacman.d/ignore.d/00-molecule.conf
+        owner: root
+        group: root
+        mode: '0644'
+      when: ansible_facts['os_family'] == 'Archlinux'
+
+    - name: Prepare | Include pacman ignore drop-ins (Arch)
+      ansible.builtin.lineinfile:
+        path: /etc/pacman.conf
+        line: 'Include = /etc/pacman.d/ignore.d/*.conf'
+        insertafter: '^\[options\]'
+        firstmatch: true
+      when: ansible_facts['os_family'] == 'Archlinux'
+
+    - name: Prepare | Update package cache (Debian)
+      ansible.builtin.apt:
+        update_cache: true
+      retries: 3
+      delay: 5
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Prepare | Update package cache (RedHat)
+      ansible.builtin.dnf:
+        update_cache: true
+      retries: 3
+      delay: 5
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Prepare | Install container dependencies
+      ansible.builtin.package:
+        name: '{{ __prepare_packages[ansible_facts["os_family"]] }}'
+        state: present
+      retries: 3
+      delay: 5
+
+    - name: Prepare | Generate en_US.UTF-8 locale (Debian)
+      community.general.locale_gen:
+        name: en_US.UTF-8
+        state: present
+      when: ansible_facts['os_family'] == 'Debian'
+
+    # The package does not start or restart Synapse (test container only):
+    # side_effect checks that the role restarts it on the updated release
+    # exactly once
+    - name: Prepare | Block service starts of packages (Debian)
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          exit 101
+        dest: /usr/sbin/policy-rc.d
+        owner: root
+        group: root
+        mode: '0755'
+      when: ansible_facts['os_family'] == 'Debian'
+
+    # The release before the current one; the role keeps an installed
+    # package (synapse_packages_state 'present') until side_effect updates
+    # it
+    - name: Prepare | Install the previous Synapse package (Debian)
+      ansible.builtin.apt:
+        deb: '{{ __molecule_previous_package }}'
+      retries: 3
+      delay: 5
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Prepare | Install the previous Synapse package (Arch)
+      community.general.pacman:
+        name: '{{ __molecule_previous_package }}'
+        state: present
+      retries: 3
+      delay: 5
+      when: ansible_facts['os_family'] == 'Archlinux'
+
+    - name: Prepare | Include postgresql role  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../../../postgresql'
+      vars:
+        postgresql_enabled: true
+      when: synapse_db_type == 'postgresql'
+
+    # The podman storage of the synapse user lives on a tmpfs (test
+    # container only): the root file system of the container is an overlay,
+    # and extracting an image layer there fails because the whiteouts of the
+    # layer are character devices an overlay refuses to create. The user
+    # and group are the ones the role creates, so the role finds them in
+    # place.
+
+    - name: Prepare | Create the synapse system group (container method)
+      ansible.builtin.group:
+        name: synapse
+        system: true
+      when: __molecule_container | bool
+
+    - name: Prepare | Create the base directory of the container method
+      ansible.builtin.file:
+        path: /var/lib/synapse
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      when: __molecule_container | bool
+
+    - name: Prepare | Create the synapse system user (container method)
+      ansible.builtin.user:
+        name: synapse
+        group: synapse
+        home: /var/lib/synapse/home
+        shell: /usr/sbin/nologin
+        system: true
+        create_home: true
+      register: __prepare_synapse_user
+      when: __molecule_container | bool
+
+    - name: Prepare | Create the podman storage directory of the synapse user (container method)
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: synapse
+        group: synapse
+        mode: '0700'
+      loop:
+        - /var/lib/synapse/home/.local
+        - /var/lib/synapse/home/.local/share
+        - /var/lib/synapse/home/.local/share/containers
+      when: __molecule_container | bool
+
+    - name: Prepare | Mount a tmpfs on the podman storage directory (container method)
+      ansible.posix.mount:
+        path: /var/lib/synapse/home/.local/share/containers
+        src: tmpfs
+        fstype: tmpfs
+        opts: 'size=6g,uid={{ __prepare_synapse_user.uid }},gid={{ __prepare_synapse_user.group }},mode=0700'
+        state: ephemeral
+      when: __molecule_container | bool
+
+    # The Arch Linux and Rocky Linux test images ship newuidmap/newgidmap
+    # without the file capabilities the shadow package sets on a real host;
+    # rootless podman cannot create its user namespace without them (test
+    # container only).
+    - name: Prepare | Restore the ID map helper capabilities (container method)
+      community.general.capabilities:
+        path: '/usr/bin/{{ item.helper }}'
+        capability: '{{ item.capability }}'
+        state: present
+      loop:
+        - { helper: newuidmap, capability: cap_setuid+ep }
+        - { helper: newgidmap, capability: cap_setgid+ep }
+      when:
+        - __molecule_container | bool
+        - ansible_facts['os_family'] in ['Archlinux', 'RedHat']

@@ -1,0 +1,402 @@
+---
+#
+# synapse — Shared Variables
+#
+
+# Oldest Synapse release the role supports: built-in MatrixRTC LiveKit
+# endpoints and matrix_rtc.advertise_msc4195_stable (1.167.0), which
+# lk-jwt-service 0.11.0 requires
+__synapse_min_version: '1.167.0'
+
+# Effective install method: the package method falls back to the container
+# on a platform or architecture without a package
+__synapse_package_supported: >-
+  {{ __synapse_packages | length > 0 and ansible_facts['architecture'] in __synapse_package_architectures }}
+__synapse_install_method: >-
+  {{ 'package' if synapse_install_method == 'package' and __synapse_package_supported | bool else 'container' }}
+
+#
+# Package Updates
+#
+
+# Main package of the package method and the package family a targeted
+# update moves in one transaction
+__synapse_main_package: '{{ __synapse_packages | first | default("") }}'
+__synapse_update_pattern: '^matrix-synapse'
+
+# Upstream release of a package version: without epoch and the
+# distribution release (+trixie1, -1)
+__synapse_upstream_pattern: '^(?:[0-9]+:)?([0-9]+\.[0-9]+\.[0-9]+).*$'
+
+# Full version of a package of the package facts (__synapse_pkg):
+# [epoch:]version[-release]
+__synapse_pkg_full_version: >-
+  {{ ((__synapse_pkg.epoch ~ ':')
+      if ((__synapse_pkg.epoch | default('', true) | string) not in ['', 'None', '0']) else '')
+     ~ (__synapse_pkg.version | default(''))
+     ~ (('-' ~ __synapse_pkg.release) if (__synapse_pkg.release | default('', true)) else '') }}
+
+# Configuration files Synapse reads: homeserver.yaml and, on Debian, the
+# conf.d/ directory of the package
+__synapse_config_paths: >-
+  {{ [__synapse_config_file]
+     + ([__synapse_config_dir ~ '/conf.d']
+        if __synapse_install_method == 'package' and ansible_facts['os_family'] == 'Debian' else []) }}
+
+# Configuration test of Synapse: parses and checks the configuration like
+# the start does and prints 'Config parses OK!' (python -m synapse.config)
+__synapse_config_test_command: >-
+  {{ [__synapse_pkg_python, '-m', 'synapse.config']
+     + (__synapse_config_paths | map('regex_replace', '^', '--config-path=') | list) }}
+
+#
+# Backup and Restore
+#
+
+__synapse_backup_script: '/usr/local/bin/synapse-backup'
+__synapse_backup_service_name: 'synapse-backup.service'
+__synapse_backup_timer_name: 'synapse-backup.timer'
+__synapse_backup_lock: '/run/synapse-backup.lock'
+
+# Marker of an update or a restore in progress: scheduled sets wait
+__synapse_update_marker: '/run/synapse-update-in-progress'
+
+# Names of complete backup sets; group 1 is the Synapse version
+__synapse_set_pattern: '^synapse-(?:scheduled-)?([0-9]+\.[0-9]+\.[0-9]+)-[0-9]{8}T[0-9]{6}$'
+
+#
+# Paths, User and Unit
+#
+# The package method uses the paths, the user and the unit of the package
+# (vars/<os_family>.yml); the container method its own. The container sees
+# the configuration and the data directory under the paths of the host.
+
+__synapse_config_dir: >-
+  {{ __synapse_pkg_config_dir if __synapse_install_method == 'package' else '/etc/synapse' }}
+__synapse_config_file: '{{ __synapse_config_dir }}/homeserver.yaml'
+__synapse_log_config_file: '{{ __synapse_config_dir }}/log_config.yaml'
+__synapse_app_services_dir: '{{ __synapse_config_dir }}/appservices'
+
+# Secret files of the role. Package method: readable for root only, systemd
+# hands them to Synapse (LoadCredential). Container method: readable for the
+# group of the service user, mounted read-only into the container.
+__synapse_secrets_dir: '{{ __synapse_config_dir }}/secrets'
+
+__synapse_data_dir: >-
+  {{ __synapse_pkg_data_dir if __synapse_install_method == 'package' else __synapse_container_base ~ '/data' }}
+
+__synapse_user: "{{ __synapse_pkg_user if __synapse_install_method == 'package' else 'synapse' }}"
+__synapse_group: "{{ __synapse_pkg_group if __synapse_install_method == 'package' else 'synapse' }}"
+
+__synapse_service_name: >-
+  {{ __synapse_pkg_service_name if __synapse_install_method == 'package' else 'synapse.service' }}
+
+# Package method: drop-in of the role for the unit of the package.
+# Container method: unit of the role.
+__synapse_dropin_file: '/etc/systemd/system/{{ __synapse_service_name }}.d/ansible.conf'
+__synapse_unit_file: '/etc/systemd/system/{{ __synapse_service_name }}'
+
+# Credentials directory of the unit ($CREDENTIALS_DIRECTORY, package method)
+__synapse_credentials_dir: '/run/credentials/{{ __synapse_service_name }}'
+
+#
+# Container Method
+#
+
+# Root-owned base directory with the home of the service user (podman
+# storage) and the data directory of Synapse side by side: the service
+# user cannot replace either with a symlink that the tasks and the backup
+# script, which run as root, would follow
+__synapse_container_base: '/var/lib/synapse'
+__synapse_container_home: '{{ __synapse_container_base }}/home'
+
+# Subordinate ID range the podman storage of the service user was built
+# for (owned by root, outside the home of the service user)
+__synapse_subid_state_file: '{{ __synapse_container_base }}/subid-range'
+
+# Runtime state of the rootless podman instance; the unit creates it as its
+# RuntimeDirectory
+__synapse_runtime_dir: '/run/synapse'
+
+__synapse_container_name: 'synapse'
+
+# User of Synapse in the official image; keep-id maps the service user of
+# the host onto it
+__synapse_container_uid: 991
+
+__synapse_container_image: '{{ synapse_podman_image }}:v{{ synapse_version }}'
+
+# SELinux enforcing or permissive: the role labels the mounts itself
+__synapse_selinux: >-
+  {{ ansible_facts['os_family'] == 'RedHat'
+     and ansible_facts['selinux']['status'] | default('disabled') == 'enabled' }}
+
+# Mounts of the service container and of the jobs (registration,
+# configuration test). No :z: the role labels the directories (SELinux).
+__synapse_container_volumes: >-
+  {{ [__synapse_config_dir ~ ':' ~ __synapse_config_dir ~ ':ro',
+      __synapse_data_dir ~ ':' ~ __synapse_data_dir]
+     + ([synapse_db_tls_ca_file ~ ':' ~ synapse_db_tls_ca_file ~ ':ro']
+        if synapse_db_type == 'postgresql' and synapse_db_tls | bool else []) }}
+
+# Runs a job of the image (register_new_matrix_user, the configuration
+# test) in a container of its own, as the service user with the mounts of
+# the service. A podman exec would have to enter the cgroup systemd
+# delegated to the service.
+__synapse_container_job_prefix: >-
+  {{ ['/usr/bin/podman', 'run', '--rm', '--interactive', '--cgroups=disabled', '--log-driver=none',
+      '--network=host',
+      '--userns=keep-id:uid=' ~ __synapse_container_uid ~ ',gid=' ~ __synapse_container_uid,
+      '--user=' ~ __synapse_container_uid ~ ':' ~ __synapse_container_uid,
+      '--cap-drop=all', '--security-opt=no-new-privileges', '--no-healthcheck']
+     + (__synapse_container_volumes | map('regex_replace', '^', '--volume=') | list) }}
+__synapse_container_register_prefix: >-
+  {{ __synapse_container_job_prefix + ['--entrypoint=register_new_matrix_user', __synapse_container_image] }}
+
+#
+# Secrets
+#
+
+# Secret settings: file name, option of homeserver.yaml, value and variable
+__synapse_secrets:
+  - name: 'registration_shared_secret'
+    option: 'registration_shared_secret_path'
+    value: '{{ synapse_registration_shared_secret }}'
+    variable: 'synapse_registration_shared_secret'
+  - name: 'macaroon_secret_key'
+    option: 'macaroon_secret_key_path'
+    value: '{{ synapse_macaroon_secret_key }}'
+    variable: 'synapse_macaroon_secret_key'
+  - name: 'form_secret'
+    option: 'form_secret_path'
+    value: '{{ synapse_form_secret }}'
+    variable: 'synapse_form_secret'
+
+# Names of the secrets that are set
+__synapse_secrets_set: >-
+  {{ __synapse_secrets | selectattr('value', 'string') | rejectattr('value', 'equalto', '')
+     | map(attribute='name') | list }}
+
+# Path of a secret as Synapse sees it
+__synapse_secret_refs: >-
+  {{ dict(__synapse_secrets | map(attribute='name')
+          | zip(__synapse_secrets | map(attribute='name')
+                | map('regex_replace', '^',
+                      (__synapse_credentials_dir if __synapse_install_method == 'package'
+                       else __synapse_secrets_dir) ~ '/'))) }}
+
+#
+# Database
+#
+
+# Addresses of a PostgreSQL server on the host itself
+__synapse_loopback_hosts:
+  - 'localhost'
+  - '127.0.0.1'
+  - '::1'
+
+# PostgreSQL runs on the host itself
+__synapse_db_local: >-
+  {{ synapse_db_type == 'postgresql' and synapse_db_host in __synapse_loopback_hosts }}
+
+# Unit names of a PostgreSQL server: the distribution packages and PGDG
+__synapse_db_unit_pattern: '^postgresql(-[0-9]+)?\.service$'
+
+__synapse_database: >-  # pragma: allowlist secret
+  {{ {'name': 'psycopg2',
+      'args': {'user': synapse_db_user, 'password': synapse_db_password, 'dbname': synapse_db_name,
+               'host': synapse_db_host, 'port': synapse_db_port | int,
+               'cp_min': synapse_db_cp_min | int, 'cp_max': synapse_db_cp_max | int}
+              | combine({'sslmode': 'verify-full', 'sslrootcert': synapse_db_tls_ca_file}
+                        if synapse_db_tls | bool else {})}
+     if synapse_db_type == 'postgresql'
+     else {'name': 'sqlite3', 'args': {'database': __synapse_data_dir ~ '/homeserver.db'}} }}
+
+#
+# Application Services
+#
+
+# synapse_app_services is a list (a mapping or a string is not)
+__synapse_app_services_is_list: >-
+  {{ synapse_app_services is sequence and synapse_app_services is not mapping
+     and synapse_app_services is not string }}
+
+# Keys a registration needs; Synapse refuses to start without them
+__synapse_app_service_required_keys:
+  - 'id'
+  - 'as_token'
+  - 'hs_token'
+  - 'sender_localpart'
+  - 'namespaces'
+  - 'url'
+
+# Keys of every registration (for the experimental features they use)
+__synapse_app_service_keys: >-
+  {{ synapse_app_services | select('mapping') | map('list') | flatten | unique
+     if __synapse_app_services_is_list | bool else [] }}
+
+__synapse_app_service_files: >-
+  {{ synapse_app_services | map(attribute='id') | map('regex_replace', '^(.*)$',
+                                                       __synapse_app_services_dir ~ '/\1.yaml') | list
+     if __synapse_app_services_is_list | bool else [] }}
+
+#
+# Accounts
+#
+
+# synapse_users is a list
+__synapse_users_is_list: >-
+  {{ synapse_users is sequence and synapse_users is not mapping and synapse_users is not string }}
+
+# Keys of an account entry
+__synapse_user_keys:
+  - 'name'
+  - 'password'
+  - 'admin'
+
+#
+# Discovery and MatrixRTC
+#
+
+# public_baseurl with the trailing slash Synapse expects
+__synapse_public_baseurl: >-
+  {{ synapse_public_baseurl if synapse_public_baseurl is match('.*/\Z') else synapse_public_baseurl ~ '/' }}
+
+__synapse_transports_is_list: >-
+  {{ synapse_matrix_rtc_transports is sequence and synapse_matrix_rtc_transports is not mapping
+     and synapse_matrix_rtc_transports is not string }}
+
+# Keys of a transport entry
+__synapse_transport_keys:
+  - 'type'
+  - 'url'
+  - 'livekit_service_url'
+
+# Older clients find the LiveKit authorization service in
+# org.matrix.msc4143.rtc_foci of /.well-known/matrix/client
+__synapse_rtc_foci: >-
+  {{ synapse_matrix_rtc_transports | select('mapping') | selectattr('livekit_service_url', 'defined')
+     | map(attribute='livekit_service_url') | unique
+     | map('community.general.dict_kv', 'livekit_service_url')
+     | map('combine', {'type': 'livekit'}) | list
+     if __synapse_transports_is_list | bool else [] }}
+
+__synapse_well_known_client: >-
+  {{ ({'org.matrix.msc4143.rtc_foci': __synapse_rtc_foci} if __synapse_rtc_foci | length > 0 else {})
+     | combine(synapse_extra_well_known_client_content, recursive=true) }}
+
+# Experimental features of the role: Element Call needs MSC3266 (room
+# summaries), MSC4143 (unstable transports endpoint) and MSC4222
+# (state_after); lk-jwt-service as an application service MSC4502
+# (membership queries) and MSC4512 (proxied endpoints)
+__synapse_experimental_features: >-
+  {{ ({'msc3266_enabled': true, 'msc4143_enabled': true, 'msc4222_enabled': true}
+      if synapse_matrix_rtc_transports | length > 0 else {})
+     | combine({'msc4502_enabled': true} if 'io.element.msc4502.scopes' in __synapse_app_service_keys else {})
+     | combine({'msc4512_enabled': true}
+               if 'io.element.msc4512.proxy_prefix' in __synapse_app_service_keys else {})
+     | combine(synapse_experimental_features) }}
+
+#
+# homeserver.yaml
+#
+
+# Settings of homeserver.yaml the role owns, with the role variable to use
+# instead; synapse_config_extra must not set them
+__synapse_reserved_config:
+  server_name: 'synapse_server_name'
+  public_baseurl: 'synapse_public_baseurl'
+  pid_file: 'the role'
+  report_stats: 'synapse_report_stats'
+  listeners: 'synapse_port and synapse_bind_addresses'
+  database: 'synapse_db_*'
+  log_config: 'synapse_log_level'
+  media_store_path: 'the role'
+  signing_key_path: 'the role'
+  registration_shared_secret: 'synapse_registration_shared_secret'  # pragma: allowlist secret
+  registration_shared_secret_path: 'synapse_registration_shared_secret'  # pragma: allowlist secret
+  macaroon_secret_key: 'synapse_macaroon_secret_key'  # pragma: allowlist secret
+  macaroon_secret_key_path: 'synapse_macaroon_secret_key'  # pragma: allowlist secret
+  form_secret: 'synapse_form_secret'  # pragma: allowlist secret
+  form_secret_path: 'synapse_form_secret'  # pragma: allowlist secret
+  federation_domain_whitelist: 'synapse_federation_enabled and synapse_federation_domain_whitelist'
+  serve_server_wellknown: 'synapse_serve_server_wellknown'
+  extra_well_known_client_content: 'synapse_extra_well_known_client_content'
+  matrix_rtc: 'synapse_matrix_rtc_transports and synapse_matrix_rtc_advertise_msc4195_stable'
+  max_event_delay_duration: 'synapse_max_event_delay_duration'
+  rc_delayed_event_mgmt: 'synapse_rc_delayed_event_mgmt'
+  experimental_features: 'synapse_experimental_features'
+  app_service_config_files: 'synapse_app_services'
+
+__synapse_config: >-  # pragma: allowlist secret
+  {{ {'server_name': synapse_server_name,
+      'public_baseurl': __synapse_public_baseurl,
+      'report_stats': synapse_report_stats | bool,
+      'listeners': [{'port': synapse_port | int,
+                     'bind_addresses': synapse_bind_addresses,
+                     'type': 'http',
+                     'tls': false,
+                     'x_forwarded': true,
+                     'resources': [{'names': ['client', 'federation'], 'compress': false}]}],
+      'database': __synapse_database,
+      'log_config': __synapse_log_config_file,
+      'media_store_path': __synapse_data_dir ~ '/media_store',
+      'signing_key_path': __synapse_data_dir ~ '/signing.key',
+      'registration_shared_secret_path':
+        (__synapse_secret_refs.registration_shared_secret
+         if 'registration_shared_secret' in __synapse_secrets_set
+         else __synapse_data_dir ~ '/registration_shared_secret'),
+      'serve_server_wellknown': synapse_serve_server_wellknown | bool,
+      'app_service_config_files': __synapse_app_service_files}
+     | combine({'pid_file': __synapse_pkg_pid_file}
+               if __synapse_install_method == 'package' and __synapse_pkg_pid_file | length > 0 else {})
+     | combine({'macaroon_secret_key_path': __synapse_secret_refs.macaroon_secret_key}
+               if 'macaroon_secret_key' in __synapse_secrets_set else {})
+     | combine({'form_secret_path': __synapse_secret_refs.form_secret}
+               if 'form_secret' in __synapse_secrets_set else {})
+     | combine({'federation_domain_whitelist': []} if not synapse_federation_enabled | bool
+               else ({'federation_domain_whitelist': synapse_federation_domain_whitelist}
+                     if synapse_federation_domain_whitelist | length > 0 else {}))
+     | combine({'extra_well_known_client_content': __synapse_well_known_client}
+               if __synapse_well_known_client | length > 0 else {})
+     | combine({'matrix_rtc': {'transports': synapse_matrix_rtc_transports,
+                               'advertise_msc4195_stable': synapse_matrix_rtc_advertise_msc4195_stable | bool}}
+               if synapse_matrix_rtc_transports | length > 0 else {})
+     | combine({'max_event_delay_duration': synapse_max_event_delay_duration}
+               if synapse_max_event_delay_duration | string | length > 0 else {})
+     | combine({'rc_delayed_event_mgmt': synapse_rc_delayed_event_mgmt}
+               if synapse_rc_delayed_event_mgmt | length > 0 else {})
+     | combine({'experimental_features': __synapse_experimental_features}
+               if __synapse_experimental_features | length > 0 else {})
+     | combine(synapse_config_extra, recursive=true) }}
+
+# Address the role reaches the listener on (health check, registration):
+# the first bind address, loopback for a wildcard
+__synapse_local_host: >-
+  {{ '127.0.0.1' if synapse_bind_addresses | first == '0.0.0.0'
+     else ('[::1]' if synapse_bind_addresses | first == '::'
+           else ('[' ~ synapse_bind_addresses | first ~ ']' if ':' in synapse_bind_addresses | first
+                 else synapse_bind_addresses | first)) }}
+__synapse_local_url: 'http://{{ __synapse_local_host }}:{{ synapse_port }}'
+
+#
+# Validation Patterns
+#
+
+# A port from 1 to 65535, an IPv4 or IPv6 address and a server name (host
+# name, IPv4 address or [IPv6] with an optional port)
+__synapse_port_number: '(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])'
+__synapse_port_pattern: '^{{ __synapse_port_number }}\Z'
+__synapse_ip_pattern: >-
+  ^(?:(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})\Z
+__synapse_host_label: '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+__synapse_host_pattern: '(?:{{ __synapse_host_label }}(?:\.{{ __synapse_host_label }})*|\[[0-9A-Fa-f:.]+\])'
+__synapse_server_name_pattern: '^{{ __synapse_host_pattern }}(?::{{ __synapse_port_number }})?\Z'
+
+# Log levels of the Python logging module
+__synapse_log_levels:
+  - 'DEBUG'
+  - 'INFO'
+  - 'WARNING'
+  - 'ERROR'
+  - 'CRITICAL'

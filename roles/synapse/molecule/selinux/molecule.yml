@@ -1,0 +1,91 @@
+---
+# Local only (Vagrant with libvirt, not in CI): the container method on
+# Rocky Linux VMs with SELinux enforcing, where the podman test containers
+# of the default scenario run without SELinux. Synapse uses SQLite, the
+# image runs rootless under the synapse user with its configuration and
+# data mounted from directories the role labels container_file_t. Ansible
+# connects as the unprivileged vagrant user, so the tasks run as the
+# synapse user need the acl package the role installs.
+driver:
+  name: default
+  options:
+    managed: false
+    login_cmd_template: bash -c 'cd ${MOLECULE_EPHEMERAL_DIRECTORY} && vagrant ssh {instance}'
+
+platforms:
+  - name: synapse-selinux-rocky-9
+    groups:
+      - test_hosts
+  - name: synapse-selinux-rocky-10
+    groups:
+      - test_hosts
+
+provisioner:
+  name: ansible
+  config_options:
+    defaults:
+      allow_broken_conditionals: true
+  inventory:
+    host_vars:
+      synapse-selinux-rocky-9:
+        ansible_port: 2241
+        ansible_ssh_private_key_file: >-
+          {{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY')
+          }}/.vagrant/machines/synapse-selinux-rocky-9/libvirt/private_key
+      synapse-selinux-rocky-10:
+        ansible_port: 2242
+        ansible_ssh_private_key_file: >-
+          {{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY')
+          }}/.vagrant/machines/synapse-selinux-rocky-10/libvirt/private_key
+    group_vars:
+      test_hosts:
+        ansible_connection: ssh
+        ansible_user: vagrant
+        ansible_become: true
+        ansible_host: 127.0.0.1
+        ansible_python_interpreter: /usr/bin/python3
+        ansible_ssh_common_args: -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+      all:
+        synapse_enabled: true
+        synapse_install_method: 'container'
+        synapse_server_name: 'example.com'
+        synapse_public_baseurl: 'https://matrix.example.com/'
+        synapse_db_type: 'sqlite'
+        # Test secrets only, never use them elsewhere
+        synapse_registration_shared_secret: 'molecule-registration-not-for-production'  # pragma: allowlist secret
+        synapse_users:
+          - name: 'molecule-admin'
+            password: 'molecule-admin-password-not-for-production'  # pragma: allowlist secret
+            admin: true
+        synapse_app_services:
+          - id: 'molecule-bridge'
+            as_token: 'molecule-bridge-as-token-not-for-production'  # pragma: allowlist secret
+            hs_token: 'molecule-bridge-hs-token-not-for-production'  # pragma: allowlist secret
+            sender_localpart: 'bridgebot'
+            url: 'http://127.0.0.1:29318'
+            namespaces:
+              users:
+                - exclusive: true
+                  regex: '@bridge_.*:example\.com'
+
+  playbooks:
+    create: create.yml
+    destroy: destroy.yml
+    prepare: prepare.yml
+    converge: converge.yml
+    verify: verify.yml
+
+verifier:
+  name: ansible
+
+scenario:
+  test_sequence:
+    - dependency
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - verify
+    - destroy

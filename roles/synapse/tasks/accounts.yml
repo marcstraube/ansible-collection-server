@@ -1,0 +1,52 @@
+---
+# Registers synapse_users through the shared-secret registration API with
+# register_new_matrix_user, once: --exists-ok leaves an existing account
+# (password and admin flag) as it is. The password goes through standard
+# input, never on a command line; the container method runs the script of
+# the image in a container of its own.
+
+- name: Accounts | Register the accounts
+  ansible.builtin.command:
+    argv: >-
+      {{ (__synapse_container_register_prefix if __synapse_install_method == 'container'
+          else [__synapse_pkg_register_command])
+         + ['-c', __synapse_config_file, '--exists-ok', '-u', item.name,
+            '--password-file', '/dev/stdin',
+            '--admin' if item.admin | default(false) | bool else '--no-admin',
+            __synapse_local_url] }}
+    stdin: '{{ item.password }}'
+  become: true
+  become_user: "{{ __synapse_user if __synapse_install_method == 'container' else 'root' }}"
+  environment: >-
+    {{ {'XDG_RUNTIME_DIR': __synapse_runtime_dir} if __synapse_install_method == 'container' else {} }}
+  register: __synapse_register
+  changed_when: "'Success!' in __synapse_register.stdout"
+  failed_when: false
+  loop: '{{ synapse_users }}'
+  loop_control:
+    label: '{{ item.name }}'
+  no_log: true
+  when:
+    - synapse_service_enabled | bool
+    - not ansible_check_mode
+
+# The output names the account and the error of Synapse, never the
+# password (it went through standard input)
+- name: Accounts | Assert the accounts are registered
+  ansible.builtin.assert:
+    that:
+      - __synapse_failed | length == 0
+    fail_msg: >-
+      Registering {{ __synapse_failed | map(attribute='name') | join(', ') }} failed:
+      {{ __synapse_failed | map(attribute='output') | join(' | ') }}
+    quiet: true
+  vars:
+    __synapse_failed: >-
+      {% set failed = [] %}{% for result in __synapse_register.results | default([]) %}{%
+      if result.rc is defined and result.rc != 0 %}{% set _ = failed.append(
+        {'name': synapse_users[loop.index0].name,
+         'output': ((result.stdout | default('')) ~ ' ' ~ (result.stderr | default(''))) | trim}) %}{%
+      endif %}{% endfor %}{{ failed }}
+  when:
+    - synapse_service_enabled | bool
+    - not ansible_check_mode
