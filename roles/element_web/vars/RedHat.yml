@@ -1,0 +1,7 @@
+---
+# No package on EL: the package method falls back to the tarball method
+__element_web_package: ''
+__element_web_package_config_file: ''
+
+# Package that ships gpgv (tarball method)
+__element_web_gpgv_package: 'gnupg2'

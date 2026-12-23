@@ -1,0 +1,89 @@
+---
+# Package method: the package element-web, from Element's repository on
+# Debian and the official repository on Arch Linux. Tarball method: the
+# tools to verify and unpack the release archive; release.yml installs the
+# release itself.
+
+#
+# Package Method
+#
+
+- name: Install | apt prerequisites of the repository (Debian)
+  ansible.builtin.package:
+    name:
+      - 'ca-certificates'
+      - 'python3-debian'
+    state: present
+  register: __element_web_apt_prerequisites
+  retries: 3
+  delay: 5
+  when:
+    - __element_web_install_method == 'package'
+    - ansible_facts['os_family'] == 'Debian'
+
+# signed_by takes the key URL directly: the module downloads the key and
+# stores it next to the .sources file. Check mode on a host without
+# python3-debian cannot run the module; the prerequisites task reports the
+# pending change then.
+- name: Install | Element repository (Debian)
+  ansible.builtin.deb822_repository:
+    name: '{{ __element_web_repo_name }}'
+    types: deb
+    uris: '{{ element_web_repo_uris }}'
+    suites: '{{ __element_web_repo_suite }}'
+    components: main
+    signed_by: '{{ element_web_repo_signed_by }}'
+    state: present
+  register: __element_web_apt_repo
+  retries: 5
+  delay: 10
+  when:
+    - __element_web_install_method == 'package'
+    - ansible_facts['os_family'] == 'Debian'
+    - not (ansible_check_mode and __element_web_apt_prerequisites is changed)
+
+- name: Install | Update apt cache after repository change (Debian)
+  ansible.builtin.apt:
+    update_cache: true
+  retries: 3
+  delay: 5
+  when:
+    - __element_web_install_method == 'package'
+    - ansible_facts['os_family'] == 'Debian'
+    - __element_web_apt_repo is changed
+    - not ansible_check_mode
+
+# In check mode on a host without the repository, apt cannot resolve the
+# package; the prerequisites or repository task above reports the pending
+# change then
+- name: Install | Element Web package
+  ansible.builtin.package:
+    name: '{{ __element_web_package }}'
+    state: present
+  retries: 3
+  delay: 5
+  when:
+    - __element_web_install_method == 'package'
+    - not (ansible_check_mode and __element_web_apt_prerequisites is changed)
+    - not (ansible_check_mode and __element_web_apt_repo is changed)
+
+#
+# Tarball Method
+#
+
+- name: Install | Packages to verify and unpack the release
+  ansible.builtin.package:
+    name: '{{ __element_web_tarball_packages + [__element_web_gpgv_package] }}'
+    state: present
+  retries: 3
+  delay: 5
+  when: __element_web_install_method == 'tarball'
+
+- name: Install | Release directory
+  ansible.builtin.file:
+    path: '{{ element_web_install_root }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: __element_web_install_method == 'tarball'

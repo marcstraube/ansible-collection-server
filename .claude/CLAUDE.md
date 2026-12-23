@@ -34,6 +34,7 @@ Full reference with YAML quoting rules: see infra project `.claude/CLAUDE.md`.
 | `activepieces`   | Activepieces workflow automation as a rootless Podman container |
 | `forgejo`        | Forgejo Git forge: LTS binary, backup, update, Actions runners  |
 | `forgejo_runner` | Forgejo Actions runner on rootless Podman or Docker             |
+| `element_web`    | Element Web Matrix client from a verified release or a package  |
 | `keepalived`     | Floating addresses with keepalived (VRRP) and health checks     |
 | `wazuh_server`   | Wazuh all-in-one server (indexer, manager, dashboard)           |
 
@@ -71,6 +72,7 @@ Available entry task files:
 | `foundryvtt.yml` | Foundry Virtual Tabletop (nodejs, foundryvtt, nginx) |
 | `forgejo.yml` | Forgejo Git forge (postgresql or mariadb, pki, nginx) |
 | `forgejo_runner.yml` | Forgejo Actions runner (podman or docker, forgejo_runner) |
+| `element_web.yml` | Element Web Matrix client (element_web, nginx) |
 | `wazuh_server.yml` | Wazuh all-in-one server with pki-issued certificates |
 | `system_update.yml` | Arch Linux full upgrade, `pre_tasks` of every collection playbook |
 

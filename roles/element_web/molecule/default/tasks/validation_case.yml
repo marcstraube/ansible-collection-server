@@ -1,0 +1,39 @@
+---
+# Runs the role with the settings of one case (__case.vars over the
+# settings of the instance in __base) and records the failure message under
+# __case.key. A case that does not fail records nothing.
+- name: Side Effect | Run the role with the settings of the case
+  block:
+    - name: Side Effect | Include element_web role with the settings of the case  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        element_web_install_method: >-
+          {{ __case.vars.element_web_install_method | default(__base.element_web_install_method) }}
+        element_web_download_url: >-
+          {{ __case.vars.element_web_download_url | default(__base.element_web_download_url) }}
+        element_web_version: '{{ __case.vars.element_web_version | default(__base.element_web_version) }}'
+        element_web_checksum: '{{ __case.vars.element_web_checksum | default(__base.element_web_checksum) }}'
+        element_web_install_root: >-
+          {{ __case.vars.element_web_install_root | default(__base.element_web_install_root) }}
+        element_web_releases_keep: >-
+          {{ __case.vars.element_web_releases_keep | default(__base.element_web_releases_keep) }}
+        element_web_repo_uris: '{{ __case.vars.element_web_repo_uris | default(__base.element_web_repo_uris) }}'
+        element_web_homeserver_name: >-
+          {{ __case.vars.element_web_homeserver_name | default(__base.element_web_homeserver_name) }}
+        element_web_homeserver_base_url: >-
+          {{ __case.vars.element_web_homeserver_base_url | default(__base.element_web_homeserver_base_url) }}
+        element_web_brand: '{{ __case.vars.element_web_brand | default(__base.element_web_brand) }}'
+        element_web_room_directory_servers: >-
+          {{ __case.vars.element_web_room_directory_servers | default(__base.element_web_room_directory_servers) }}
+        element_web_jitsi_preferred_domain: >-
+          {{ __case.vars.element_web_jitsi_preferred_domain | default(__base.element_web_jitsi_preferred_domain) }}
+        element_web_integrations_enabled: >-
+          {{ __case.vars.element_web_integrations_enabled | default(__base.element_web_integrations_enabled) }}
+        element_web_config_extra: >-
+          {{ __case.vars.element_web_config_extra | default(__base.element_web_config_extra) }}
+  rescue:
+    - name: Side Effect | Record the failure of the case
+      ansible.builtin.set_fact:
+        __side_effect_failures: >-
+          {{ __side_effect_failures | default({}) | combine({__case.key: ansible_failed_result | to_json}) }}

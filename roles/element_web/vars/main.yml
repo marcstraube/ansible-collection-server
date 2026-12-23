@@ -1,0 +1,130 @@
+---
+#
+# element_web — Shared Variables
+#
+
+# Install method of the run: 'package' only where the platform has a
+# package (__element_web_package), otherwise 'tarball'
+__element_web_install_method: >-
+  {{ 'package' if element_web_install_method == 'package' and __element_web_package | length > 0
+     else 'tarball' }}
+
+#
+# Tarball Method
+#
+
+# Packages to download, verify and unpack the release archive (gpgv comes
+# with __element_web_gpgv_package from the OS vars)
+__element_web_tarball_packages:
+  - tar
+  - gzip
+
+# Release directory of element_web_version below element_web_install_root,
+# named like the top directory of the archive; the link 'current' points to
+# the active release
+__element_web_release_name: 'element-v{{ element_web_version }}'
+__element_web_release_dir: '{{ element_web_install_root }}/{{ __element_web_release_name }}'
+__element_web_current_link: '{{ element_web_install_root }}/current'
+
+# Work directories of one run, below element_web_install_root (same file
+# system as the release directories, so the finished release is renamed
+# into place); removed at the end of the run, whether it failed or not
+__element_web_download_dir: '{{ element_web_install_root }}/.ansible-download'
+__element_web_unpack_dir: '{{ element_web_install_root }}/.ansible-unpack'
+
+# Marks a release directory the role unpacked and verified; directories
+# without it are not the role's and stay untouched
+__element_web_marker_file: '.ansible-element-web-release'
+
+# Release archive and signature of element_web_version
+__element_web_archive_name: 'element-v{{ element_web_version }}.tar.gz'
+__element_web_archive_url: '{{ element_web_download_url }}/v{{ element_web_version }}/{{ __element_web_archive_name }}'
+
+# Element's release signing key, shipped with the role in binary form (gpgv
+# reads no armored keys) and copied to the download directory for the
+# check. The key is published at https://packages.element.io/element-release-key.asc
+# (linked from docs/install.md of element-web: "Releases are signed using
+# gpg and the OpenPGP standard, and can be checked against the public key
+# located at ..."); the signatures are made by its signing subkey
+# E95B 7699 E80B 68A9 EAD9 A19A 2BAA 9B85 52BD 9047.
+__element_web_signing_key_file: 'element-release-key.gpg'
+
+# Fingerprint of the primary key "Element Releases <releases@riot.im>".
+# gpgv names it last on its VALIDSIG status line; a signature of any other
+# key fails the check.
+__element_web_signing_key_fingerprint: '712BFBEE92DCA45252DB17D7C7BE97EFA179B100'  # pragma: allowlist secret
+
+#
+# Configuration
+#
+
+# config.json of the tarball method; every release directory links its
+# config.json to it
+__element_web_tarball_config_file: '/etc/element-web/config.json'
+
+# Configuration file of the run
+__element_web_config_file: >-
+  {{ __element_web_package_config_file if __element_web_install_method == 'package'
+     else __element_web_tarball_config_file }}
+__element_web_config_dir: '{{ __element_web_config_file | dirname }}'
+
+# Servers of the room directory: the own server unless the inventory names
+# others
+__element_web_room_directory_servers: >-
+  {{ element_web_room_directory_servers
+     if element_web_room_directory_servers is sequence and element_web_room_directory_servers is not string
+        and element_web_room_directory_servers | length > 0
+     else [element_web_homeserver_name] }}
+
+# Settings of config.json the role owns, as a path of keys, with the role
+# variable to use instead; element_web_config_extra must not set them. Other
+# keys of the same objects (m.identity_server, element_call.brand, ...)
+# stay open.
+__element_web_reserved_config:
+  - {path: ['_ansible_managed'], variable: 'ansible_managed'}
+  - path: ['default_server_config', 'm.homeserver']
+    variable: 'element_web_homeserver_name, element_web_homeserver_base_url'
+  - {path: ['disable_custom_urls'], variable: 'element_web_disable_custom_urls'}
+  - {path: ['brand'], variable: 'element_web_brand'}
+  - {path: ['room_directory', 'servers'], variable: 'element_web_room_directory_servers'}
+  - {path: ['default_federate'], variable: 'element_web_default_federate'}
+  - {path: ['jitsi', 'preferred_domain'], variable: 'element_web_jitsi_preferred_domain'}
+  - {path: ['element_call', 'use_exclusively'], variable: 'element_web_element_call_use_exclusively'}
+
+# Owned by the role while the integrations are off
+__element_web_reserved_integrations:
+  - {path: ['integrations_ui_url'], variable: 'element_web_integrations_enabled'}
+  - {path: ['integrations_rest_url'], variable: 'element_web_integrations_enabled'}
+  - {path: ['integrations_widgets_urls'], variable: 'element_web_integrations_enabled'}
+
+# Objects the role writes; element_web_config_extra merges into them and
+# has to give them as objects as well
+__element_web_config_objects:
+  - 'default_server_config'
+  - 'room_directory'
+  - 'jitsi'
+  - 'element_call'
+
+# Patterns of the validation. A server name follows the Matrix grammar: a
+# host name, an IPv4 address or an IPv6 literal in brackets, with an
+# optional port.
+__element_web_server_name_pattern: >-
+  ^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?\Z
+
+#
+# config.json
+#
+# The settings of the role, before element_web_config_extra
+
+__element_web_config: >-
+  {{ {'default_server_config': {'m.homeserver': {'base_url': element_web_homeserver_base_url,
+                                                 'server_name': element_web_homeserver_name}},
+      'disable_custom_urls': element_web_disable_custom_urls | bool,
+      'brand': element_web_brand,
+      'room_directory': {'servers': __element_web_room_directory_servers},
+      'default_federate': element_web_default_federate | bool,
+      'jitsi': {'preferred_domain': element_web_jitsi_preferred_domain},
+      'element_call': {'use_exclusively': element_web_element_call_use_exclusively | bool}}
+     | combine({} if element_web_integrations_enabled | bool else
+               {'integrations_ui_url': none, 'integrations_rest_url': none, 'integrations_widgets_urls': none})
+     | combine(element_web_config_extra, recursive=true) }}

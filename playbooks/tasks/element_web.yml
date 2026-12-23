@@ -1,0 +1,37 @@
+---
+# =============================================================================
+# Element Web Tasks
+# =============================================================================
+# Task file for the Element Web client — single source of truth.
+# Import it from a play with `ansible.builtin.import_tasks`.
+#
+# Stack: element_web, nginx.
+#
+# Element Web is static files: nginx serves them on a host name of their
+# own (nginx_sites, from the inventory) with the headers and caching rules
+# of the role README. element_web runs first, so the document root exists
+# when nginx checks its configuration. There is no ACME step in this file:
+# a host whose certificates come from Let's Encrypt also runs web_server.yml
+# (certbot), or gets its certificates deployed by marcstraube.common.pki.
+#
+# Roles are imported statically (import_role) so their internal sub-tags are
+# exposed to --tags / --list-tags. Run `ansible-playbook … --list-tags` to see
+# the full set. Dynamic include_role would hide sub-tags behind the include.
+# =============================================================================
+
+- name: Element Web | Import element_web role
+  ansible.builtin.import_role:
+    name: marcstraube.server.element_web
+  tags:
+    - element-web
+  when: element_web_enabled | bool
+
+- name: Element Web | Import nginx role
+  ansible.builtin.import_role:
+    name: marcstraube.server.nginx
+  tags:
+    - element-web
+    - nginx
+  when:
+    - element_web_enabled | bool
+    - nginx_enabled | bool

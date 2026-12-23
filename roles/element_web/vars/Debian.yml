@@ -1,0 +1,14 @@
+---
+# Package method: element-web from Element's repository
+# (element_web_repo_uris, element_web_repo_signed_by). The package links
+# /usr/share/element-web/config.json to its conffile in /etc/element-web.
+__element_web_package: 'element-web'
+__element_web_package_config_file: '/etc/element-web/config.json'
+
+# Repository of the package method; suite and component as documented by
+# Element (deb https://packages.element.io/debian/ default main)
+__element_web_repo_name: 'element-io'
+__element_web_repo_suite: 'default'
+
+# Package that ships gpgv (tarball method)
+__element_web_gpgv_package: 'gpgv'

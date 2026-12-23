@@ -1,0 +1,162 @@
+---
+- name: Main | Load OS-specific variables
+  ansible.builtin.include_vars: '{{ item }}'
+  with_first_found:
+    - files:
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}.yml'
+      paths:
+        - 'vars'
+  tags:
+    - always
+
+# Every validation collects one message per failed check, so a run names
+# exactly what is wrong. The checks run before any change.
+- name: Main | Validate the installation settings
+  ansible.builtin.assert:
+    that:
+      - __element_web_errors | length == 0
+    fail_msg: '{{ __element_web_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __element_web_errors: >-
+      {{ [
+           ("element_web_install_method must be 'tarball' or 'package' (got '" ~ element_web_install_method ~ "').")
+             if element_web_install_method not in ['tarball', 'package'] else '',
+           ("element_web_download_url must be an http(s) URL or a file:// path without a trailing '/' (got '"
+            ~ element_web_download_url ~ "').")
+             if __element_web_install_method == 'tarball'
+                and not (element_web_download_url is string
+                         and element_web_download_url is match('^(?:https?://[^\s/]+|file://)(?:/\S*)?[^/\s]\Z'))
+             else '',
+           ("element_web_version must be a release version such as '1.12.38' (got '" ~ element_web_version ~ "').")
+             if __element_web_install_method == 'tarball'
+                and not (element_web_version is string and element_web_version is match('^[0-9]+\.[0-9]+\.[0-9]+\Z'))
+             else '',
+           ("element_web_checksum must be 'sha256:<64 hex digits>' (got '" ~ element_web_checksum ~ "').")
+             if __element_web_install_method == 'tarball'
+                and not (element_web_checksum is string and element_web_checksum is match('^sha256:[0-9a-f]{64}\Z'))
+             else '',
+           ("element_web_install_root must be an absolute path below / without a trailing '/' (got '"
+            ~ element_web_install_root ~ "').")
+             if __element_web_install_method == 'tarball'
+                and not (element_web_install_root is string
+                         and element_web_install_root is match('^(?:/[A-Za-z0-9._-]+)+\Z')
+                         and element_web_install_root is not search('/\.\.?(?:/|\Z)'))
+             else '',
+           ("element_web_releases_keep must be a number of at least 0 (got '" ~ element_web_releases_keep ~ "').")
+             if element_web_releases_keep | string is not match('^[0-9]+\Z') else '',
+           ("element_web_repo_uris must be an http(s) URL (got '" ~ element_web_repo_uris ~ "').")
+             if __element_web_install_method == 'package' and ansible_facts['os_family'] == 'Debian'
+                and not (element_web_repo_uris is string
+                         and element_web_repo_uris is match('^https?://[^\s/]+(/\S*)?\Z'))
+             else '',
+           ("element_web_repo_signed_by must be the https URL or the absolute path of the repository's "
+            ~ "signing key (got '" ~ element_web_repo_signed_by ~ "').")
+             if __element_web_install_method == 'package' and ansible_facts['os_family'] == 'Debian'
+                and not (element_web_repo_signed_by is string
+                         and element_web_repo_signed_by is match('^(?:https://[^\s/]+)?/\S*[^/\s]\Z'))
+             else ''
+         ] | select | list }}
+  when: element_web_enabled | bool
+  tags:
+    - always
+
+- name: Main | Validate the client settings
+  ansible.builtin.assert:
+    that:
+      - __element_web_errors | length == 0
+    fail_msg: '{{ __element_web_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __element_web_servers_is_list: >-
+      {{ element_web_room_directory_servers is sequence and element_web_room_directory_servers is not mapping
+         and element_web_room_directory_servers is not string }}
+    __element_web_errors: >-
+      {{ [
+           ("element_web_homeserver_name must be the server name of the homeserver, the part after ':' in "
+            ~ "user IDs such as 'example.com' (got " ~ element_web_homeserver_name | to_json ~ ").")
+             if not (element_web_homeserver_name is string
+                     and element_web_homeserver_name is match(__element_web_server_name_pattern)) else '',
+           ("element_web_homeserver_base_url must be the https URL of the homeserver's client API such as "
+            ~ "'https://matrix.example.com' (got " ~ element_web_homeserver_base_url | to_json ~ ").")
+             if not (element_web_homeserver_base_url is string
+                     and element_web_homeserver_base_url is match('^https://[^\s/?#]+(?:/[^\s?#]*)?\Z')) else '',
+           'element_web_brand must be a single line of text.'
+             if not (element_web_brand is string and element_web_brand | trim | length > 0
+                     and element_web_brand is not search('[\r\n]')) else '',
+           ('element_web_room_directory_servers must be a list of server names such as example.com (got '
+            ~ element_web_room_directory_servers | to_json ~ ').')
+             if not (__element_web_servers_is_list | bool
+                     and element_web_room_directory_servers | reject('string') | list | length == 0
+                     and element_web_room_directory_servers
+                         | reject('match', __element_web_server_name_pattern) | list | length == 0) else '',
+           ("element_web_jitsi_preferred_domain must be a host name such as meet.example.com (got "
+            ~ element_web_jitsi_preferred_domain | to_json ~ ").")
+             if not (element_web_jitsi_preferred_domain is string
+                     and element_web_jitsi_preferred_domain is match(__element_web_server_name_pattern)) else ''
+         ] | select | list }}
+  when: element_web_enabled | bool
+  tags:
+    - always
+
+- name: Main | Validate the extra configuration
+  ansible.builtin.assert:
+    that:
+      - __element_web_errors | length == 0
+    fail_msg: '{{ __element_web_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __element_web_reserved: >-
+      {{ __element_web_reserved_config
+         + ([] if element_web_integrations_enabled | bool else __element_web_reserved_integrations) }}
+    # Settings of the role in element_web_config_extra: 'path (variable);'
+    __element_web_extra_reserved: >-
+      {% if element_web_config_extra is mapping %}{% for r in __element_web_reserved %}{%
+      set ns = namespace(value=element_web_config_extra, found=true) %}{% for key in r.path %}{%
+      if ns.found and ns.value is mapping and key in ns.value %}{% set ns.value = ns.value[key] %}{%
+      else %}{% set ns.found = false %}{% endif %}{% endfor %}{%
+      if ns.found %} {{ r.path | join('.') ~ ' (' ~ r.variable ~ ');' }}{% endif %}{% endfor %}{% endif %}
+    __element_web_extra_not_mapping: >-
+      {{ [] if element_web_config_extra is not mapping
+         else element_web_config_extra | dict2items | selectattr('key', 'in', __element_web_config_objects)
+              | rejectattr('value', 'mapping') | map(attribute='key') | list }}
+    __element_web_errors: >-
+      {{ [
+           'element_web_config_extra must be a mapping.' if element_web_config_extra is not mapping else '',
+           ('element_web_config_extra must not set settings of the role; use the role variables instead: '
+            ~ __element_web_extra_reserved | default('', true) | trim | regex_replace(';$', '') ~ '.')
+             if __element_web_extra_reserved | default('', true) | trim | length > 0 else '',
+           ('element_web_config_extra must give ' ~ __element_web_extra_not_mapping | join(', ')
+            ~ ' as objects: the role writes them as objects.')
+             if __element_web_extra_not_mapping | length > 0 else ''
+         ] | select | list }}
+  when: element_web_enabled | bool
+  tags:
+    - always
+
+- name: Main | Import install tasks
+  ansible.builtin.import_tasks: install.yml
+  when: element_web_enabled | bool
+  tags:
+    - element-web
+    - element-web:install
+
+- name: Main | Import configure tasks
+  ansible.builtin.import_tasks: configure.yml
+  when: element_web_enabled | bool
+  tags:
+    - element-web
+    - element-web:configure
+
+- name: Main | Import release tasks
+  ansible.builtin.import_tasks: release.yml
+  when:
+    - element_web_enabled | bool
+    - __element_web_install_method == 'tarball'
+  tags:
+    - element-web
+    - element-web:install

@@ -1,0 +1,21 @@
+---
+# Writes config.json. The client reads it in the browser, so it holds no
+# secrets and stays readable for the web server; the role keeps it outside
+# the release directories, which link to it (tarball method), or at the
+# path the package links to (package method).
+
+- name: Configure | Configuration directory
+  ansible.builtin.file:
+    path: '{{ __element_web_config_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Configure | Deploy config.json
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: '{{ __element_web_config_file }}'
+    owner: root
+    group: root
+    mode: '0644'

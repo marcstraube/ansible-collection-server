@@ -1,0 +1,290 @@
+---
+# Tarball method: installs the release of element_web_version into its own
+# directory below element_web_install_root, switches the link 'current' to
+# it and removes the releases beyond element_web_releases_keep.
+#
+# A new release is downloaded, checked against element_web_checksum and the
+# OpenPGP signature of Element's release key, and only then unpacked, in
+# work directories of the run that are removed at its end whether it failed
+# or not. The release directory appears complete, with the marker, or not
+# at all: the unpacked release is renamed into place as the last step.
+
+- name: Release | Check the release directory
+  ansible.builtin.stat:
+    path: '{{ __element_web_release_dir }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+  register: __element_web_release_dir_stat
+
+- name: Release | Check the marker of the release directory
+  ansible.builtin.stat:
+    path: '{{ __element_web_release_dir }}/{{ __element_web_marker_file }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+  register: __element_web_release_marker_stat
+
+- name: Release | Assert the release directory is the role's
+  ansible.builtin.assert:
+    that:
+      - >-
+        not __element_web_release_dir_stat.stat.exists
+        or (__element_web_release_dir_stat.stat.isdir and __element_web_release_marker_stat.stat.exists)
+    fail_msg: >-
+      {{ __element_web_release_dir }} exists without the marker {{ __element_web_marker_file }}, so it is
+      not a release the role installed. Move it away; the role neither unpacks into it nor removes it.
+    quiet: true
+
+- name: Release | Set whether the release is installed
+  ansible.builtin.set_fact:
+    __element_web_release_installed: '{{ __element_web_release_marker_stat.stat.exists }}'
+
+# Check mode reports the work directory and skips the rest of the install;
+# the link below then reports the switch
+- name: Release | Download, verify and unpack the release
+  when: not __element_web_release_installed | bool
+  block:
+    # Left over from an interrupted run, the role's own
+    - name: Release | Remove earlier work directories
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: absent
+      loop:
+        - '{{ __element_web_download_dir }}'
+        - '{{ __element_web_unpack_dir }}'
+
+    - name: Release | Download directory
+      ansible.builtin.file:
+        path: '{{ __element_web_download_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    # A wrong checksum fails here, before the signature check
+    - name: Release | Download the release archive
+      ansible.builtin.get_url:
+        url: '{{ __element_web_archive_url }}'
+        dest: '{{ __element_web_download_dir }}/{{ __element_web_archive_name }}'
+        checksum: '{{ element_web_checksum }}'
+        owner: root
+        group: root
+        mode: '0600'
+      retries: 5
+      delay: 10
+      when: not ansible_check_mode
+
+    - name: Release | Download the signature of the release archive
+      ansible.builtin.get_url:
+        url: '{{ __element_web_archive_url }}.asc'
+        dest: '{{ __element_web_download_dir }}/{{ __element_web_archive_name }}.asc'
+        owner: root
+        group: root
+        mode: '0600'
+      retries: 5
+      delay: 10
+      when: not ansible_check_mode
+
+    - name: Release | Copy the release signing key
+      ansible.builtin.copy:
+        src: '{{ __element_web_signing_key_file }}'
+        dest: '{{ __element_web_download_dir }}/{{ __element_web_signing_key_file }}'
+        owner: root
+        group: root
+        mode: '0600'
+      when: not ansible_check_mode
+
+    # gpgv checks the signature against the key file only: the download
+    # directory is its home directory, so no keyring of the host is read
+    # or written and no agent starts. The status lines decide below.
+    - name: Release | Verify the signature of the release archive
+      ansible.builtin.command:
+        argv:
+          - gpgv
+          - --homedir
+          - '{{ __element_web_download_dir }}'
+          - --status-fd
+          - '1'
+          - --keyring
+          - '{{ __element_web_download_dir }}/{{ __element_web_signing_key_file }}'
+          - '{{ __element_web_download_dir }}/{{ __element_web_archive_name }}.asc'
+          - '{{ __element_web_download_dir }}/{{ __element_web_archive_name }}'
+      register: __element_web_gpgv
+      changed_when: false
+      failed_when: false
+      when: not ansible_check_mode
+
+    # A good signature (GOODSIG) made by the pinned key (VALIDSIG names the
+    # fingerprint of the primary key last), and no bad, expired or revoked
+    # one
+    - name: Release | Assert the release archive carries Element's signature
+      ansible.builtin.assert:
+        that:
+          - __element_web_gpgv.rc == 0
+          - __element_web_gpgv.stdout is search('^\[GNUPG:\] GOODSIG ', multiline=True)
+          - >-
+            __element_web_gpgv.stdout
+            is search('^\[GNUPG:\] VALIDSIG .* ' ~ __element_web_signing_key_fingerprint ~ '$', multiline=True)
+          - >-
+            __element_web_gpgv.stdout
+            is not search('^\[GNUPG:\] (?:BADSIG|EXPSIG|EXPKEYSIG|REVKEYSIG|ERRSIG) ', multiline=True)
+        fail_msg: >-
+          {{ __element_web_archive_url }} has no valid signature of Element's release key
+          {{ __element_web_signing_key_fingerprint }}; nothing was unpacked.
+          gpgv: {{ (__element_web_gpgv.stdout_lines + __element_web_gpgv.stderr_lines) | join(' | ') }}
+        quiet: true
+      when: not ansible_check_mode
+
+    - name: Release | Unpack directory
+      ansible.builtin.file:
+        path: '{{ __element_web_unpack_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      when: not ansible_check_mode
+
+    # The archive holds a single directory element-v<version>
+    - name: Release | Unpack the release
+      ansible.builtin.unarchive:
+        src: '{{ __element_web_download_dir }}/{{ __element_web_archive_name }}'
+        dest: '{{ __element_web_unpack_dir }}'
+        remote_src: true
+        owner: root
+        group: root
+        mode: 'u+rwX,go+rX,go-w'
+      when: not ansible_check_mode
+
+    # A genuine archive of another version names another directory
+    - name: Release | Find the top directory of the unpacked release
+      ansible.builtin.find:
+        paths: '{{ __element_web_unpack_dir }}'
+        file_type: any
+        hidden: true
+      register: __element_web_unpacked_top
+      when: not ansible_check_mode
+
+    - name: Release | Check the version file of the unpacked release
+      ansible.builtin.stat:
+        path: '{{ __element_web_unpacked_top.files[0].path }}/version'
+        get_checksum: false
+        get_mime: false
+      register: __element_web_unpacked_version_stat
+      when:
+        - not ansible_check_mode
+        - __element_web_unpacked_top.files | length == 1
+
+    - name: Release | Read the version of the unpacked release
+      ansible.builtin.slurp:
+        src: '{{ __element_web_unpacked_top.files[0].path }}/version'
+      register: __element_web_unpacked_version
+      when:
+        - not ansible_check_mode
+        - __element_web_unpacked_version_stat.stat.isreg | default(false)
+
+    # The signature covers the archive, not its name: an archive of another
+    # version under this name is refused
+    - name: Release | Assert the release matches its version
+      ansible.builtin.assert:
+        that:
+          - __element_web_unpacked_top_names == [__element_web_release_name]
+          - __element_web_unpacked_version_found == 'v' ~ element_web_version
+        fail_msg: >-
+          {{ __element_web_archive_url }} does not hold release {{ element_web_version }}
+          (content: {{ __element_web_unpacked_top_names | join(', ') | default('nothing', true) }},
+          version file: {{ __element_web_unpacked_version_found | default('missing', true) }});
+          nothing was installed.
+        quiet: true
+      vars:
+        __element_web_unpacked_top_names: >-
+          {{ __element_web_unpacked_top.files | map(attribute='path') | map('basename') | sort }}
+        __element_web_unpacked_version_found: >-
+          {{ __element_web_unpacked_version.content | b64decode | trim
+             if __element_web_unpacked_version.content is defined else '' }}
+      when: not ansible_check_mode
+
+    - name: Release | Link config.json of the release to the configuration
+      ansible.builtin.file:
+        src: '{{ __element_web_tarball_config_file }}'
+        dest: '{{ __element_web_unpack_dir }}/{{ __element_web_release_name }}/config.json'
+        state: link
+        owner: root
+        group: root
+        # The configuration may not exist yet on a run with the install
+        # tags only; the link resolves once configure.yml wrote it
+        force: true
+      when: not ansible_check_mode
+
+    - name: Release | Marker of the verified release
+      ansible.builtin.copy:
+        content: "{{ element_web_version }}\n"
+        dest: '{{ __element_web_unpack_dir }}/{{ __element_web_release_name }}/{{ __element_web_marker_file }}'
+        owner: root
+        group: root
+        mode: '0644'
+      when: not ansible_check_mode
+
+    # A rename on the same file system: the release directory appears at
+    # once; --no-target-directory fails instead of moving into a directory
+    # that appeared since the check
+    - name: Release | Move the release into place
+      ansible.builtin.command:
+        argv:
+          - mv
+          - --no-target-directory
+          - '{{ __element_web_unpack_dir }}/{{ __element_web_release_name }}'
+          - '{{ __element_web_release_dir }}'
+        creates: '{{ __element_web_release_dir }}'
+      when: not ansible_check_mode
+
+  always:
+    - name: Release | Remove the work directories
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: absent
+      loop:
+        - '{{ __element_web_download_dir }}'
+        - '{{ __element_web_unpack_dir }}'
+
+# The web server serves 'current'; the link is relative to the install
+# root. In check mode a release that is not
+# installed yet does not exist; force lets the link report the switch.
+- name: Release | Switch to the release
+  ansible.builtin.file:
+    src: '{{ __element_web_release_name }}'
+    dest: '{{ __element_web_current_link }}'
+    state: link
+    owner: root
+    group: root
+    force: '{{ ansible_check_mode and not __element_web_release_installed | bool }}'
+
+#
+# Old Releases
+#
+# Releases with the marker other than the active one, newest version
+# first; the first element_web_releases_keep stay. Directories without the
+# marker are not the role's and stay.
+#
+
+- name: Release | Find the installed releases
+  ansible.builtin.find:
+    paths: '{{ element_web_install_root }}'
+    patterns: '{{ __element_web_marker_file }}'
+    hidden: true
+    recurse: true
+    depth: 2
+  register: __element_web_release_markers
+
+- name: Release | Remove old releases
+  ansible.builtin.file:
+    path: '{{ element_web_install_root }}/element-v{{ item }}'
+    state: absent
+  loop: >-
+    {{ (__element_web_old_versions | community.general.version_sort | reverse | list)
+       [element_web_releases_keep | int :] }}
+  vars:
+    __element_web_old_versions: >-
+      {{ __element_web_release_markers.files | map(attribute='path') | map('dirname') | map('basename')
+         | select('match', '^element-v[0-9]+\.[0-9]+\.[0-9]+\Z') | map('regex_replace', '^element-v', '')
+         | reject('equalto', element_web_version) | list }}

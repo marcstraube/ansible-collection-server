@@ -1,0 +1,266 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __verify_root: '/opt/element-web'
+    __verify_config_file: '/etc/element-web/config.json'
+    # Package method: configuration file and the link of the document root
+    __verify_package:
+      Archlinux:
+        config_file: '/etc/webapps/element/config.json'
+        webroot_config: '/usr/share/webapps/element/config.json'
+      Debian:
+        config_file: '/etc/element-web/config.json'
+        webroot_config: '/usr/share/element-web/config.json'
+    # Releases each instance keeps: the role default, on Rocky Linux 9 the
+    # previous release as well (one kept), on Rocky Linux 10 none
+    __verify_kept_versions: >-
+      {{ [__verify_defaults.element_web_version]
+         + ([__molecule_previous_version]
+            if __molecule_update | bool and element_web_releases_keep | default(1) | int > 0 else []) }}
+
+  tasks:
+    - name: Verify | Load the role defaults
+      ansible.builtin.include_vars:
+        file: '{{ playbook_dir }}/../../defaults/main.yml'
+        name: __verify_defaults
+
+    #
+    # Releases
+    #
+
+    - name: Verify | Read the link of the active release
+      ansible.builtin.stat:
+        path: '{{ __verify_root }}/current'
+      register: __verify_current
+
+    - name: Verify | Assert the link points to the role default
+      ansible.builtin.assert:
+        that:
+          - __verify_current.stat.islnk
+          - __verify_current.stat.lnk_target == 'element-v' ~ __verify_defaults.element_web_version
+          - __verify_current.stat.pw_name == 'root'
+        fail_msg: '{{ __verify_current.stat | to_json }}'
+        quiet: true
+
+    - name: Verify | Read the version of the active release
+      ansible.builtin.slurp:
+        src: '{{ __verify_root }}/current/version'
+      register: __verify_version
+
+    - name: Verify | Assert the active release is the role default
+      ansible.builtin.assert:
+        that:
+          - __verify_version.content | b64decode | trim == 'v' ~ __verify_defaults.element_web_version
+        quiet: true
+
+    - name: Verify | Find the directories of the install root
+      ansible.builtin.find:
+        paths: '{{ __verify_root }}'
+        file_type: any
+        hidden: true
+      register: __verify_root_entries
+
+    # The foreign directory of side_effect stays; no work directory is left
+    - name: Verify | Assert the kept releases and nothing else
+      ansible.builtin.assert:
+        that:
+          - __verify_found | sort == __verify_expected | sort
+        fail_msg: 'expected {{ __verify_expected | sort }}, found {{ __verify_found | sort }}'
+        quiet: true
+      vars:
+        __verify_found: "{{ __verify_root_entries.files | map(attribute='path') | map('basename') | list }}"
+        __verify_expected: >-
+          {{ ['current', 'element-v1.12.35']
+             + (__verify_kept_versions | map('regex_replace', '^', 'element-v') | list) }}
+
+    - name: Verify | Read the markers of the kept releases
+      ansible.builtin.slurp:
+        src: '{{ __verify_root }}/element-v{{ item }}/.ansible-element-web-release'
+      loop: '{{ __verify_kept_versions }}'
+      register: __verify_markers
+
+    - name: Verify | Assert every kept release carries its marker
+      ansible.builtin.assert:
+        that:
+          - item.content | b64decode | trim == item.item
+        quiet: true
+      loop: '{{ __verify_markers.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Verify | Read config.json of the active release
+      ansible.builtin.stat:
+        path: '{{ __verify_root }}/current/config.json'
+        follow: false
+      register: __verify_release_config
+
+    - name: Verify | Assert config.json of the release links to the configuration
+      ansible.builtin.assert:
+        that:
+          - __verify_release_config.stat.islnk
+          - __verify_release_config.stat.lnk_target == __verify_config_file
+        fail_msg: '{{ __verify_release_config.stat | to_json }}'
+        quiet: true
+
+    - name: Verify | Find files of the active release that are not root's or not readable
+      ansible.builtin.command:
+        argv:
+          - find
+          - '{{ __verify_root }}/element-v{{ __verify_defaults.element_web_version }}'
+          - '!'
+          - -type
+          - l
+          - (
+          - '!'
+          - -user
+          - root
+          - -o
+          - '!'
+          - -group
+          - root
+          - -o
+          - -perm
+          - /022
+          - -o
+          - -type
+          - f
+          - '!'
+          - -perm
+          - -444
+          - -o
+          - -type
+          - d
+          - '!'
+          - -perm
+          - -555
+          - )
+          - -print
+      register: __verify_bad_permissions
+      changed_when: false
+
+    - name: Verify | Assert the release is root's and readable for the web server
+      ansible.builtin.assert:
+        that:
+          - __verify_bad_permissions.stdout_lines | length == 0
+        fail_msg: '{{ __verify_bad_permissions.stdout_lines[:20] | join(" ") }}'
+        quiet: true
+
+    - name: Verify | Read the index page of the active release
+      ansible.builtin.stat:
+        path: '{{ __verify_root }}/current/index.html'
+      register: __verify_index
+
+    - name: Verify | Assert the index page exists
+      ansible.builtin.assert:
+        that:
+          - __verify_index.stat.isreg
+        quiet: true
+
+    #
+    # Configuration
+    #
+
+    - name: Verify | Read config.json
+      ansible.builtin.slurp:
+        src: '{{ __verify_config_file }}'
+      register: __verify_config
+
+    - name: Verify | Read the permissions of config.json
+      ansible.builtin.stat:
+        path: '{{ __verify_config_file }}'
+      register: __verify_config_stat
+
+    - name: Verify | Assert the content of config.json
+      ansible.builtin.assert:
+        that:
+          - __verify_config_data | dict2items | rejectattr('key', 'eq', '_ansible_managed') | items2dict
+            == __molecule_expected_config
+          - __verify_config_data._ansible_managed is defined
+          - __verify_config_stat.stat.mode == '0644'
+          - __verify_config_stat.stat.pw_name == 'root'
+        fail_msg: '{{ __verify_config_data | to_json }}'
+        quiet: true
+      vars:
+        __verify_config_data: '{{ __verify_config.content | b64decode | from_json }}'
+
+    #
+    # Package Method (Arch Linux, Debian)
+    #
+
+    - name: Verify | Collect the installed packages
+      ansible.builtin.package_facts:
+      when: __molecule_package | bool
+
+    - name: Verify | Assert the package is installed
+      ansible.builtin.assert:
+        that:
+          - "'element-web' in ansible_facts['packages']"
+        quiet: true
+      when: __molecule_package | bool
+
+    - name: Verify | Read the configuration of the package
+      ansible.builtin.slurp:
+        src: '{{ __verify_package[ansible_facts["os_family"]].config_file }}'
+      register: __verify_package_config
+      when: __molecule_package | bool
+
+    # The document root of the package links its config.json to the file
+    # the role writes
+    - name: Verify | Read config.json in the document root of the package
+      ansible.builtin.stat:
+        path: '{{ __verify_package[ansible_facts["os_family"]].webroot_config }}'
+        follow: false
+      register: __verify_package_webroot_config
+      when: __molecule_package | bool
+
+    - name: Verify | Assert the configuration of the package
+      ansible.builtin.assert:
+        that:
+          - __verify_package_data | dict2items | rejectattr('key', 'eq', '_ansible_managed') | items2dict
+            == __molecule_expected_config
+          - __verify_package_webroot_config.stat.islnk
+          - >-
+            __verify_package_webroot_config.stat.lnk_target
+            == __verify_package[ansible_facts['os_family']].config_file
+        fail_msg: '{{ __verify_package_data | to_json }} {{ __verify_package_webroot_config.stat | to_json }}'
+        quiet: true
+      vars:
+        __verify_package_data: '{{ __verify_package_config.content | b64decode | from_json }}'
+      when: __molecule_package | bool
+
+    #
+    # Signature Check
+    #
+
+    # gpgv ran with the download directory as its home: no keyring of root
+    # and no daemon of the role remain
+    - name: Verify | Check for a GnuPG home directory of root
+      ansible.builtin.stat:
+        path: /root/.gnupg
+      register: __verify_gnupg_home
+
+    - name: Verify | Check for GnuPG daemons
+      ansible.builtin.command:
+        argv:
+          - pgrep
+          - -a
+          - -f
+          - 'gpg-agent|keyboxd|dirmngr'
+      register: __verify_gpg_daemons
+      changed_when: false
+      failed_when: __verify_gpg_daemons.rc not in [0, 1]
+
+    - name: Verify | Assert no keyring and no daemon were left behind
+      ansible.builtin.assert:
+        that:
+          - not __verify_gnupg_home.stat.exists
+          - __verify_gpg_daemons_left | length == 0
+        fail_msg: '{{ __verify_gpg_daemons_left | join(" ") }}'
+        quiet: true
+      vars:
+        # pacman runs an agent for its own keyring on Arch Linux
+        __verify_gpg_daemons_left: >-
+          {{ __verify_gpg_daemons.stdout_lines | reject('search', '--homedir /etc/pacman.d/gnupg') | list }}

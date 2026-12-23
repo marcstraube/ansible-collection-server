@@ -1,0 +1,9 @@
+---
+# Package method: element-web from the official repository (extra). The
+# package links /usr/share/webapps/element/config.json to the configuration
+# file in /etc/webapps/element.
+__element_web_package: 'element-web'
+__element_web_package_config_file: '/etc/webapps/element/config.json'
+
+# Package that ships gpgv (tarball method)
+__element_web_gpgv_package: 'gnupg'

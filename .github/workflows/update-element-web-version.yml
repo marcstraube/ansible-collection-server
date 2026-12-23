@@ -1,0 +1,150 @@
+---
+name: Update Element Web Version
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'  # Weekly Monday 6:00 UTC
+  workflow_dispatch:       # Manual trigger
+
+# The job only reads the repository; the pull request is pushed and opened
+# with the release bot app token.
+permissions:
+  contents: read
+
+jobs:
+  update-element-web:
+    name: Check for new Element Web release
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      # The role default follows the latest stable release (GitHub marks
+      # it as latest; drafts and pre-releases never are). Tags carry a 'v'.
+      - name: Get latest Element Web release
+        id: element
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          CURRENT=$(grep '^element_web_version:' roles/element_web/defaults/main.yml \
+            | sed "s/.*'\(.*\)'/\1/")
+          if ! [[ "$CURRENT" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected element_web_version in the role defaults: '$CURRENT'"
+            exit 1
+          fi
+          TAG=$(gh api repos/element-hq/element-web/releases/latest --jq '.tag_name')
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected tag of the latest Element Web release: '$TAG'"
+            exit 1
+          fi
+          LATEST="${TAG#v}"
+          NEWER=$(printf '%s\n%s\n' "$CURRENT" "$LATEST" | sort -V | tail -n 1)
+          if [[ "$LATEST" != "$CURRENT" && "$NEWER" == "$LATEST" ]]; then
+            UPDATE=true
+          else
+            UPDATE=false
+          fi
+          {
+            echo "latest=$LATEST"
+            echo "current=$CURRENT"
+            echo "update=$UPDATE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Current: $CURRENT, Latest: $LATEST, update: $UPDATE"
+
+      # The archive has to carry a valid signature of Element's release key,
+      # the key the role ships (roles/element_web/files) and checks on the
+      # host as well. gpgv reads only that key file: VALIDSIG names the
+      # fingerprint of the primary key last, which has to be the pinned one.
+      - name: Verify the release archive and compute its checksum
+        id: checksum
+        if: steps.element.outputs.update == 'true'
+        env:
+          LATEST: ${{ steps.element.outputs.latest }}
+          KEY_FINGERPRINT: '712BFBEE92DCA45252DB17D7C7BE97EFA179B100'  # pragma: allowlist secret (public release key fingerprint)
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/element-web"
+          mkdir -p "$WORK/gnupg"
+          chmod 0700 "$WORK/gnupg"
+          ASSET="element-v${LATEST}.tar.gz"
+          BASE="https://github.com/element-hq/element-web/releases/download/v${LATEST}"
+          curl -fsSL -o "$WORK/$ASSET" "$BASE/$ASSET"
+          curl -fsSL -o "$WORK/$ASSET.asc" "$BASE/$ASSET.asc"
+          # gpgv exits non-zero on a bad signature; the status lines decide:
+          # a good signature (GOODSIG), made by the pinned key, and no bad,
+          # expired or revoked one
+          STATUS=$(gpgv --homedir "$WORK/gnupg" --status-fd 1 \
+            --keyring "$GITHUB_WORKSPACE/roles/element_web/files/element-release-key.gpg" \
+            "$WORK/$ASSET.asc" "$WORK/$ASSET" 2> /dev/null || true)
+          if ! grep -q '^\[GNUPG:\] GOODSIG ' <<< "$STATUS" \
+              || ! grep -Eq "^\[GNUPG:\] VALIDSIG .* ${KEY_FINGERPRINT}$" <<< "$STATUS" \
+              || grep -Eq '^\[GNUPG:\] (BADSIG|EXPSIG|EXPKEYSIG|REVKEYSIG|ERRSIG) ' <<< "$STATUS"; then
+            echo "::error::${ASSET} has no valid signature of ${KEY_FINGERPRINT}"
+            echo "$STATUS"
+            exit 1
+          fi
+          # The archive must hold the release it is named for
+          VERSION=$(tar -xzOf "$WORK/$ASSET" "element-v${LATEST}/version")
+          if [[ "$VERSION" != "v${LATEST}" ]]; then
+            echo "::error::${ASSET} holds release '${VERSION}'"
+            exit 1
+          fi
+          SHA256=$(sha256sum "$WORK/$ASSET" | cut -d' ' -f1)
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+
+      # Only the role default moves. The default scenario keeps converging
+      # the release pinned in molecule/default/molecule.yml
+      # (__molecule_previous_version), which stays older than every new
+      # default, so the bump PR tests the update from that release to the
+      # new one.
+      - name: Update defaults/main.yml
+        if: steps.element.outputs.update == 'true'
+        run: |
+          sed -i \
+            -e "s/^element_web_version: '.*'/element_web_version: '${{ steps.element.outputs.latest }}'/" \
+            -e "s/^element_web_checksum: 'sha256:.*'/element_web_checksum: 'sha256:${{ steps.checksum.outputs.sha256 }}'/" \
+            roles/element_web/defaults/main.yml
+
+      # Pull requests opened with github.token do not trigger the CI
+      # workflow; the release bot app token lets the bump PR run the
+      # element_web molecule matrix.
+      - name: Generate release bot token
+        if: steps.element.outputs.update == 'true'
+        uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+
+      - name: Create Pull Request
+        if: steps.element.outputs.update == 'true'
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          commit-message: >-
+            chore(element_web): update Element Web version
+            ${{ steps.element.outputs.current }} →
+            ${{ steps.element.outputs.latest }}
+          branch: chore/update-element-web-${{ steps.element.outputs.latest }}
+          title: >-
+            chore(element_web): update Element Web version to
+            ${{ steps.element.outputs.latest }}
+          body: |
+            Automated update of `element_web_version` and `element_web_checksum` in `roles/element_web/defaults/main.yml`.
+
+            - **Previous:** `${{ steps.element.outputs.current }}`
+            - **New:** `${{ steps.element.outputs.latest }}`
+            - **SHA-256:** `${{ steps.checksum.outputs.sha256 }}`
+
+            The archive carries a valid signature of Element's release key `712B FBEE 92DC A452 52DB 17D7 C7BE 97EF A179 B100` and holds the release it is named for.
+
+            Release notes: https://github.com/element-hq/element-web/releases/tag/v${{ steps.element.outputs.latest }}
+
+            Check the release notes and `docs/config.md` for changed or removed `config.json` options the role writes. The role unpacks the new release next to the old one and switches the link `current` on the next run; the `default` molecule scenario covers the update from the release pinned in `roles/element_web/molecule/default/molecule.yml`.
+
+            ---
+            This PR was created automatically by the `update-element-web-version` workflow.
+          labels: dependencies
+          delete-branch: true

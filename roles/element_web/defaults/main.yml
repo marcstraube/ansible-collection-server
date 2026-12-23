@@ -1,0 +1,120 @@
+---
+#
+# Role Control
+#
+
+# Enable the element_web role
+element_web_enabled: false
+
+#
+# Installation
+#
+
+# Install method:
+#   'tarball' - Release archive of Element Web from GitHub, pinned in
+#               element_web_version, checked against element_web_checksum
+#               and the OpenPGP signature of Element's release key, and
+#               unpacked into a directory per version below
+#               element_web_install_root (all platforms, default).
+#   'package' - Distribution package element-web: Arch Linux from the
+#               official repository (extra), Debian from Element's
+#               repository (packages.element.io). Updates with the system
+#               upgrade; element_web_version and element_web_checksum are
+#               ignored. Rocky Linux has no package and uses 'tarball'.
+element_web_install_method: 'tarball'
+
+# Base URL of the release downloads of the tarball method; the role fetches
+# <url>/v<version>/element-v<version>.tar.gz and its .asc signature. Set it
+# to a mirror that keeps the upstream layout.
+element_web_download_url: 'https://github.com/element-hq/element-web/releases/download'
+
+# Element Web release of the tarball method. The default is bumped by the
+# update-element-web-version workflow together with element_web_checksum.
+# For a security release before the bump, set both variables in the
+# inventory. An older version that is still unpacked on the host is a
+# rollback without a download.
+element_web_version: '1.12.38'
+
+# SHA-256 checksum of the release archive element-v<version>.tar.gz
+# ('sha256:<hash>')
+element_web_checksum: 'sha256:ecd24924da6c39a4d2bd73ec8855f710306435bb578705976fb8e8c8071e133c'
+
+# Directory of the tarball method: one directory per release
+# (element-v<version>) and the link 'current' to the active one, the
+# document root of the web server
+element_web_install_root: '/opt/element-web'
+
+# Releases kept besides the active one, the newest versions first; older
+# releases are removed after the switch. 0 keeps the active release only.
+element_web_releases_keep: 1
+
+# Element's Debian repository of the package method: address and signing
+# key (URL or local key file)
+element_web_repo_uris: 'https://packages.element.io/debian/'
+element_web_repo_signed_by: 'https://packages.element.io/debian/element-io-archive-keyring.gpg'
+
+#
+# Homeserver
+#
+# The default homeserver of the client (default_server_config). Both
+# variables are required.
+
+# Server name of the homeserver, the part after ':' in user IDs
+# (m.homeserver.server_name), e.g. 'example.com'
+element_web_homeserver_name: ''
+
+# Client-server API URL of the homeserver (m.homeserver.base_url), an
+# https URL, e.g. 'https://matrix.example.com'
+element_web_homeserver_base_url: ''
+
+# Hide the server picker, so users can only sign in to the default
+# homeserver (disable_custom_urls)
+element_web_disable_custom_urls: false
+
+#
+# Client
+#
+
+# Name of the app in the interface and in notifications (brand)
+element_web_brand: 'Element'
+
+# Servers offered in the room directory (room_directory.servers). Empty:
+# element_web_homeserver_name only.
+element_web_room_directory_servers: []
+
+# Mark new rooms as federated (default_federate); cannot be changed for a
+# room once it exists
+element_web_default_federate: true
+
+#
+# Calls
+#
+
+# Use Element Call as the only call stack, without legacy 1:1 calls and
+# Jitsi (element_call.use_exclusively)
+element_web_element_call_use_exclusively: false
+
+# Jitsi server for conference calls in rooms (jitsi.preferred_domain);
+# the homeserver's .well-known can override it
+element_web_jitsi_preferred_domain: 'meet.element.io'
+
+#
+# Integrations
+#
+
+# Offer an integration manager for bots, bridges and widgets. false sets
+# integrations_ui_url, integrations_rest_url and integrations_widgets_urls
+# to null; true keeps the built-in defaults (Element's hosted Scalar) unless
+# element_web_config_extra sets the three options for a manager of your own.
+element_web_integrations_enabled: false
+
+#
+# Extra Configuration
+#
+
+# Further settings of config.json, merged recursively over the settings of
+# the role (e.g. {'default_theme': 'dark', 'show_labs_settings': true}).
+# The settings with a role variable (brand, default_federate,
+# default_server_config.m.homeserver, jitsi.preferred_domain, ...) stay with
+# the role; the run names the variable to use instead.
+element_web_config_extra: {}

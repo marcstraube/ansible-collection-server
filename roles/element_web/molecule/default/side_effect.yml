@@ -1,0 +1,464 @@
+---
+# Validation, the update and the release checks. The installation and
+# configuration tests follow in verify.yml.
+
+- name: Side Effect — Validation
+  hosts: all
+  gather_facts: true
+
+  vars:
+    # One case per check: key, settings and the expected part of the
+    # failure message. Every case fails before any change.
+    __side_effect_cases:
+      - key: 'unknown_install_method'
+        vars:
+          element_web_install_method: 'docker'
+        message: "element_web_install_method must be 'tarball' or 'package' (got 'docker')."
+      - key: 'download_url_trailing_slash'
+        vars:
+          element_web_install_method: 'tarball'
+          element_web_download_url: 'https://mirror.example.com/element/'
+        message: 'element_web_download_url must be an http(s) URL or a file:// path'
+      - key: 'version_incomplete'
+        vars:
+          element_web_install_method: 'tarball'
+          element_web_version: '1.12'
+        message: "element_web_version must be a release version such as '1.12.38' (got '1.12')."
+      - key: 'checksum_without_algorithm'
+        vars:
+          element_web_install_method: 'tarball'
+          element_web_checksum: "{{ __defaults.element_web_checksum | regex_replace('^sha256:', '') }}"
+        message: "element_web_checksum must be 'sha256:<64 hex digits>'"
+      - key: 'install_root_relative'
+        vars:
+          element_web_install_root: 'opt/element-web'
+          element_web_install_method: 'tarball'
+        message: 'element_web_install_root must be an absolute path'
+      - key: 'install_root_parent'
+        vars:
+          element_web_install_root: '/opt/../etc'
+          element_web_install_method: 'tarball'
+        message: 'element_web_install_root must be an absolute path'
+      - key: 'releases_keep_negative'
+        vars:
+          element_web_releases_keep: -1
+        message: "element_web_releases_keep must be a number of at least 0 (got '-1')."
+      - key: 'homeserver_name_missing'
+        vars:
+          element_web_homeserver_name: ''
+        message: 'element_web_homeserver_name must be the server name of the homeserver'
+      - key: 'homeserver_name_url'
+        vars:
+          element_web_homeserver_name: 'https://example.com'
+        message: 'element_web_homeserver_name must be the server name of the homeserver'
+      - key: 'base_url_http'
+        vars:
+          element_web_homeserver_base_url: 'http://matrix.example.com'
+        message: 'element_web_homeserver_base_url must be the https URL'
+      - key: 'base_url_missing'
+        vars:
+          element_web_homeserver_base_url: ''
+        message: 'element_web_homeserver_base_url must be the https URL'
+      - key: 'brand_multiline'
+        vars:
+          element_web_brand: "Example\nChat"
+        message: 'element_web_brand must be a single line of text.'
+      - key: 'room_directory_servers_string'
+        vars:
+          element_web_room_directory_servers: 'example.com'
+        message: 'element_web_room_directory_servers must be a list of server names'
+      - key: 'room_directory_servers_url'
+        vars:
+          element_web_room_directory_servers: ['https://example.org']
+        message: 'element_web_room_directory_servers must be a list of server names'
+      - key: 'jitsi_domain_url'
+        vars:
+          element_web_jitsi_preferred_domain: 'https://jitsi.example.com'
+        message: 'element_web_jitsi_preferred_domain must be a host name'
+      - key: 'extra_not_mapping'
+        vars:
+          element_web_config_extra: ['brand']
+        message: 'element_web_config_extra must be a mapping.'
+      - key: 'extra_reserved'
+        vars:
+          element_web_integrations_enabled: false
+          element_web_config_extra:
+            brand: 'Other'
+            default_server_config:
+              m.homeserver:
+                base_url: 'https://other.example.com'
+              m.identity_server:
+                base_url: 'https://identity.example.com'
+            jitsi:
+              preferred_domain: 'jitsi.example.org'
+            element_call:
+              brand: 'Example Call'
+            integrations_ui_url: 'https://integrations.example.com/'
+        message: >-
+          use the role variables instead: default_server_config.m.homeserver (element_web_homeserver_name,
+          element_web_homeserver_base_url); brand (element_web_brand); jitsi.preferred_domain
+          (element_web_jitsi_preferred_domain); integrations_ui_url (element_web_integrations_enabled).
+        not_message: 'm.identity_server'
+      - key: 'extra_object_not_mapping'
+        vars:
+          element_web_config_extra:
+            jitsi: 'jitsi.example.org'
+        message: 'element_web_config_extra must give jitsi as objects'
+      - key: 'repo_uris_invalid'
+        os_families: ['Debian']
+        vars:
+          element_web_install_method: 'package'
+          element_web_repo_uris: 'packages.element.io/debian'
+        message: "element_web_repo_uris must be an http(s) URL (got 'packages.element.io/debian')."
+    # The cases of this instance: all without os_families and those for its
+    # OS family
+    __side_effect_host_cases: >-
+      {{ (__side_effect_cases | rejectattr('os_families', 'defined') | list)
+         + (__side_effect_cases | selectattr('os_families', 'defined')
+            | selectattr('os_families', 'contains', ansible_facts['os_family']) | list) }}
+
+  tasks:
+    - name: Side Effect | Load the role defaults
+      ansible.builtin.include_vars:
+        file: '{{ playbook_dir }}/../../defaults/main.yml'
+        name: __defaults
+
+    # set_fact resolves the settings now, so the cases can fall back to
+    # them without referring to the variables they override
+    - name: Side Effect | Record the settings of the instance
+      ansible.builtin.set_fact:
+        __base:
+          element_web_install_method: >-
+            {{ 'package' if __molecule_package | bool else (element_web_install_method | default('tarball')) }}
+          element_web_download_url: '{{ __defaults.element_web_download_url }}'
+          element_web_version: '{{ __defaults.element_web_version }}'
+          element_web_checksum: '{{ __defaults.element_web_checksum }}'
+          element_web_install_root: '{{ __defaults.element_web_install_root }}'
+          element_web_releases_keep: '{{ element_web_releases_keep | default(__defaults.element_web_releases_keep) }}'
+          element_web_repo_uris: '{{ __defaults.element_web_repo_uris }}'
+          element_web_homeserver_name: '{{ element_web_homeserver_name }}'
+          element_web_homeserver_base_url: '{{ element_web_homeserver_base_url }}'
+          element_web_brand: '{{ element_web_brand | default(__defaults.element_web_brand) }}'
+          element_web_room_directory_servers: >-
+            {{ element_web_room_directory_servers | default(__defaults.element_web_room_directory_servers) }}
+          element_web_jitsi_preferred_domain: >-
+            {{ element_web_jitsi_preferred_domain | default(__defaults.element_web_jitsi_preferred_domain) }}
+          element_web_integrations_enabled: >-
+            {{ element_web_integrations_enabled | default(__defaults.element_web_integrations_enabled) }}
+          element_web_config_extra: '{{ element_web_config_extra | default(__defaults.element_web_config_extra) }}'
+
+    - name: Side Effect | Read the state before the cases
+      ansible.builtin.find:
+        paths:
+          - /etc/element-web
+          - /etc/webapps/element
+          - /opt/element-web
+        hidden: true
+        file_type: any
+        get_checksum: true
+      register: __side_effect_before
+
+    - name: Side Effect | Run the validation cases
+      ansible.builtin.include_tasks: tasks/validation_case.yml
+      loop: '{{ __side_effect_host_cases }}'
+      loop_control:
+        loop_var: __case
+        label: '{{ __case.key }}'
+
+    - name: Side Effect | Assert every case failed with its message
+      ansible.builtin.assert:
+        that:
+          - __side_effect_failures[item.key] is defined
+          - item.message | trim in __side_effect_failures[item.key] | default('')
+          - item.not_message is not defined or item.not_message not in __side_effect_failures[item.key] | default('')
+        fail_msg: >-
+          {{ item.key }}: expected '{{ item.message | trim }}', got
+          {{ __side_effect_failures[item.key] | default('no failure') }}
+        quiet: true
+      loop: '{{ __side_effect_host_cases }}'
+      loop_control:
+        label: '{{ item.key }}'
+
+    - name: Side Effect | Read the state after the cases
+      ansible.builtin.find:
+        paths:
+          - /etc/element-web
+          - /etc/webapps/element
+          - /opt/element-web
+        hidden: true
+        file_type: any
+        get_checksum: true
+      register: __side_effect_after
+
+    - name: Side Effect | Assert the cases changed nothing
+      ansible.builtin.assert:
+        that:
+          - __side_effect_state_before == __side_effect_state_after
+        fail_msg: '{{ __side_effect_state_before | to_json }} became {{ __side_effect_state_after | to_json }}'
+        quiet: true
+      vars:
+        __side_effect_state_before: >-
+          {{ __side_effect_before.files | map(attribute='path') | zip(__side_effect_before.files
+             | map(attribute='checksum', default='')) | sort | list }}
+        __side_effect_state_after: >-
+          {{ __side_effect_after.files | map(attribute='path') | zip(__side_effect_after.files
+             | map(attribute='checksum', default='')) | sort | list }}
+
+- name: Side Effect — Update
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    # The package instances move to the tarball method, the update
+    # instances from the previous release to the role default
+    - name: Side Effect | Include element_web role with the role default  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+
+    # Rollback to the release kept on Rocky Linux 9: a switch of the link
+    # without a download, and forward again
+    - name: Side Effect | Include element_web role with the previous release  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        element_web_version: '{{ __molecule_previous_version }}'
+        # A download would fail: the release must come from the host
+        element_web_download_url: 'file:///nonexistent'
+        element_web_checksum: '{{ __molecule_previous_checksum }}'
+      when:
+        - __molecule_update | bool
+        - element_web_releases_keep | default(1) | int > 0
+
+    - name: Side Effect | Read the link after the rollback
+      ansible.builtin.stat:
+        path: /opt/element-web/current
+      register: __side_effect_rollback_link
+      when:
+        - __molecule_update | bool
+        - element_web_releases_keep | default(1) | int > 0
+
+    - name: Side Effect | Assert the rollback switched the link
+      ansible.builtin.assert:
+        that:
+          - __side_effect_rollback_link.stat.lnk_target == 'element-v' ~ __molecule_previous_version
+        fail_msg: '{{ __side_effect_rollback_link.stat | to_json }}'
+        quiet: true
+      when:
+        - __molecule_update | bool
+        - element_web_releases_keep | default(1) | int > 0
+
+    - name: Side Effect | Include element_web role with the role default again  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      when:
+        - __molecule_update | bool
+        - element_web_releases_keep | default(1) | int > 0
+
+- name: Side Effect — Release Checks
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __mirror: '/srv/element-mirror'
+    # Release 1.12.36 is not installed anywhere, so each case reaches the
+    # download; 1.12.35 is a directory the role did not create
+    __side_effect_release_cases:
+      - key: 'wrong_checksum'
+        vars:
+          element_web_version: '1.12.36'
+          element_web_download_url: 'file://{{ __mirror }}/tampered'
+          element_web_checksum: 'sha256:{{ "0" * 64 }}'
+        message: 'did not match'
+      - key: 'tampered_archive'
+        vars:
+          element_web_version: '1.12.36'
+          element_web_download_url: 'file://{{ __mirror }}/tampered'
+          element_web_checksum: 'sha256:{{ __side_effect_tampered.stat.checksum }}'
+        message: "has no valid signature of Element's release key 712BFBEE92DCA45252DB17D7C7BE97EFA179B100"
+      - key: 'other_version'
+        vars:
+          element_web_version: '1.12.36'
+          element_web_download_url: 'file://{{ __mirror }}/renamed'
+          element_web_checksum: '{{ __defaults.element_web_checksum }}'
+        message: >-
+          does not hold release 1.12.36 (content: element-v{{ __defaults.element_web_version }},
+          version file: v{{ __defaults.element_web_version }})
+      - key: 'foreign_release_directory'
+        vars:
+          element_web_version: '1.12.35'
+        message: '/opt/element-web/element-v1.12.35 exists without the marker'
+
+  tasks:
+    - name: Side Effect | Load the role defaults
+      ansible.builtin.include_vars:
+        file: '{{ playbook_dir }}/../../defaults/main.yml'
+        name: __defaults
+
+    - name: Side Effect | Record the settings of the instance
+      ansible.builtin.set_fact:
+        __base:
+          element_web_install_method: "{{ element_web_install_method | default('tarball') }}"
+          element_web_download_url: '{{ __defaults.element_web_download_url }}'
+          element_web_version: '{{ __defaults.element_web_version }}'
+          element_web_checksum: '{{ __defaults.element_web_checksum }}'
+          element_web_install_root: '{{ __defaults.element_web_install_root }}'
+          element_web_releases_keep: '{{ element_web_releases_keep | default(__defaults.element_web_releases_keep) }}'
+          element_web_repo_uris: '{{ __defaults.element_web_repo_uris }}'
+          element_web_homeserver_name: '{{ element_web_homeserver_name }}'
+          element_web_homeserver_base_url: '{{ element_web_homeserver_base_url }}'
+          element_web_brand: '{{ element_web_brand | default(__defaults.element_web_brand) }}'
+          element_web_room_directory_servers: >-
+            {{ element_web_room_directory_servers | default(__defaults.element_web_room_directory_servers) }}
+          element_web_jitsi_preferred_domain: >-
+            {{ element_web_jitsi_preferred_domain | default(__defaults.element_web_jitsi_preferred_domain) }}
+          element_web_integrations_enabled: >-
+            {{ element_web_integrations_enabled | default(__defaults.element_web_integrations_enabled) }}
+          element_web_config_extra: '{{ element_web_config_extra | default(__defaults.element_web_config_extra) }}'
+        __side_effect_failures: {}
+
+    #
+    # Mirror
+    #
+
+    - name: Side Effect | Mirror directories
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - '{{ __mirror }}'
+        - '{{ __mirror }}/tampered/v1.12.36'
+        - '{{ __mirror }}/renamed/v1.12.36'
+
+    - name: Side Effect | Download the genuine release of the role default
+      ansible.builtin.get_url:
+        url: >-
+          {{ __defaults.element_web_download_url }}/v{{ __defaults.element_web_version }}/element-v{{
+          __defaults.element_web_version }}.tar.gz{{ item.suffix }}
+        dest: '{{ __mirror }}/genuine.tar.gz{{ item.suffix }}'
+        checksum: '{{ item.checksum }}'
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - {suffix: '', checksum: '{{ __defaults.element_web_checksum }}'}
+        - {suffix: '.asc', checksum: ''}
+      loop_control:
+        label: 'genuine.tar.gz{{ item.suffix }}'
+      retries: 5
+      delay: 10
+
+    # The genuine archive with its signature under the name of 1.12.36
+    - name: Side Effect | Mirror the genuine release under another version
+      ansible.builtin.copy:
+        src: '{{ __mirror }}/genuine.tar.gz{{ item }}'
+        dest: '{{ __mirror }}/renamed/v1.12.36/element-v1.12.36.tar.gz{{ item }}'
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - ''
+        - '.asc'
+
+    - name: Side Effect | Mirror the signature for the tampered archive
+      ansible.builtin.copy:
+        src: '{{ __mirror }}/genuine.tar.gz.asc'
+        dest: '{{ __mirror }}/tampered/v1.12.36/element-v1.12.36.tar.gz.asc'
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0644'
+
+    # The genuine archive with a few bytes appended: it still unpacks, but
+    # the signature no longer matches
+    - name: Side Effect | Mirror a tampered archive
+      ansible.builtin.shell:
+        cmd: >-
+          cat {{ __mirror }}/genuine.tar.gz > {{ __mirror }}/tampered/v1.12.36/element-v1.12.36.tar.gz
+          && printf tampered >> {{ __mirror }}/tampered/v1.12.36/element-v1.12.36.tar.gz
+        creates: '{{ __mirror }}/tampered/v1.12.36/element-v1.12.36.tar.gz'
+
+    - name: Side Effect | Checksum of the tampered archive
+      ansible.builtin.stat:
+        path: '{{ __mirror }}/tampered/v1.12.36/element-v1.12.36.tar.gz'
+        checksum_algorithm: sha256
+      register: __side_effect_tampered
+
+    - name: Side Effect | A release directory the role did not create
+      ansible.builtin.file:
+        path: /opt/element-web/element-v1.12.35
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Side Effect | Read the state before the cases
+      ansible.builtin.find:
+        paths:
+          - /etc/element-web
+          - /opt/element-web
+        hidden: true
+        recurse: false
+        file_type: any
+        get_checksum: true
+      register: __side_effect_before
+
+    - name: Side Effect | Read the link before the cases
+      ansible.builtin.stat:
+        path: /opt/element-web/current
+      register: __side_effect_link_before
+
+    - name: Side Effect | Run the release cases
+      ansible.builtin.include_tasks: tasks/validation_case.yml
+      loop: '{{ __side_effect_release_cases }}'
+      loop_control:
+        loop_var: __case
+        label: '{{ __case.key }}'
+
+    - name: Side Effect | Assert every case failed with its message
+      ansible.builtin.assert:
+        that:
+          - __side_effect_failures[item.key] is defined
+          - item.message | trim in __side_effect_failures[item.key] | default('')
+        fail_msg: >-
+          {{ item.key }}: expected '{{ item.message | trim }}', got
+          {{ __side_effect_failures[item.key] | default('no failure') }}
+        quiet: true
+      loop: '{{ __side_effect_release_cases }}'
+      loop_control:
+        label: '{{ item.key }}'
+
+    - name: Side Effect | Read the state after the cases
+      ansible.builtin.find:
+        paths:
+          - /etc/element-web
+          - /opt/element-web
+        hidden: true
+        recurse: false
+        file_type: any
+        get_checksum: true
+      register: __side_effect_after
+
+    - name: Side Effect | Read the link after the cases
+      ansible.builtin.stat:
+        path: /opt/element-web/current
+      register: __side_effect_link_after
+
+    # No work directory, no release 1.12.36, the same link and configuration
+    - name: Side Effect | Assert the failed releases left nothing behind
+      ansible.builtin.assert:
+        that:
+          - __side_effect_state_before == __side_effect_state_after
+          - __side_effect_link_before.stat.lnk_target == __side_effect_link_after.stat.lnk_target
+        fail_msg: '{{ __side_effect_state_before | to_json }} became {{ __side_effect_state_after | to_json }}'
+        quiet: true
+      vars:
+        __side_effect_state_before: >-
+          {{ __side_effect_before.files | map(attribute='path') | zip(__side_effect_before.files
+             | map(attribute='checksum', default='')) | sort | list }}
+        __side_effect_state_after: >-
+          {{ __side_effect_after.files | map(attribute='path') | zip(__side_effect_after.files
+             | map(attribute='checksum', default='')) | sort | list }}

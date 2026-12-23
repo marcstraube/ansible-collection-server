@@ -1,0 +1,23 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    # The instances that test the update start on the previous release,
+    # the package instances on the package method; side_effect.yml moves
+    # them to the role default
+    - name: Converge | Include element_web role with the previous release  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        element_web_version: '{{ __molecule_previous_version }}'
+        element_web_checksum: '{{ __molecule_previous_checksum }}'
+      when: __molecule_update | bool
+
+    - name: Converge | Include element_web role  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        element_web_install_method: "{{ 'package' if __molecule_package | bool else 'tarball' }}"
+      when: not __molecule_update | bool

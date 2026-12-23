@@ -1,0 +1,184 @@
+---
+# One instance per platform, each with another set of settings: the
+# package method on Arch Linux and Debian, moved to the tarball method by
+# side_effect; the update from the release before the role default on
+# Rocky Linux 9 (one old release kept) and Rocky Linux 10 (none kept, and
+# the package method, which falls back to the tarball method there).
+# side_effect also feeds tampered archives from a local mirror (file://).
+driver:
+  name: podman
+platforms:
+  - name: element-web-archlinux
+    image: docker.io/marcstraube/archlinux-ansible:latest
+    pre_build_image: true
+    command: /usr/lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+  - name: element-web-debian-trixie
+    image: docker.io/geerlingguy/docker-debian13-ansible:latest
+    pre_build_image: true
+    command: /lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+  - name: element-web-rocky-9
+    image: docker.io/geerlingguy/docker-rockylinux9-ansible:latest
+    pre_build_image: true
+    command: /usr/lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+  - name: element-web-rocky-10
+    image: docker.io/geerlingguy/docker-rockylinux10-ansible:latest
+    pre_build_image: true
+    command: /usr/lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+provisioner:
+  name: ansible
+  playbooks:
+    prepare: prepare.yml
+    converge: converge.yml
+    side_effect: side_effect.yml
+    verify: verify.yml
+  inventory:
+    group_vars:
+      all:
+        # Shared by prepare, converge, side_effect and verify
+        element_web_enabled: true
+        element_web_homeserver_name: 'example.com'
+        element_web_homeserver_base_url: 'https://matrix.example.com'
+        # The release before the role default, converged first on the
+        # instances that test the update
+        __molecule_previous_version: '1.12.37'
+        __molecule_previous_checksum: 'sha256:476044cfadd93e8468e306a7344b8456db2e845e1bab93fc3e5738add55db854'
+        __molecule_update: false
+        # Converge through the package method; side_effect.yml moves the
+        # instance to the default tarball method
+        __molecule_package: false
+        # config.json the settings of the instance produce, without
+        # _ansible_managed
+        __molecule_expected_config:
+          default_server_config:
+            m.homeserver:
+              base_url: 'https://matrix.example.com'
+              server_name: 'example.com'
+          disable_custom_urls: false
+          brand: 'Element'
+          room_directory:
+            servers: ['example.com']
+          default_federate: true
+          jitsi:
+            preferred_domain: 'meet.element.io'
+          element_call:
+            use_exclusively: false
+          integrations_ui_url: null
+          integrations_rest_url: null
+          integrations_widgets_urls: null
+    host_vars:
+      element-web-archlinux:
+        ansible_python_interpreter: /usr/bin/python
+        __molecule_package: true
+      element-web-debian-trixie:
+        ansible_python_interpreter: /usr/bin/python3
+        __molecule_package: true
+        element_web_disable_custom_urls: true
+        element_web_room_directory_servers: ['example.com', 'example.org']
+        element_web_config_extra:
+          default_theme: 'dark'
+          default_server_config:
+            m.identity_server:
+              base_url: 'https://identity.example.com'
+          element_call:
+            brand: 'Example Call'
+        __molecule_expected_config:
+          default_server_config:
+            m.homeserver:
+              base_url: 'https://matrix.example.com'
+              server_name: 'example.com'
+            m.identity_server:
+              base_url: 'https://identity.example.com'
+          disable_custom_urls: true
+          brand: 'Element'
+          room_directory:
+            servers: ['example.com', 'example.org']
+          default_federate: true
+          jitsi:
+            preferred_domain: 'meet.element.io'
+          element_call:
+            use_exclusively: false
+            brand: 'Example Call'
+          integrations_ui_url: null
+          integrations_rest_url: null
+          integrations_widgets_urls: null
+          default_theme: 'dark'
+      element-web-rocky-9:
+        ansible_python_interpreter: /usr/bin/python3
+        __molecule_update: true
+        element_web_brand: 'Example Chat'
+        element_web_default_federate: false
+        element_web_element_call_use_exclusively: true
+        element_web_jitsi_preferred_domain: 'jitsi.example.com'
+        __molecule_expected_config:
+          default_server_config:
+            m.homeserver:
+              base_url: 'https://matrix.example.com'
+              server_name: 'example.com'
+          disable_custom_urls: false
+          brand: 'Example Chat'
+          room_directory:
+            servers: ['example.com']
+          default_federate: false
+          jitsi:
+            preferred_domain: 'jitsi.example.com'
+          element_call:
+            use_exclusively: true
+          integrations_ui_url: null
+          integrations_rest_url: null
+          integrations_widgets_urls: null
+      element-web-rocky-10:
+        ansible_python_interpreter: /usr/bin/python3
+        __molecule_update: true
+        # No package on EL: falls back to the tarball method
+        element_web_install_method: 'package'
+        element_web_releases_keep: 0
+        element_web_integrations_enabled: true
+        element_web_config_extra:
+          integrations_ui_url: 'https://integrations.example.com/'
+          integrations_rest_url: 'https://integrations.example.com/api'
+          integrations_widgets_urls: ['https://integrations.example.com/widgets']
+        __molecule_expected_config:
+          default_server_config:
+            m.homeserver:
+              base_url: 'https://matrix.example.com'
+              server_name: 'example.com'
+          disable_custom_urls: false
+          brand: 'Element'
+          room_directory:
+            servers: ['example.com']
+          default_federate: true
+          jitsi:
+            preferred_domain: 'meet.element.io'
+          element_call:
+            use_exclusively: false
+          integrations_ui_url: 'https://integrations.example.com/'
+          integrations_rest_url: 'https://integrations.example.com/api'
+          integrations_widgets_urls: ['https://integrations.example.com/widgets']
+  config_options:
+    defaults:
+      allow_broken_conditionals: true
+verifier:
+  name: ansible
+scenario:
+  test_sequence:
+    - dependency
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - check
+    - side_effect
+    - verify
+    - destroy

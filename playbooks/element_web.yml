@@ -1,0 +1,30 @@
+---
+# =============================================================================
+# Element Web Playbook
+# =============================================================================
+# Element Web stack: the Element Web client and nginx as its web server. The
+# stack and its order live in tasks/element_web.yml; this play adds the Arch
+# Linux system update in front of it.
+#
+# Usage:
+#   ansible-playbook marcstraube.server.element_web -i inventory/
+#   ansible-playbook marcstraube.server.element_web -i inventory/ --tags element-web
+#
+# Configure roles via inventory variables (group_vars/host_vars).
+# See each role's defaults/main.yml for available variables.
+# =============================================================================
+
+- name: Element Web
+  hosts: element_web_servers
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: Element Web | Import system update tasks
+      ansible.builtin.import_tasks:
+        file: tasks/system_update.yml
+
+  tasks:
+    - name: Element Web | Import element_web tasks
+      ansible.builtin.import_tasks:
+        file: tasks/element_web.yml
