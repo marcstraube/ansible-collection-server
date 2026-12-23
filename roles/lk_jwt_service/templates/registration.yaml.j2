@@ -1,0 +1,7 @@
+{{ ansible_managed | comment }}
+#
+# Tokens of the application service registration of lk-jwt-service. The
+# registration itself lives on the homeserver (app_service_config_files).
+
+as_token: {{ lk_jwt_service_as_token | to_json }}
+hs_token: {{ lk_jwt_service_hs_token | to_json }}

@@ -1,0 +1,34 @@
+---
+# =============================================================================
+# Matrix Playbook
+# =============================================================================
+# Full Matrix stack on one host group: the Synapse homeserver (with podman
+# and PostgreSQL where it needs them), the Element Web client, the MatrixRTC
+# authorization service lk-jwt-service, the LiveKit media server and nginx
+# as TLS frontend of all of them. The stack and its order live in
+# tasks/matrix.yml; this play adds the Arch Linux system update in front of
+# it. Each role runs only where its <role>_enabled toggle is on, so the
+# playbook also serves a group whose hosts carry only some of the parts.
+#
+# Usage:
+#   ansible-playbook marcstraube.server.matrix -i inventory/
+#   ansible-playbook marcstraube.server.matrix -i inventory/ --tags synapse
+#
+# Configure roles via inventory variables (group_vars/host_vars).
+# See each role's defaults/main.yml for available variables.
+# =============================================================================
+
+- name: Matrix
+  hosts: matrix_servers
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: Matrix | Import system update tasks
+      ansible.builtin.import_tasks:
+        file: tasks/system_update.yml
+
+  tasks:
+    - name: Matrix | Import matrix tasks
+      ansible.builtin.import_tasks:
+        file: tasks/matrix.yml

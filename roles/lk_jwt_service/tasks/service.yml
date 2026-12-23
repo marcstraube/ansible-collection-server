@@ -1,0 +1,67 @@
+---
+# Deploys the unit, starts lk-jwt-service and waits for its health check.
+# lk-jwt-service has no command that checks a configuration; a missing or
+# invalid setting stops it at the start, which the wait reports with the
+# end of the journal.
+
+- name: Service | Deploy systemd service file
+  ansible.builtin.template:
+    src: lk-jwt-service.service.j2
+    dest: '{{ __lk_jwt_service_unit_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload lk-jwt-service systemd units
+    - Restart lk-jwt-service
+
+- name: Service | Flush handlers to apply pending restarts
+  ansible.builtin.meta: flush_handlers
+
+- name: Service | Manage lk-jwt-service service
+  ansible.builtin.systemd_service:
+    name: '{{ __lk_jwt_service_service_name }}'
+    enabled: "{{ lk_jwt_service_service_enabled | bool }}"
+    state: "{{ lk_jwt_service_service_enabled | bool | ternary('started', 'stopped') }}"
+    daemon_reload: true
+  ignore_errors: '{{ ansible_check_mode }}'
+
+# The service connects to nothing at the start but Redis; the health check
+# answers once it listens. The wait verifies the deployment, which a check
+# run does not perform.
+- name: Service | Check that lk-jwt-service is ready
+  when:
+    - lk_jwt_service_service_enabled | bool
+    - not ansible_check_mode
+  block:
+    - name: Service | Wait for the health check of lk-jwt-service
+      ansible.builtin.uri:
+        url: 'http://{{ __lk_jwt_service_local_host }}:{{ __lk_jwt_service_bind_port }}/healthz'
+        status_code: 200
+        timeout: 5
+      register: __lk_jwt_service_ready
+      until: __lk_jwt_service_ready.status | default(0) == 200
+      retries: 12
+      delay: 5
+  rescue:
+    - name: Service | Read the end of the lk-jwt-service journal
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - --unit={{ __lk_jwt_service_service_name }}
+          - --lines=30
+          - --no-pager
+      register: __lk_jwt_service_journal
+      changed_when: false
+      failed_when: false
+
+    - name: Service | Fail on an lk-jwt-service that does not start
+      ansible.builtin.fail:
+        msg: |
+          {{ __lk_jwt_service_service_name }} does not answer its health check on
+          {{ __lk_jwt_service_local_host }}:{{ __lk_jwt_service_bind_port }}
+          ({{ ansible_failed_result.msg | default('') }}). A Redis that is not
+          reachable or refuses the password, or an invalid value in
+          lk_jwt_service_config_extra stops lk-jwt-service at the start.
+          End of the journal:
+          {{ __lk_jwt_service_journal.stdout | default('') }}

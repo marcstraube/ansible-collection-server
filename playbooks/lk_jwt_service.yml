@@ -1,0 +1,31 @@
+---
+# =============================================================================
+# lk-jwt-service Playbook
+# =============================================================================
+# MatrixRTC authorization service stack: valkey (optional Redis),
+# lk-jwt-service and nginx as TLS frontend of its public paths. The stack and its order live in
+# tasks/lk_jwt_service.yml; this play adds the Arch Linux system update in
+# front of it.
+#
+# Usage:
+#   ansible-playbook marcstraube.server.lk_jwt_service -i inventory/
+#   ansible-playbook marcstraube.server.lk_jwt_service -i inventory/ --tags lk-jwt-service
+#
+# Configure roles via inventory variables (group_vars/host_vars).
+# See each role's defaults/main.yml for available variables.
+# =============================================================================
+
+- name: LiveKit JWT Service
+  hosts: lk_jwt_service_servers
+  become: true
+  gather_facts: true
+
+  pre_tasks:
+    - name: LiveKit JWT Service | Import system update tasks
+      ansible.builtin.import_tasks:
+        file: tasks/system_update.yml
+
+  tasks:
+    - name: LiveKit JWT Service | Import lk_jwt_service tasks
+      ansible.builtin.import_tasks:
+        file: tasks/lk_jwt_service.yml

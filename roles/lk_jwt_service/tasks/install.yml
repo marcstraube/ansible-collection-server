@@ -1,0 +1,36 @@
+---
+# Installs the release binary of lk_jwt_service_version, checked against
+# lk_jwt_service_checksum, and the service user.
+
+# get_url compares the installed binary with the checksum on every run: a
+# binary that differs (another version, or one changed on the host) is
+# downloaded again, and the download replaces it only when it matches. A
+# wrong checksum fails here, with the binary left as it was.
+- name: Install | lk-jwt-service binary
+  ansible.builtin.get_url:
+    url: '{{ lk_jwt_service_download_url }}/v{{ lk_jwt_service_version }}/{{ __lk_jwt_service_asset }}'
+    dest: '{{ __lk_jwt_service_binary }}'
+    checksum: '{{ lk_jwt_service_checksum[__lk_jwt_service_arch] }}'
+    owner: root
+    group: root
+    mode: '0755'
+  retries: 5
+  delay: 10
+  notify: Restart lk-jwt-service
+
+- name: Install | Service group
+  ansible.builtin.group:
+    name: '{{ __lk_jwt_service_group }}'
+    system: true
+    state: present
+
+- name: Install | Service user
+  ansible.builtin.user:
+    name: '{{ __lk_jwt_service_user }}'
+    group: '{{ __lk_jwt_service_group }}'
+    comment: 'MatrixRTC LiveKit authorization service'
+    home: '/'
+    shell: '/usr/sbin/nologin'
+    system: true
+    create_home: false
+    state: present

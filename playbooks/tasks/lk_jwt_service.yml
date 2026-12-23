@@ -1,0 +1,49 @@
+---
+# =============================================================================
+# lk-jwt-service Tasks
+# =============================================================================
+# Task file for the MatrixRTC LiveKit authorization service — single source
+# of truth. Import it from a play with `ansible.builtin.import_tasks`.
+#
+# Stack: valkey (optional Redis of lk_jwt_service), lk_jwt_service, nginx.
+#
+# lk-jwt-service listens without TLS on localhost; nginx serves its public
+# paths (the legacy endpoints of older clients, the application service
+# path when the homeserver runs on another host) on a host name of its own
+# (nginx_sites, from the inventory). The registration on the homeserver
+# comes from the synapse role on the homeserver host. There is no ACME step
+# in this file: a host whose certificates come from Let's Encrypt also runs
+# web_server.yml (certbot), or gets its certificates deployed by
+# marcstraube.common.pki.
+#
+# Roles are imported statically (import_role) so their internal sub-tags are
+# exposed to --tags / --list-tags. Run `ansible-playbook … --list-tags` to see
+# the full set. Dynamic include_role would hide sub-tags behind the include.
+# =============================================================================
+
+- name: LiveKit JWT Service | Import valkey role
+  ansible.builtin.import_role:
+    name: marcstraube.server.valkey
+  tags:
+    - lk-jwt-service
+    - valkey
+  when:
+    - lk_jwt_service_enabled | bool
+    - valkey_enabled | bool
+
+- name: LiveKit JWT Service | Import lk_jwt_service role
+  ansible.builtin.import_role:
+    name: marcstraube.server.lk_jwt_service
+  tags:
+    - lk-jwt-service
+  when: lk_jwt_service_enabled | bool
+
+- name: LiveKit JWT Service | Import nginx role
+  ansible.builtin.import_role:
+    name: marcstraube.server.nginx
+  tags:
+    - lk-jwt-service
+    - nginx
+  when:
+    - lk_jwt_service_enabled | bool
+    - nginx_enabled | bool

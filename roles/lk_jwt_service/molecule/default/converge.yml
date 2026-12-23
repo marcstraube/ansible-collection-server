@@ -1,0 +1,20 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    # The instances that test the update start on the previous release;
+    # side_effect.yml moves them to the role default
+    - name: Converge | Include lk_jwt_service role with the previous release  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        lk_jwt_service_version: '{{ __molecule_previous_version }}'
+        lk_jwt_service_checksum: '{{ __molecule_previous_checksum }}'
+      when: __molecule_update | bool
+
+    - name: Converge | Include lk_jwt_service role  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      when: not __molecule_update | bool

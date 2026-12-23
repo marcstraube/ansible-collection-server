@@ -1,0 +1,45 @@
+---
+# Runs the role with the settings of one validation case (__case.vars over
+# the settings of the instance in __base) and records the failure message
+# under __case.key. A case that does not fail records nothing.
+- name: Side Effect | Run the role with invalid settings
+  block:
+    - name: Side Effect | Include lk_jwt_service role with invalid settings  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        lk_jwt_service_version: '{{ __case.vars.lk_jwt_service_version | default(__base.lk_jwt_service_version) }}'
+        lk_jwt_service_checksum: '{{ __case.vars.lk_jwt_service_checksum | default(__base.lk_jwt_service_checksum) }}'
+        lk_jwt_service_livekit_url: >-
+          {{ __case.vars.lk_jwt_service_livekit_url | default(__base.lk_jwt_service_livekit_url) }}
+        lk_jwt_service_livekit_key: >-
+          {{ __case.vars.lk_jwt_service_livekit_key | default(__base.lk_jwt_service_livekit_key) }}
+        lk_jwt_service_livekit_secret: >-
+          {{ __case.vars.lk_jwt_service_livekit_secret | default(__base.lk_jwt_service_livekit_secret) }}
+        lk_jwt_service_hs_server_name: >-
+          {{ __case.vars.lk_jwt_service_hs_server_name | default(__base.lk_jwt_service_hs_server_name) }}
+        lk_jwt_service_as_token: '{{ __case.vars.lk_jwt_service_as_token | default(__base.lk_jwt_service_as_token) }}'
+        lk_jwt_service_hs_token: '{{ __case.vars.lk_jwt_service_hs_token | default(__base.lk_jwt_service_hs_token) }}'
+        lk_jwt_service_cs_api_url_overrides: >-
+          {{ __case.vars.lk_jwt_service_cs_api_url_overrides
+             | default(__base.lk_jwt_service_cs_api_url_overrides) }}
+        lk_jwt_service_remote_can_publish_homeservers: >-
+          {{ __case.vars.lk_jwt_service_remote_can_publish_homeservers
+             | default(__base.lk_jwt_service_remote_can_publish_homeservers) }}
+        lk_jwt_service_bind: '{{ __case.vars.lk_jwt_service_bind | default(__base.lk_jwt_service_bind) }}'
+        lk_jwt_service_redis_url: >-
+          {{ __case.vars.lk_jwt_service_redis_url | default(__base.lk_jwt_service_redis_url) }}
+        lk_jwt_service_redis_password: >-
+          {{ __case.vars.lk_jwt_service_redis_password | default(__base.lk_jwt_service_redis_password) }}
+        lk_jwt_service_sanity_check_interval: >-
+          {{ __case.vars.lk_jwt_service_sanity_check_interval
+             | default(__base.lk_jwt_service_sanity_check_interval) }}
+        lk_jwt_service_log_level: >-
+          {{ __case.vars.lk_jwt_service_log_level | default(__base.lk_jwt_service_log_level) }}
+        lk_jwt_service_config_extra: >-
+          {{ __case.vars.lk_jwt_service_config_extra | default(__base.lk_jwt_service_config_extra) }}
+  rescue:
+    - name: Side Effect | Record the failure of the case
+      ansible.builtin.set_fact:
+        __side_effect_failures: >-
+          {{ __side_effect_failures | default({}) | combine({__case.key: ansible_failed_result | to_json}) }}

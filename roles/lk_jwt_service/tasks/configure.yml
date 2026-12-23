@@ -1,0 +1,72 @@
+---
+# Writes the environment of the service and its secrets. Everything stays
+# readable for root only: systemd reads the environment files and copies
+# the secrets into the credentials directory of the unit (LoadCredential)
+# before the service starts. lk-jwt-service has no command that checks a
+# configuration: the start in service.yml does.
+
+- name: Configure | Configuration directory
+  ansible.builtin.file:
+    path: '{{ __lk_jwt_service_config_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+# lk_jwt_service_config_extra may carry a secret (a proxy URL with a
+# password), also on the side of the old file when it is removed: the task
+# never shows a diff
+- name: Configure | Deploy the environment file
+  ansible.builtin.template:
+    src: config.env.j2
+    dest: '{{ __lk_jwt_service_config_file }}'
+    owner: root
+    group: root
+    mode: '0600'
+  diff: false
+  notify: Restart lk-jwt-service
+
+# The service reads the secret as the whole file and trims line breaks
+- name: Configure | Deploy the LiveKit API secret
+  ansible.builtin.copy:
+    content: '{{ lk_jwt_service_livekit_secret }}'
+    dest: '{{ __lk_jwt_service_secret_file }}'
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  notify: Restart lk-jwt-service
+
+# lk-jwt-service has no *_FROM_FILE variables for the tokens; it reads them
+# from a registration file (LIVEKIT_AS_REGISTRATION_FILE). The file holds
+# only the tokens: the registration on the homeserver is the job of the
+# homeserver.
+- name: Configure | Deploy the application service tokens
+  ansible.builtin.template:
+    src: registration.yaml.j2
+    dest: '{{ __lk_jwt_service_registration_file }}'
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  notify: Restart lk-jwt-service
+
+# lk-jwt-service reads the Redis password from its environment only
+# (LIVEKIT_REDIS_PASSWORD); systemd reads the file as root
+- name: Configure | Deploy the Redis password
+  ansible.builtin.template:
+    src: redis.env.j2
+    dest: '{{ __lk_jwt_service_redis_env_file }}'
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  notify: Restart lk-jwt-service
+  when: lk_jwt_service_redis_password | length > 0
+
+- name: Configure | Remove the Redis password
+  ansible.builtin.file:
+    path: '{{ __lk_jwt_service_redis_env_file }}'
+    state: absent
+  notify: Restart lk-jwt-service
+  when: lk_jwt_service_redis_password | length == 0

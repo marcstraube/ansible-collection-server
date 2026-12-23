@@ -1,0 +1,208 @@
+---
+- name: Main | Load OS-specific variables
+  ansible.builtin.include_vars: '{{ item }}'
+  with_first_found:
+    - files:
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}.yml'
+      paths:
+        - 'vars'
+  tags:
+    - always
+
+# Every validation collects one message per failed check, so a run names
+# exactly what is wrong. The checks run before any change.
+- name: Main | Validate the installation, listener and service settings
+  ansible.builtin.assert:
+    that:
+      - __lk_jwt_service_errors | length == 0
+    fail_msg: '{{ __lk_jwt_service_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __lk_jwt_service_errors: >-
+      {{ [
+           ('lk-jwt-service publishes binaries for x86_64 and aarch64, not '
+            ~ ansible_facts['architecture'] ~ '.')
+             if __lk_jwt_service_arch | length == 0 else '',
+           ("lk_jwt_service_download_url must be an http(s) URL without a trailing '/' (got '"
+            ~ lk_jwt_service_download_url ~ "').")
+             if not (lk_jwt_service_download_url is string
+                     and lk_jwt_service_download_url is match('^https?://[^\s/]+(/\S*)?[^/\s]\Z')) else '',
+           ("lk_jwt_service_version must be a release version such as '0.11.0' (got '"
+            ~ lk_jwt_service_version ~ "').")
+             if not (lk_jwt_service_version is string
+                     and lk_jwt_service_version is match('^[0-9]+\.[0-9]+\.[0-9]+\Z')) else '',
+           ("lk_jwt_service_version must be 0.10.0 or later; the role runs lk-jwt-service as an application "
+            ~ "service of the homeserver (got '" ~ lk_jwt_service_version ~ "').")
+             if lk_jwt_service_version is string
+                and lk_jwt_service_version is match('^[0-9]+\.[0-9]+\.[0-9]+\Z')
+                and lk_jwt_service_version is version('0.10.0', '<') else '',
+           ("lk_jwt_service_checksum must map " ~ __lk_jwt_service_arch ~ " to 'sha256:<64 hex digits>' (got "
+            ~ (lk_jwt_service_checksum[__lk_jwt_service_arch] | default('nothing')
+               if lk_jwt_service_checksum is mapping else lk_jwt_service_checksum | type_debug) ~ ').')
+             if __lk_jwt_service_arch | length > 0
+                and not (lk_jwt_service_checksum is mapping
+                         and lk_jwt_service_checksum[__lk_jwt_service_arch] | default('')
+                             is match('^sha256:[0-9a-f]{64}\Z'))
+             else '',
+           ("lk_jwt_service_bind must be an IPv4 address or an IPv6 address in brackets with a port, "
+            ~ "e.g. '127.0.0.1:8080' or '[::1]:8080' (got " ~ lk_jwt_service_bind | to_json ~ ').')
+             if not (lk_jwt_service_bind is string
+                     and lk_jwt_service_bind is match(__lk_jwt_service_bind_pattern)) else '',
+           ("lk_jwt_service_livekit_url must be the ws:// or wss:// URL of the LiveKit SFU (got "
+            ~ lk_jwt_service_livekit_url | to_json ~ ').')
+             if not (lk_jwt_service_livekit_url is string
+                     and lk_jwt_service_livekit_url is match(__lk_jwt_service_livekit_url_pattern)) else '',
+           ("lk_jwt_service_hs_server_name must be the server name of the homeserver, e.g. 'example.com' (got "
+            ~ lk_jwt_service_hs_server_name | to_json ~ ').')
+             if not (lk_jwt_service_hs_server_name is string
+                     and lk_jwt_service_hs_server_name is match(__lk_jwt_service_server_name_pattern)) else '',
+           ("lk_jwt_service_remote_can_publish_homeservers must be a list of server names, or ['*'] for "
+            ~ 'every homeserver (got ' ~ lk_jwt_service_remote_can_publish_homeservers | to_json ~ ').')
+             if not (__lk_jwt_service_remote_is_list | bool
+                     and (lk_jwt_service_remote_can_publish_homeservers == ['*']
+                          or (lk_jwt_service_remote_can_publish_homeservers | reject('string') | list | length == 0
+                              and lk_jwt_service_remote_can_publish_homeservers
+                                  | reject('match', __lk_jwt_service_server_name_pattern) | list | length == 0)))
+             else '',
+           ('lk_jwt_service_cs_api_url_overrides must map server names to http(s) URLs without commas (got '
+            ~ lk_jwt_service_cs_api_url_overrides | to_json ~ ').')
+             if not (lk_jwt_service_cs_api_url_overrides is mapping
+                     and lk_jwt_service_cs_api_url_overrides.keys() | reject('string') | list | length == 0
+                     and lk_jwt_service_cs_api_url_overrides.keys()
+                         | reject('match', __lk_jwt_service_server_name_pattern) | list | length == 0
+                     and lk_jwt_service_cs_api_url_overrides.values() | reject('string') | list | length == 0
+                     and lk_jwt_service_cs_api_url_overrides.values()
+                         | reject('match', __lk_jwt_service_http_url_pattern) | list | length == 0)
+             else '',
+           ("lk_jwt_service_sanity_check_interval must be a number of seconds, 0 for off (got '"
+            ~ lk_jwt_service_sanity_check_interval ~ "').")
+             if not (lk_jwt_service_sanity_check_interval is not boolean
+                     and lk_jwt_service_sanity_check_interval | string is match('^[0-9]+\Z')) else '',
+           ("lk_jwt_service_log_level must be one of " ~ __lk_jwt_service_log_levels | join(', ') ~ " (got '"
+            ~ lk_jwt_service_log_level ~ "').")
+             if lk_jwt_service_log_level not in __lk_jwt_service_log_levels else ''
+         ] | select | list }}
+  when: lk_jwt_service_enabled | bool
+  tags:
+    - always
+
+# The messages never show the secret, the tokens, the Redis URL (which may
+# carry a password) or the password, and name the key only by its variable:
+# a secret given in the wrong variable stays out of the output
+- name: Main | Validate the LiveKit key, the tokens and Redis
+  ansible.builtin.assert:
+    that:
+      - __lk_jwt_service_errors | length == 0
+    fail_msg: '{{ __lk_jwt_service_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __lk_jwt_service_errors: >-
+      {{ [
+           'lk_jwt_service_livekit_key must be the name of a LiveKit API key: up to 64 letters, digits and . _ -.'
+             if not (lk_jwt_service_livekit_key is string
+                     and lk_jwt_service_livekit_key is match(__lk_jwt_service_key_pattern)) else '',
+           ('lk_jwt_service_livekit_secret must be set (from the vault) and have at least 32 characters, '
+            ~ 'without line breaks or surrounding spaces.')
+             if not (lk_jwt_service_livekit_secret is string
+                     and lk_jwt_service_livekit_secret | length >= 32
+                     and lk_jwt_service_livekit_secret is not search('[\r\n]')
+                     and lk_jwt_service_livekit_secret is not match('^\s|.*\s\Z')) else '',
+           ('lk_jwt_service_as_token and lk_jwt_service_hs_token must be set (from the vault), single words '
+            ~ 'of at least 16 characters, and differ from each other.')
+             if not (lk_jwt_service_as_token is string and lk_jwt_service_hs_token is string
+                     and lk_jwt_service_as_token is match(__lk_jwt_service_token_pattern)
+                     and lk_jwt_service_hs_token is match(__lk_jwt_service_token_pattern)
+                     and lk_jwt_service_as_token != lk_jwt_service_hs_token) else '',
+           ('lk_jwt_service_redis_url must be empty or a redis:// or rediss:// URL without a password '
+            ~ '(the password goes to lk_jwt_service_redis_password).')
+             if not (lk_jwt_service_redis_url is string
+                     and (lk_jwt_service_redis_url | length == 0
+                          or (lk_jwt_service_redis_url is match(__lk_jwt_service_redis_url_pattern)
+                              and lk_jwt_service_redis_url is not match('^rediss?://[^/@]*:[^/@]*@'))))
+             else '',
+           "lk_jwt_service_redis_password must be a string without line breaks or single quotes."
+             if not (lk_jwt_service_redis_password is string
+                     and lk_jwt_service_redis_password is not search("[\r\n']")) else '',
+           'lk_jwt_service_redis_password needs lk_jwt_service_redis_url.'
+             if lk_jwt_service_redis_password is string and lk_jwt_service_redis_password | length > 0
+                and lk_jwt_service_redis_url is string and lk_jwt_service_redis_url | length == 0 else ''
+         ] | select | list }}
+  when: lk_jwt_service_enabled | bool
+  tags:
+    - always
+
+# The messages name the variables, never their values: an extra variable
+# may carry a secret (a proxy URL with a password)
+- name: Main | Validate the extra configuration
+  ansible.builtin.assert:
+    that:
+      - __lk_jwt_service_errors | length == 0
+    fail_msg: '{{ __lk_jwt_service_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __lk_jwt_service_extra_names: >-
+      {{ lk_jwt_service_config_extra.keys() | list if lk_jwt_service_config_extra is mapping else [] }}
+    __lk_jwt_service_extra_reserved: >-
+      {{ __lk_jwt_service_extra_names | select('in', __lk_jwt_service_reserved_env) | list }}
+    # 'NAME (variable); ...'
+    __lk_jwt_service_extra_reserved_text: >-
+      {% for name in __lk_jwt_service_extra_reserved %}{{ name }} ({{ __lk_jwt_service_reserved_env[name] }}){{
+      '; ' if not loop.last else '' }}{% endfor %}
+    __lk_jwt_service_extra_invalid_names: >-
+      {{ __lk_jwt_service_extra_names | reject('string') | list
+         + (__lk_jwt_service_extra_names | select('string')
+            | reject('match', __lk_jwt_service_env_name_pattern) | list) }}
+    __lk_jwt_service_extra_invalid_values: >-
+      {{ [] if lk_jwt_service_config_extra is not mapping
+         else lk_jwt_service_config_extra | dict2items
+              | rejectattr('key', 'in', __lk_jwt_service_extra_invalid_names)
+              | selectattr('value', 'boolean') | map(attribute='key') | list
+              + (lk_jwt_service_config_extra | dict2items
+                 | rejectattr('key', 'in', __lk_jwt_service_extra_invalid_names)
+                 | rejectattr('value', 'boolean') | rejectattr('value', 'string')
+                 | rejectattr('value', 'number') | map(attribute='key') | list)
+              + (lk_jwt_service_config_extra | dict2items
+                 | rejectattr('key', 'in', __lk_jwt_service_extra_invalid_names)
+                 | selectattr('value', 'string') | selectattr('value', 'search', "[\r\n']")
+                 | map(attribute='key') | list) }}
+    __lk_jwt_service_errors: >-
+      {{ [
+           'lk_jwt_service_config_extra must be a mapping of environment variables.'
+             if lk_jwt_service_config_extra is not mapping else '',
+           ('lk_jwt_service_config_extra must not set variables of the role; use the role variables instead: '
+            ~ __lk_jwt_service_extra_reserved_text | trim ~ '.')
+             if __lk_jwt_service_extra_reserved | length > 0 else '',
+           'lk_jwt_service_config_extra has names that are no environment variable names.'
+             if __lk_jwt_service_extra_invalid_names | length > 0 else '',
+           ('lk_jwt_service_config_extra values must be strings or numbers without line breaks or single '
+            ~ 'quotes (true and false in quotes): ' ~ __lk_jwt_service_extra_invalid_values | join(', ') ~ '.')
+             if __lk_jwt_service_extra_invalid_values | length > 0 else ''
+         ] | select | list }}
+  when: lk_jwt_service_enabled | bool
+  tags:
+    - always
+
+- name: Main | Import install tasks
+  ansible.builtin.import_tasks: install.yml
+  when: lk_jwt_service_enabled | bool
+  tags:
+    - lk-jwt-service
+    - lk-jwt-service:install
+
+- name: Main | Import configure tasks
+  ansible.builtin.import_tasks: configure.yml
+  when: lk_jwt_service_enabled | bool
+  tags:
+    - lk-jwt-service
+    - lk-jwt-service:configure
+
+- name: Main | Import service tasks
+  ansible.builtin.import_tasks: service.yml
+  when: lk_jwt_service_enabled | bool
+  tags:
+    - lk-jwt-service
+    - lk-jwt-service:service

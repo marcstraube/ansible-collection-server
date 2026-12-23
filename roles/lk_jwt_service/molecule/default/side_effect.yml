@@ -1,0 +1,265 @@
+---
+# Validation, a wrong checksum, the update and a changed binary. The
+# listener, credential and token tests follow in verify.yml.
+
+- name: Side Effect — Validation
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __test_secret: 'molecule-validation-secret-not-for-production'  # pragma: allowlist secret
+    # A secret given as the key name; no failure message may show it
+    __test_swapped_secret: 'swapped secret must never appear in output 0123456789'  # pragma: allowlist secret
+    __test_redis_password: 'redisPasswordMustNeverAppear'  # pragma: allowlist secret
+    __test_proxy_password: "proxy'PasswordMustNeverAppear"  # pragma: allowlist secret
+    __test_zero_checksum: 'sha256:0000000000000000000000000000000000000000000000000000000000000000'
+    # One case per check: key, settings and the expected part of the
+    # failure message
+    __side_effect_cases:
+      - key: 'livekit_url_https'
+        vars:
+          lk_jwt_service_livekit_url: 'https://matrix-rtc.example.com'
+        message: 'lk_jwt_service_livekit_url must be the ws:// or wss:// URL of the LiveKit SFU'
+      - key: 'short_secret'
+        vars:
+          lk_jwt_service_livekit_secret: 'too-short-secret'  # pragma: allowlist secret
+        message: 'lk_jwt_service_livekit_secret must be set (from the vault) and have at least 32 characters'
+        not_message: 'too-short-secret'
+      - key: 'swapped_key_and_secret'
+        vars:
+          lk_jwt_service_livekit_key: '{{ __test_swapped_secret }}'
+        message: 'lk_jwt_service_livekit_key must be the name of a LiveKit API key'
+        not_message: '{{ __test_swapped_secret }}'
+      - key: 'missing_as_token'
+        vars:
+          lk_jwt_service_as_token: ''
+        message: 'lk_jwt_service_as_token and lk_jwt_service_hs_token must be set (from the vault)'
+      - key: 'equal_tokens'
+        vars:
+          lk_jwt_service_hs_token: '{{ __test_secret }}'
+          lk_jwt_service_as_token: '{{ __test_secret }}'
+        message: 'and differ from each other.'
+        not_message: '{{ __test_secret }}'
+      - key: 'server_name_url'
+        vars:
+          lk_jwt_service_hs_server_name: 'https://example.com'
+        message: 'lk_jwt_service_hs_server_name must be the server name of the homeserver'
+      - key: 'bind_without_port'
+        vars:
+          lk_jwt_service_bind: '127.0.0.1'
+        message: 'lk_jwt_service_bind must be an IPv4 address or an IPv6 address in brackets with a port'
+      - key: 'bind_host_name'
+        vars:
+          lk_jwt_service_bind: 'localhost:8080'
+        message: 'lk_jwt_service_bind must be an IPv4 address or an IPv6 address in brackets with a port'
+      - key: 'remote_string'
+        vars:
+          lk_jwt_service_remote_can_publish_homeservers: 'other.example.org'
+        message: 'lk_jwt_service_remote_can_publish_homeservers must be a list of server names'
+      - key: 'remote_wildcard_mixed'
+        vars:
+          lk_jwt_service_remote_can_publish_homeservers: ['*', 'other.example.org']
+        message: 'lk_jwt_service_remote_can_publish_homeservers must be a list of server names'
+      - key: 'cs_api_url_overrides_scheme'
+        vars:
+          lk_jwt_service_cs_api_url_overrides:
+            example.com: 'ftp://127.0.0.1:8008'
+        message: 'lk_jwt_service_cs_api_url_overrides must map server names to http(s) URLs'
+      - key: 'redis_url_with_password'
+        vars:
+          lk_jwt_service_redis_url: 'redis://:{{ __test_redis_password }}@127.0.0.1:6379'
+        message: 'lk_jwt_service_redis_url must be empty or a redis:// or rediss:// URL without a password'
+        not_message: '{{ __test_redis_password }}'
+      - key: 'redis_password_without_url'
+        vars:
+          lk_jwt_service_redis_url: ''
+          lk_jwt_service_redis_password: '{{ __test_redis_password }}'
+        message: 'lk_jwt_service_redis_password needs lk_jwt_service_redis_url.'
+        not_message: '{{ __test_redis_password }}'
+      - key: 'negative_interval'
+        vars:
+          lk_jwt_service_sanity_check_interval: -5
+        message: 'lk_jwt_service_sanity_check_interval must be a number of seconds'
+      - key: 'unknown_log_level'
+        vars:
+          lk_jwt_service_log_level: 'trace'
+        message: "lk_jwt_service_log_level must be one of debug, info, warn, error (got 'trace')."
+      - key: 'reserved_extra'
+        vars:
+          lk_jwt_service_config_extra:
+            LIVEKIT_URL: 'wss://other.example.com'
+            LIVEKIT_JWT_PORT: '8081'
+            HTTPS_PROXY: 'http://proxy.example.com:3128'
+        message: >-
+          use the role variables instead: LIVEKIT_URL (lk_jwt_service_livekit_url);
+          LIVEKIT_JWT_PORT (lk_jwt_service_bind).
+      - key: 'extra_quote'
+        vars:
+          lk_jwt_service_config_extra:
+            HTTPS_PROXY: 'http://user:{{ __test_proxy_password }}@proxy.example.com:3128'
+        message: 'lk_jwt_service_config_extra values must be strings or numbers'
+        not_message: '{{ __test_proxy_password }}'
+      - key: 'extra_boolean'
+        vars:
+          lk_jwt_service_config_extra:
+            LIVEKIT_CAN_UPDATE_OWN_METADATA: true
+        message: '(true and false in quotes): LIVEKIT_CAN_UPDATE_OWN_METADATA.'
+      - key: 'extra_name'
+        vars:
+          lk_jwt_service_config_extra:
+            BAD-NAME: 'value'
+        message: 'lk_jwt_service_config_extra has names that are no environment variable names.'
+      - key: 'version_too_old'
+        vars:
+          lk_jwt_service_version: '0.9.0'
+        message: "lk_jwt_service_version must be 0.10.0 or later"
+      - key: 'checksum_without_arch'
+        vars:
+          lk_jwt_service_checksum:
+            riscv64: '{{ __test_zero_checksum }}'
+        message: 'lk_jwt_service_checksum must map'
+      # Passes the validation: the download does not match the checksum
+      # and the installed binary stays
+      - key: 'wrong_checksum'
+        vars:
+          lk_jwt_service_checksum:
+            amd64: '{{ __test_zero_checksum }}'
+            arm64: '{{ __test_zero_checksum }}'
+        message: 'did not match'
+
+  tasks:
+    - name: Side Effect | Load the role defaults
+      ansible.builtin.include_vars:
+        file: '{{ playbook_dir }}/../../defaults/main.yml'
+        name: __side_effect_defaults
+
+    # set_fact resolves the settings now, so the cases can fall back to
+    # them without referring to the variables they override. The update
+    # instances still run the previous release.
+    - name: Side Effect | Record the settings of the instance
+      ansible.builtin.set_fact:
+        __base:
+          lk_jwt_service_version: >-
+            {{ __molecule_previous_version if __molecule_update | bool
+               else __side_effect_defaults.lk_jwt_service_version }}
+          lk_jwt_service_checksum: >-
+            {{ __molecule_previous_checksum if __molecule_update | bool
+               else __side_effect_defaults.lk_jwt_service_checksum }}
+          lk_jwt_service_livekit_url: '{{ lk_jwt_service_livekit_url }}'
+          lk_jwt_service_livekit_key: '{{ lk_jwt_service_livekit_key }}'
+          lk_jwt_service_livekit_secret: '{{ lk_jwt_service_livekit_secret }}'
+          lk_jwt_service_hs_server_name: '{{ lk_jwt_service_hs_server_name }}'
+          lk_jwt_service_as_token: '{{ lk_jwt_service_as_token }}'
+          lk_jwt_service_hs_token: '{{ lk_jwt_service_hs_token }}'
+          lk_jwt_service_cs_api_url_overrides: '{{ lk_jwt_service_cs_api_url_overrides | default({}) }}'
+          lk_jwt_service_remote_can_publish_homeservers: >-
+            {{ lk_jwt_service_remote_can_publish_homeservers | default([]) }}
+          lk_jwt_service_bind: "{{ lk_jwt_service_bind | default('127.0.0.1:8080') }}"
+          lk_jwt_service_redis_url: "{{ lk_jwt_service_redis_url | default('') }}"
+          lk_jwt_service_redis_password: "{{ lk_jwt_service_redis_password | default('') }}"
+          lk_jwt_service_sanity_check_interval: '{{ lk_jwt_service_sanity_check_interval | default(0) }}'
+          lk_jwt_service_log_level: "{{ lk_jwt_service_log_level | default('info') }}"
+          lk_jwt_service_config_extra: '{{ lk_jwt_service_config_extra | default({}) }}'
+      no_log: true
+
+    - name: Side Effect | Read the main PID of the service before the cases
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=MainPID
+          - --value
+          - lk-jwt-service.service
+      register: __side_effect_pid_before
+      changed_when: false
+
+    - name: Side Effect | Read the binary and the configuration before the cases
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        checksum_algorithm: sha256
+      loop: &side_effect_files
+        - /usr/local/bin/lk-jwt-service
+        - /etc/lk-jwt-service/config.env
+        - /etc/lk-jwt-service/livekit-secret
+        - /etc/lk-jwt-service/registration.yaml
+        - /etc/lk-jwt-service/redis.env
+        - /etc/systemd/system/lk-jwt-service.service
+      register: __side_effect_before
+
+    - name: Side Effect | Run the validation cases
+      ansible.builtin.include_tasks: tasks/validation_case.yml
+      loop: '{{ __side_effect_cases }}'
+      loop_control:
+        loop_var: __case
+        label: '{{ __case.key }}'
+
+    - name: Side Effect | Assert every case failed with its message
+      ansible.builtin.assert:
+        that:
+          - __side_effect_failures[item.key] is defined
+          - item.message | trim in __side_effect_failures[item.key] | default('')
+          - item.not_message is not defined or item.not_message not in __side_effect_failures[item.key] | default('')
+        fail_msg: >-
+          {{ item.key }}: expected '{{ item.message | trim }}', got
+          {{ __side_effect_failures[item.key] | default('no failure') }}
+        quiet: true
+      loop: '{{ __side_effect_cases }}'
+      loop_control:
+        label: '{{ item.key }}'
+
+    - name: Side Effect | Read the binary and the configuration after the cases
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        checksum_algorithm: sha256
+      loop: *side_effect_files
+      register: __side_effect_after
+
+    - name: Side Effect | Read the main PID of the service after the cases
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=MainPID
+          - --value
+          - lk-jwt-service.service
+      register: __side_effect_pid_after
+      changed_when: false
+
+    - name: Side Effect | Assert the cases changed nothing and restarted nothing
+      ansible.builtin.assert:
+        that:
+          - >-
+            __side_effect_before.results | map(attribute='stat.checksum', default='absent') | list
+            == __side_effect_after.results | map(attribute='stat.checksum', default='absent') | list
+          - __side_effect_pid_before.stdout == __side_effect_pid_after.stdout
+          - __side_effect_pid_after.stdout | int > 0
+        quiet: true
+
+- name: Side Effect — Update and changed binary
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    # The instances that converged the previous release move to the role
+    # default: the role downloads the release, replaces the binary and
+    # restarts
+    - name: Side Effect | Include lk_jwt_service role with the role default  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      when: __molecule_update | bool
+
+    # A binary changed on the host differs from the checksum: the next run
+    # downloads the release again and replaces it. The running binary
+    # cannot be written to (text file busy); a changed copy replaces it.
+    - name: Side Effect | Change the installed binary
+      ansible.builtin.shell:
+        cmd: >-
+          set -e;
+          cp -p /usr/local/bin/lk-jwt-service /usr/local/bin/.lk-jwt-service.molecule;
+          printf 'molecule' >> /usr/local/bin/.lk-jwt-service.molecule;
+          mv -f /usr/local/bin/.lk-jwt-service.molecule /usr/local/bin/lk-jwt-service
+      changed_when: true
+
+    - name: Side Effect | Include lk_jwt_service role after the change  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'

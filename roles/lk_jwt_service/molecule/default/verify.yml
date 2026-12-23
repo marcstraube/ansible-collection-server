@@ -1,0 +1,321 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __verify_bind: "{{ lk_jwt_service_bind | default('127.0.0.1:8080') }}"
+    __verify_port: "{{ __verify_bind | regex_replace('^.*:', '') }}"
+    __verify_url: 'http://{{ __verify_bind }}'
+    # A port below 1024 replaces PrivateUsers=true by CAP_NET_BIND_SERVICE
+    __verify_privileged: '{{ __verify_port | int < 1024 }}'
+    __verify_redis: '{{ __molecule_redis | bool }}'
+    __verify_arch: "{{ {'x86_64': 'amd64', 'aarch64': 'arm64'}[ansible_facts['architecture']] }}"
+    __verify_credentials: '/run/credentials/lk-jwt-service.service'
+    # Values no file outside the secret files and no log may show
+    __verify_secrets:
+      - '{{ lk_jwt_service_livekit_secret }}'
+      - '{{ lk_jwt_service_as_token }}'
+      - '{{ lk_jwt_service_hs_token }}'
+      - '{{ __molecule_redis_password }}'
+
+  tasks:
+    - name: Verify | Load the role defaults
+      ansible.builtin.include_vars:
+        file: '{{ playbook_dir }}/../../defaults/main.yml'
+        name: __verify_defaults
+
+    #
+    # Installation
+    #
+
+    # side_effect moved the update instances to the role default and
+    # replaced a changed binary on every instance
+    - name: Verify | Stat the binary
+      ansible.builtin.stat:
+        path: /usr/local/bin/lk-jwt-service
+        checksum_algorithm: sha256
+      register: __verify_binary
+
+    - name: Verify | Assert the binary is the release of the role default
+      ansible.builtin.assert:
+        that:
+          - "'sha256:' ~ __verify_binary.stat.checksum == __verify_defaults.lk_jwt_service_checksum[__verify_arch]"
+          - __verify_binary.stat.pw_name == 'root'
+          - __verify_binary.stat.mode == '0755'
+        fail_msg: '{{ __verify_binary.stat | to_json }}'
+        quiet: true
+
+    #
+    # Service
+    #
+
+    - name: Verify | Read the unit state
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=ActiveState,UnitFileState,User,FragmentPath,NRestarts,MainPID
+          - lk-jwt-service.service
+      register: __verify_unit
+      changed_when: false
+
+    - name: Verify | Assert the unit of the role runs as the service user
+      ansible.builtin.assert:
+        that:
+          - "'ActiveState=active' in __verify_unit.stdout_lines"
+          - "'UnitFileState=enabled' in __verify_unit.stdout_lines"
+          - "'User=lk-jwt-service' in __verify_unit.stdout_lines"
+          - "'FragmentPath=/etc/systemd/system/lk-jwt-service.service' in __verify_unit.stdout_lines"
+          - "'NRestarts=0' in __verify_unit.stdout_lines"
+        fail_msg: '{{ __verify_unit.stdout_lines }}'
+        quiet: true
+
+    - name: Verify | Read the user namespaces and capabilities of the service
+      ansible.builtin.shell:
+        cmd: >-
+          set -o pipefail;
+          pid=$(systemctl show --property=MainPID --value lk-jwt-service.service);
+          readlink /proc/1/ns/user "/proc/$pid/ns/user";
+          grep '^CapEff:' "/proc/$pid/status" | awk '{print $2}';
+          ps -o user= -p "$pid"
+        executable: /bin/bash
+      register: __verify_process
+      changed_when: false
+
+    - name: Verify | Assert the user namespace, capabilities and user of the service
+      ansible.builtin.assert:
+        that:
+          - (__verify_process.stdout_lines[0] != __verify_process.stdout_lines[1]) == (not __verify_privileged | bool)
+          # CAP_NET_BIND_SERVICE is bit 10
+          - >-
+            __verify_process.stdout_lines[2] | int(base=16)
+            == (1024 if __verify_privileged | bool else 0)
+          - __verify_process.stdout_lines[3] | trim == 'lk-jwt-service'
+        fail_msg: '{{ __verify_process.stdout_lines }}'
+        quiet: true
+
+    #
+    # Configuration and secrets
+    #
+
+    - name: Verify | Stat the configuration files
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /etc/lk-jwt-service
+        - /etc/lk-jwt-service/config.env
+        - /etc/lk-jwt-service/livekit-secret
+        - /etc/lk-jwt-service/registration.yaml
+        - /etc/lk-jwt-service/redis.env
+      register: __verify_config_files
+
+    - name: Verify | Assert the configuration files are readable for root only
+      ansible.builtin.assert:
+        that:
+          - __verify_files['/etc/lk-jwt-service'].pw_name == 'root'
+          - __verify_files['/etc/lk-jwt-service'].mode == '0700'
+          - >-
+            ['config.env', 'livekit-secret', 'registration.yaml']
+            | map('regex_replace', '^', '/etc/lk-jwt-service/') | map('extract', __verify_files)
+            | selectattr('pw_name', 'equalto', 'root') | selectattr('mode', 'equalto', '0600') | list | length == 3
+          - __verify_files['/etc/lk-jwt-service/redis.env'].exists == __verify_redis | bool
+          - >-
+            not __verify_redis | bool
+            or (__verify_files['/etc/lk-jwt-service/redis.env'].pw_name == 'root'
+                and __verify_files['/etc/lk-jwt-service/redis.env'].mode == '0600')
+        fail_msg: '{{ __verify_files | to_json }}'
+        quiet: true
+      vars:
+        __verify_files: >-
+          {{ dict(__verify_config_files.results | map(attribute='item')
+                  | zip(__verify_config_files.results | map(attribute='stat'))) }}
+
+    - name: Verify | Read the environment file
+      ansible.builtin.slurp:
+        src: /etc/lk-jwt-service/config.env
+      register: __verify_env_raw
+
+    - name: Verify | Assert the environment of the instance
+      ansible.builtin.assert:
+        that: '{{ __verify_common + __verify_checks[inventory_hostname] }}'
+        fail_msg: '{{ __verify_env | to_json }}'
+        quiet: true
+      vars:
+        __verify_env_text: '{{ __verify_env_raw.content | b64decode }}'
+        __verify_env: >-
+          {{ dict(__verify_env_text | regex_findall("^([A-Za-z_][A-Za-z0-9_]*)='(.*)'$", multiline=True)) }}
+        __verify_common:
+          - __verify_secrets | select('in', __verify_env_text) | list | length == 0
+          - __verify_env.LIVEKIT_URL == 'wss://matrix-rtc.example.com/livekit/sfu'
+          - __verify_env.LIVEKIT_KEY == 'molecule'
+          - __verify_env.LIVEKIT_HS_SERVER_NAME == 'example.com'
+          - __verify_env.LIVEKIT_JWT_BIND == __verify_bind
+          - "'LIVEKIT_SECRET' not in __verify_env"
+          - "'LIVEKIT_AS_TOKEN' not in __verify_env"
+          - "'LIVEKIT_REDIS_PASSWORD' not in __verify_env"
+          # Releases before 0.11.0 only (the converged previous release)
+          - "'LIVEKIT_FULL_ACCESS_HOMESERVERS' not in __verify_env"
+        __verify_checks:
+          lk-jwt-service-archlinux:
+            - __verify_env.LIVEKIT_REMOTE_CAN_PUBLISH_HOMESERVERS == ''
+            - __verify_env.LIVEKIT_LOG_LEVEL == 'info'
+            - __verify_env.LIVEKIT_SANITY_CHECK_INTERVAL_SECONDS == '0'
+            - "'LIVEKIT_REDIS_URL' not in __verify_env"
+            - "'LIVEKIT_CS_API_URL_OVERRIDES' not in __verify_env"
+          lk-jwt-service-debian-trixie:
+            - __verify_env.LIVEKIT_REMOTE_CAN_PUBLISH_HOMESERVERS == 'other.example.org,third.example.net'
+            - __verify_env.LIVEKIT_LOG_LEVEL == 'debug'
+            - __verify_env.LIVEKIT_SANITY_CHECK_INTERVAL_SECONDS == '30'
+            - __verify_env.LIVEKIT_REDIS_URL == 'redis://127.0.0.1:6379/0'
+            - >-
+              __verify_env.LIVEKIT_CS_API_URL_OVERRIDES
+              == 'example.com=http://127.0.0.1:8008,other.example.org=https://matrix.other.example.org'
+            - __verify_env.LIVEKIT_CAN_UPDATE_OWN_METADATA == 'true'
+            - __verify_env.SSL_CERT_DIR == '/etc/ssl/certs'
+          lk-jwt-service-rocky-9:
+            - __verify_env.LIVEKIT_REMOTE_CAN_PUBLISH_HOMESERVERS == ''
+          lk-jwt-service-rocky-10:
+            - __verify_env.LIVEKIT_REMOTE_CAN_PUBLISH_HOMESERVERS == '*'
+
+    # systemd copies the secret and the tokens into the credentials
+    # directory of the unit, owned by the service user
+    - name: Verify | Stat the credentials of the service
+      ansible.builtin.stat:
+        path: '{{ __verify_credentials }}/{{ item }}'
+      loop:
+        - livekit-secret
+        - registration.yaml
+      register: __verify_credential
+
+    - name: Verify | Assert the credentials have no permissions for others
+      ansible.builtin.assert:
+        that:
+          - __verify_credential.results | map(attribute='stat.exists') | select | list | length == 2
+          - __verify_credential.results | map(attribute='stat.roth') | select | list | length == 0
+          - __verify_credential.results | map(attribute='stat.woth') | select | list | length == 0
+          - __verify_credential.results | map(attribute='stat.pw_name') | unique | list == ['lk-jwt-service']
+        fail_msg: '{{ __verify_credential.results | map(attribute="stat") | list | to_json }}'
+        quiet: true
+
+    - name: Verify | Try to read the secrets as another user
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - nobody
+          - --
+          - cat
+          - '{{ item }}'
+      loop:
+        - '{{ __verify_credentials }}/livekit-secret'
+        - '{{ __verify_credentials }}/registration.yaml'
+        - /etc/lk-jwt-service/livekit-secret
+        - /etc/lk-jwt-service/registration.yaml
+        - /etc/lk-jwt-service/config.env
+      register: __verify_foreign_read
+      changed_when: false
+      failed_when: __verify_foreign_read.rc == 0
+
+    #
+    # Listener
+    #
+
+    - name: Verify | List the TCP listeners
+      ansible.builtin.command:
+        argv:
+          - ss
+          - -Htlnp
+      register: __verify_tcp
+      changed_when: false
+
+    - name: Verify | Assert lk-jwt-service listens on the bind address only
+      ansible.builtin.assert:
+        that:
+          - __verify_tcp_addrs == [__verify_bind]
+        fail_msg: '{{ __verify_tcp.stdout }}'
+        quiet: true
+      vars:
+        # Local address and port, the fourth column of ss
+        __verify_tcp_addrs: >-
+          {{ __verify_tcp.stdout_lines | select('search', '"lk-jwt-service"') | map('split')
+             | map(attribute='3') | list }}
+
+    - name: Verify | Assert the listener does not answer on another address
+      ansible.builtin.wait_for:
+        host: "{{ ansible_facts['default_ipv4']['address'] }}"
+        port: '{{ __verify_port | int }}'
+        state: stopped
+        timeout: 5
+      when: ansible_facts['default_ipv4']['address'] | default('') | length > 0
+
+    #
+    # Endpoints
+    #
+
+    - name: Verify | Health check
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/healthz'
+        status_code: 200
+
+    # The homeserver authenticates with hs_token: the ping proves that the
+    # service read the tokens from its credential, and in the right order
+    - name: Verify | Ping the application service with hs_token
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/_matrix/app/v1/ping'
+        method: POST
+        headers:
+          Authorization: 'Bearer {{ lk_jwt_service_hs_token }}'
+        body_format: json
+        body: {}
+        return_content: true
+      register: __verify_ping
+
+    - name: Verify | Ping the application service with as_token and an unknown token
+      ansible.builtin.uri:
+        url: '{{ __verify_url }}/_matrix/app/v1/ping'
+        method: POST
+        headers:
+          Authorization: 'Bearer {{ item }}'
+        body_format: json
+        body: {}
+        status_code: 401
+      loop:
+        - '{{ lk_jwt_service_as_token }}'
+        - 'molecule-unknown-token-not-for-production'
+      loop_control:
+        label: 'token'
+      register: __verify_ping_refused
+
+    - name: Verify | Assert the ping answers for hs_token only
+      ansible.builtin.assert:
+        that:
+          - __verify_ping.json == {}
+          - __verify_ping_refused.results | map(attribute='status') | list == [401, 401]
+        quiet: true
+
+    #
+    # Journal
+    #
+
+    - name: Verify | Read the journal of the service
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - --unit=lk-jwt-service.service
+          - --no-pager
+          - --output=cat
+      register: __verify_journal
+      changed_when: false
+
+    - name: Verify | Assert the journal shows the files of the role and no secret
+      ansible.builtin.assert:
+        that:
+          - __verify_journal.stdout is search('Using LiveKit API secret from LIVEKIT_SECRET_FROM_FILE')
+          - >-
+            __verify_journal.stdout
+            is search('Using application service configuration from LIVEKIT_AS_REGISTRATION_FILE')
+          - (__verify_journal.stdout is search('store: connected to Redis')) == __verify_redis | bool
+          - __verify_secrets | select('in', __verify_journal.stdout) | list | length == 0
+        fail_msg: '{{ __verify_journal.stdout_lines[-30:] }}'
+        quiet: true

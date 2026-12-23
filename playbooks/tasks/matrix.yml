@@ -1,0 +1,112 @@
+---
+# =============================================================================
+# Matrix Tasks
+# =============================================================================
+# Task file for the full Matrix stack — single source of truth. Import it
+# from a play with `ansible.builtin.import_tasks`.
+#
+# Stack: podman and postgresql (for synapse), synapse, element_web, valkey
+# (optional Redis of lk_jwt_service), lk_jwt_service, livekit, nginx.
+#
+# The single-role task files (synapse.yml, element_web.yml,
+# lk_jwt_service.yml, livekit.yml) each end with nginx; this file runs the
+# roles of all four and nginx once at the end, after every backend and
+# document root exists. Every role is gated on its <role>_enabled toggle,
+# so a host runs only the parts the inventory enables. The roles do not
+# reach each other's hosts: the shared values (application service tokens,
+# the LiveKit API key, the webhook URL) come from the inventory on both
+# sides, see the READMEs of the roles. There is no ACME step in this file:
+# a host whose certificates come from Let's Encrypt also runs
+# web_server.yml (certbot), or gets its certificates deployed by
+# marcstraube.common.pki.
+#
+# podman runs for the container method of synapse, which Rocky Linux and
+# hosts other than x86_64 use whatever synapse_install_method says.
+# postgresql runs before synapse, which creates its database and user on a
+# server of this host; a database on another host needs neither.
+#
+# Roles are imported statically (import_role) so their internal sub-tags are
+# exposed to --tags / --list-tags. Run `ansible-playbook … --list-tags` to see
+# the full set. Dynamic include_role would hide sub-tags behind the include.
+# =============================================================================
+
+- name: Matrix | Import podman role
+  ansible.builtin.import_role:
+    name: marcstraube.common.podman
+  tags:
+    - matrix
+    - synapse
+    - podman
+  when:
+    - synapse_enabled | bool
+    - >-
+      synapse_install_method | default('package') == 'container'
+      or ansible_facts['os_family'] not in ['Archlinux', 'Debian']
+      or ansible_facts['architecture'] != 'x86_64'
+
+- name: Matrix | Import postgresql role
+  ansible.builtin.import_role:
+    name: marcstraube.server.postgresql
+  tags:
+    - matrix
+    - synapse
+    - postgresql
+  when:
+    - synapse_enabled | bool
+    - synapse_db_type | default('postgresql') == 'postgresql'
+    - synapse_db_host | default('127.0.0.1') in ['127.0.0.1', '::1', 'localhost']
+
+- name: Matrix | Import synapse role
+  ansible.builtin.import_role:
+    name: marcstraube.server.synapse
+  tags:
+    - matrix
+    - synapse
+  when: synapse_enabled | bool
+
+- name: Matrix | Import element_web role
+  ansible.builtin.import_role:
+    name: marcstraube.server.element_web
+  tags:
+    - matrix
+    - element-web
+  when: element_web_enabled | bool
+
+- name: Matrix | Import valkey role
+  ansible.builtin.import_role:
+    name: marcstraube.server.valkey
+  tags:
+    - matrix
+    - lk-jwt-service
+    - valkey
+  when:
+    - lk_jwt_service_enabled | bool
+    - valkey_enabled | bool
+
+- name: Matrix | Import lk_jwt_service role
+  ansible.builtin.import_role:
+    name: marcstraube.server.lk_jwt_service
+  tags:
+    - matrix
+    - lk-jwt-service
+  when: lk_jwt_service_enabled | bool
+
+- name: Matrix | Import livekit role
+  ansible.builtin.import_role:
+    name: marcstraube.server.livekit
+  tags:
+    - matrix
+    - livekit
+  when: livekit_enabled | bool
+
+- name: Matrix | Import nginx role
+  ansible.builtin.import_role:
+    name: marcstraube.server.nginx
+  tags:
+    - matrix
+    - nginx
+  when:
+    - nginx_enabled | bool
+    - >-
+      synapse_enabled | bool or element_web_enabled | bool
+      or lk_jwt_service_enabled | bool or livekit_enabled | bool

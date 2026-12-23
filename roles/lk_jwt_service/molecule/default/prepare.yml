@@ -1,0 +1,85 @@
+---
+# Test environment: ss for the listener checks and, on the Redis instance
+# (Debian), Valkey with a password.
+- name: Prepare
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __prepare_packages:
+      Archlinux:
+        - systemd
+        - dbus
+        - procps-ng
+        - iproute2
+        - util-linux
+      Debian:
+        - systemd
+        - dbus
+        - procps
+        - iproute2
+        - util-linux
+        - ca-certificates
+      RedHat:
+        - systemd
+        - dbus
+        - procps-ng
+        - iproute
+        - util-linux
+
+  tasks:
+    - name: Prepare | Update package cache (Arch)
+      community.general.pacman:
+        update_cache: true
+        upgrade: true
+      retries: 3
+      delay: 5
+      when: ansible_facts['os_family'] == 'Archlinux'
+
+    - name: Prepare | Update package cache (Debian)
+      ansible.builtin.apt:
+        update_cache: true
+      retries: 3
+      delay: 5
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Prepare | Update package cache (RedHat)
+      ansible.builtin.dnf:
+        update_cache: true
+      retries: 3
+      delay: 5
+      when: ansible_facts['os_family'] == 'RedHat'
+
+    - name: Prepare | Install container dependencies
+      ansible.builtin.package:
+        name: '{{ __prepare_packages[ansible_facts["os_family"]] }}'
+        state: present
+      retries: 3
+      delay: 5
+
+    #
+    # Redis (Debian)
+    #
+
+    - name: Prepare | Install Valkey
+      ansible.builtin.package:
+        name: valkey-server
+        state: present
+      retries: 3
+      delay: 5
+      when: __molecule_redis | bool
+
+    - name: Prepare | Require a password for Valkey
+      ansible.builtin.lineinfile:
+        path: /etc/valkey/valkey.conf
+        regexp: '^#? ?requirepass '
+        line: 'requirepass {{ __molecule_redis_password }}'
+      no_log: true
+      when: __molecule_redis | bool
+
+    - name: Prepare | Restart Valkey
+      ansible.builtin.systemd_service:
+        name: valkey-server
+        state: restarted
+        enabled: true
+      when: __molecule_redis | bool

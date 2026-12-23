@@ -1,0 +1,132 @@
+---
+#
+# Role Control
+#
+
+# Enable the lk_jwt_service role
+lk_jwt_service_enabled: false
+
+# Enable and start the lk_jwt_service service
+lk_jwt_service_service_enabled: true
+
+#
+# Installation
+#
+
+# Base URL of the release downloads; the role fetches
+# <url>/v<version>/lk-jwt-service_linux_<arch>. Set it to a mirror that
+# keeps the upstream layout.
+lk_jwt_service_download_url: 'https://github.com/element-hq/lk-jwt-service/releases/download'
+
+# lk-jwt-service release. The default is bumped by the
+# update-lk-jwt-service-version workflow together with
+# lk_jwt_service_checksum. For a security release before the bump, set both
+# variables in the inventory.
+lk_jwt_service_version: '0.11.0'
+
+# SHA-256 checksums of the release binary lk-jwt-service_linux_<arch>, per
+# architecture ('sha256:<hash>'); the release publishes no checksum file,
+# the values are the asset digests GitHub records for the upload
+lk_jwt_service_checksum:
+  amd64: 'sha256:7347209558d077322b40a4ae2c73d8e0d9ba9cb8f84bcdacae3b0dc1e897ec05'
+  arm64: 'sha256:2883984a197271253e950ba58c63a85e9cf8162e5af944acd573d993b1662527'
+
+#
+# LiveKit
+#
+# The LiveKit SFU the service creates rooms on and signs access tokens for,
+# with one of its API keys (livekit_keys of marcstraube.server.livekit).
+# The secret comes from the vault and needs at least 32 characters.
+
+# Public WebSocket URL of the SFU (LIVEKIT_URL), exactly the url of the
+# m.livekit transport of the homeserver, e.g.
+# 'wss://matrix-rtc.example.com/livekit/sfu'; the service reaches the
+# server API of the SFU under the same URL with https://
+lk_jwt_service_livekit_url: ''
+
+# Name of the API key (LIVEKIT_KEY); LiveKit signs its webhooks with the
+# same key (livekit_webhook_api_key)
+lk_jwt_service_livekit_key: ''
+
+# Secret of the API key (LIVEKIT_SECRET_FROM_FILE)
+lk_jwt_service_livekit_secret: ''
+
+#
+# Homeserver
+#
+# lk-jwt-service runs as an application service of the homeserver. The
+# tokens come from the vault and are the as_token and hs_token of its
+# registration on the homeserver (synapse_app_services of
+# marcstraube.server.synapse); the role does not change the homeserver.
+
+# Server name of the homeserver, the domain part of the user IDs
+# (LIVEKIT_HS_SERVER_NAME), e.g. 'example.com'
+lk_jwt_service_hs_server_name: ''
+
+# Token the service authenticates to the homeserver with (as_token)
+lk_jwt_service_as_token: ''
+
+# Token the homeserver authenticates to the service with (hs_token)
+lk_jwt_service_hs_token: ''
+
+# Client-Server API URL per server name instead of the .well-known
+# discovery (LIVEKIT_CS_API_URL_OVERRIDES), e.g.
+# {'example.com': 'http://127.0.0.1:8008'} for a homeserver on the same host
+lk_jwt_service_cs_api_url_overrides: {}
+
+# Homeservers whose users may publish audio and video on the SFU when
+# their token request comes in over federation
+# (LIVEKIT_REMOTE_CAN_PUBLISH_HOMESERVERS): server names, or ['*'] for
+# every homeserver. Empty: users of other homeservers only watch and
+# listen.
+lk_jwt_service_remote_can_publish_homeservers: []
+
+#
+# Listener
+#
+
+# Address and port of the HTTP listener (LIVEKIT_JWT_BIND), without TLS: a
+# TLS reverse proxy serves the public paths. An IPv6 address goes in
+# brackets ('[::1]:8080').
+lk_jwt_service_bind: '127.0.0.1:8080'
+
+#
+# Redis
+#
+# Without Redis the service keeps the delegated leave events in memory and
+# loses them on a restart.
+
+# Redis URL (LIVEKIT_REDIS_URL), redis:// or rediss:// for TLS, without a
+# password; empty keeps the state in memory
+lk_jwt_service_redis_url: ''
+
+# Password of Redis (LIVEKIT_REDIS_PASSWORD), from the vault; empty for a
+# Redis without password
+lk_jwt_service_redis_password: ''
+
+#
+# Delayed Leave Events
+#
+
+# Seconds between the checks whether the participants with a delegated
+# leave event are still on the SFU, a fallback for missed webhooks
+# (LIVEKIT_SANITY_CHECK_INTERVAL_SECONDS); 0 turns the check off
+lk_jwt_service_sanity_check_interval: 0
+
+#
+# Logging
+#
+
+# Log level: debug, info, warn or error (LIVEKIT_LOG_LEVEL)
+lk_jwt_service_log_level: 'info'
+
+#
+# Extra Configuration
+#
+
+# Further environment variables of the service, e.g.
+# {'LIVEKIT_CAN_UPDATE_OWN_METADATA': 'true', 'SSL_CERT_FILE':
+# '/etc/pki/internal-ca.pem', 'HTTPS_PROXY': 'http://proxy.example.com:3128'}.
+# The variables with a role variable (LIVEKIT_URL, LIVEKIT_KEY, ...) and
+# the secrets stay with the role; the run names the variable to use instead.
+lk_jwt_service_config_extra: {}

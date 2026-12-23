@@ -1,0 +1,128 @@
+---
+# One instance per platform, each with another set of features: the
+# previous release, updated to the role default by side_effect (Arch Linux
+# and Rocky Linux 10); Redis (Valkey) with a password, Client-Server API
+# overrides, remote publishing for listed servers, the sanity check, debug
+# logging and extra variables (Debian); a listener on a port below 1024
+# (CAP_NET_BIND_SERVICE instead of PrivateUsers=true, Rocky Linux 9);
+# remote publishing for every server (Rocky Linux 10). No LiveKit SFU and
+# no homeserver: lk-jwt-service contacts them only per request.
+driver:
+  name: podman
+# /run needs shared mount propagation: systemd mounts the LoadCredential
+# directory in a helper namespace and moves it to /run/credentials, which a
+# private tmpfs keeps from the service.
+platforms:
+  - name: lk-jwt-service-archlinux
+    image: docker.io/marcstraube/archlinux-ansible:latest
+    pre_build_image: true
+    command: /usr/lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k,shared
+      /tmp: rw,nosuid,nodev
+  - name: lk-jwt-service-debian-trixie
+    image: docker.io/geerlingguy/docker-debian13-ansible:latest
+    pre_build_image: true
+    command: /lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k,shared
+      /tmp: rw,nosuid,nodev
+  - name: lk-jwt-service-rocky-9
+    image: docker.io/geerlingguy/docker-rockylinux9-ansible:latest
+    pre_build_image: true
+    command: /usr/lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k,shared
+      /tmp: rw,nosuid,nodev
+  - name: lk-jwt-service-rocky-10
+    image: docker.io/geerlingguy/docker-rockylinux10-ansible:latest
+    pre_build_image: true
+    command: /usr/lib/systemd/systemd
+    privileged: true
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k,shared
+      /tmp: rw,nosuid,nodev
+provisioner:
+  name: ansible
+  playbooks:
+    prepare: prepare.yml
+    converge: converge.yml
+    side_effect: side_effect.yml
+    verify: verify.yml
+  inventory:
+    group_vars:
+      all:
+        # Shared by prepare, converge, side_effect and verify
+        lk_jwt_service_enabled: true
+        lk_jwt_service_livekit_url: 'wss://matrix-rtc.example.com/livekit/sfu'
+        lk_jwt_service_livekit_key: 'molecule'
+        lk_jwt_service_hs_server_name: 'example.com'
+        # Test secrets only, never use them elsewhere
+        lk_jwt_service_livekit_secret: 'molecule-livekit-secret-not-for-production'  # pragma: allowlist secret
+        lk_jwt_service_as_token: 'molecule-as-token-not-for-production'  # pragma: allowlist secret
+        lk_jwt_service_hs_token: 'molecule-hs-token-not-for-production'  # pragma: allowlist secret
+        # The release before the role default, converged first on the
+        # instances that test the update
+        __molecule_previous_version: '0.10.1'
+        __molecule_previous_checksum:
+          amd64: 'sha256:9e6c6a36245fd3b356e8c1802771680c0ec74ce00b928df145229d8345aab823'
+          arm64: 'sha256:a18d41b386241e92cd8f304c41d7c981eeea112a4ef45d351e017ed8eb487e77'
+        __molecule_update: false
+        __molecule_redis: false
+        __molecule_redis_password: 'molecule-redis-password-not-for-production'  # pragma: allowlist secret
+    host_vars:
+      lk-jwt-service-archlinux:
+        ansible_python_interpreter: /usr/bin/python
+        __molecule_update: true
+      lk-jwt-service-debian-trixie:
+        ansible_python_interpreter: /usr/bin/python3
+        __molecule_redis: true
+        lk_jwt_service_redis_url: 'redis://127.0.0.1:6379/0'
+        lk_jwt_service_redis_password: '{{ __molecule_redis_password }}'
+        lk_jwt_service_cs_api_url_overrides:
+          example.com: 'http://127.0.0.1:8008'
+          other.example.org: 'https://matrix.other.example.org'
+        lk_jwt_service_remote_can_publish_homeservers:
+          - 'other.example.org'
+          - 'third.example.net'
+        lk_jwt_service_sanity_check_interval: 30
+        lk_jwt_service_log_level: 'debug'
+        lk_jwt_service_config_extra:
+          LIVEKIT_CAN_UPDATE_OWN_METADATA: 'true'
+          SSL_CERT_DIR: '/etc/ssl/certs'
+      lk-jwt-service-rocky-9:
+        ansible_python_interpreter: /usr/bin/python3
+        # Below 1024: CAP_NET_BIND_SERVICE instead of PrivateUsers=true
+        lk_jwt_service_bind: '127.0.0.1:880'
+      lk-jwt-service-rocky-10:
+        ansible_python_interpreter: /usr/bin/python3
+        __molecule_update: true
+        lk_jwt_service_remote_can_publish_homeservers:
+          - '*'
+  config_options:
+    defaults:
+      allow_broken_conditionals: true
+verifier:
+  name: ansible
+scenario:
+  test_sequence:
+    - dependency
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - check
+    - side_effect
+    - verify
+    - destroy

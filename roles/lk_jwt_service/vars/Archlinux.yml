@@ -1,0 +1,8 @@
+---
+#
+# lk_jwt_service — Arch Linux
+#
+
+# No Archlinux-specific variables: lk-jwt-service ships no distribution package
+# and the release binary is the same on every platform. The file keeps the
+# OS-specific lookup of tasks/main.yml failing loudly for unknown families.

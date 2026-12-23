@@ -9,7 +9,8 @@
 Ansible roles for self-hosted server infrastructure: web servers, Let's
 Encrypt certificates, PostgreSQL, MariaDB, n8n and Activepieces workflow
 automation, Foundry Virtual Tabletop, the Forgejo Git forge, Forgejo
-Actions runners and keepalived failover. The roles build on
+Actions runners, lk-jwt-service for Matrix calls and keepalived failover.
+The roles build on
 [marcstraube.common](https://github.com/marcstraube/ansible-collection-common)
 for the base system (podman, pki, firewalld, fail2ban).
 
@@ -71,6 +72,7 @@ for the base system (podman, pki, firewalld, fail2ban).
 | **foundryvtt**     | Foundry Virtual Tabletop instances, each on its own release     |
 | **forgejo**        | Forgejo Git forge: LTS binary, backup, update, Actions runners  |
 | **forgejo_runner** | Forgejo Actions runner on rootless Podman or Docker             |
+| **lk_jwt_service** | MatrixRTC LiveKit authorization service (Element Call)          |
 
 ### High Availability
 
@@ -126,6 +128,8 @@ package database. Other platforms skip the upgrade.
 | `marcstraube.server.foundryvtt`      | `foundryvtt_servers`     | nodejs, foundryvtt, nginx                    |
 | `marcstraube.server.forgejo`         | `forgejo_servers`        | postgresql or mariadb, pki, forgejo, nginx   |
 | `marcstraube.server.forgejo_runner`  | `forgejo_runner_servers` | podman or docker, forgejo_runner             |
+| `marcstraube.server.lk_jwt_service`  | `lk_jwt_service_servers` | valkey, lk_jwt_service, nginx                |
+| `marcstraube.server.matrix`          | `matrix_servers`         | the Matrix roles (below), nginx              |
 | `marcstraube.server.wazuh_server`    | `wazuh_servers`          | pki, wazuh_server                            |
 
 Every role in a stack is gated on its `<role>_enabled` toggle, so the
@@ -146,8 +150,8 @@ The roles are imported statically, so their sub-tags stay visible to
 `--tags` and `--list-tags`. A play of your own can import the task files
 under `playbooks/tasks/` instead: `system_update.yml` for the upgrade and
 `web_server.yml`, `database_server.yml`, `mail_server.yml`, `n8n.yml`,
-`activepieces.yml`, `foundryvtt.yml`, `forgejo.yml`, `forgejo_runner.yml`
-or `wazuh_server.yml` for the stack.
+`activepieces.yml`, `foundryvtt.yml`, `forgejo.yml`, `forgejo_runner.yml`,
+`lk_jwt_service.yml`, `matrix.yml` or `wazuh_server.yml` for the stack.
 
 `keepalived` belongs to no stack and has no playbook of its own: it runs
 next to the service it protects, for example on the hosts of the
@@ -386,6 +390,34 @@ per table after the mail play instead (Postfix: `domain`, `mailbox`,
 `sogo_users`). The postfix role
 replaces `marcstraube.common.mta` of the base system on its host
 (`mta_enabled: false`).
+
+### Matrix
+
+`marcstraube.server.matrix` runs the Matrix roles for `matrix_servers` in
+this order: podman and PostgreSQL where Synapse needs them, Synapse,
+Element Web, valkey where lk-jwt-service uses a local Redis, lk-jwt-service,
+LiveKit, then nginx once in front of all of them. Each role runs only where its `<role>_enabled` toggle is on, so the
+group may hold one host with everything or several hosts with some of the
+parts. The roles never reach each other's hosts: the values both sides need
+(the application service tokens of lk-jwt-service, the LiveKit API key and
+webhook URL) come from the inventory on both sides; the role READMEs show
+the matching settings. The single-role playbooks `synapse`, `element_web`,
+`lk_jwt_service` and `livekit` remain for hosts that carry only one part.
+A local Redis for lk-jwt-service comes from `marcstraube.server.valkey`
+(`valkey_enabled: true`), which runs before it. The playbook requests no
+certificates: a host with Let's Encrypt certificates is also in
+`web_servers` with `certbot_enabled: true` and runs
+`marcstraube.server.web_server` first, or gets them from
+`marcstraube.common.pki`.
+
+```yaml
+# group_vars/matrix_servers.yml
+synapse_enabled: true
+element_web_enabled: true
+lk_jwt_service_enabled: true
+livekit_enabled: true
+nginx_enabled: true
+```
 
 ### Single Roles
 
