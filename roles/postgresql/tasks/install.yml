@@ -158,7 +158,7 @@
     - postgresql_packages_state == 'latest'
     - ansible_facts['os_family'] in ['RedHat', 'Debian']
 
-# The PGDG repo file check (repos.yml) only exists on RedHat with
+# The PGDG repo file check (repos.yml) only exists on Debian and RedHat with
 # postgresql_repo 'pgdg'; everywhere else the gate falls through.
 - name: Install | PostgreSQL packages
   ansible.builtin.package:
@@ -312,6 +312,8 @@
   tags:
     - always
 
+# A check run only reports the package, so the postgres user does not exist
+# yet and the become to it would fail.
 - name: Install | Initialize database (Arch)
   ansible.builtin.command:
     cmd: 'initdb -D {{ __postgresql_data_dir }}'
@@ -321,6 +323,7 @@
   when:
     - ansible_facts['os_family'] == 'Archlinux'
     - not __postgresql_cluster_version_stat.stat.exists
+    - not ansible_check_mode
 
 - name: Install | Initialize database (RedHat)
   ansible.builtin.command:

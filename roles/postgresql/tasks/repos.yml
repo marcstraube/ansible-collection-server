@@ -14,6 +14,7 @@
     state: present
   retries: 3
   delay: 5
+  register: __postgresql_pgdg_apt_prerequisites
   when: ansible_facts['os_family'] == 'Debian'
 
 # signed_by takes the key URL directly — the module downloads it and
@@ -30,7 +31,11 @@
   retries: 5
   delay: 10
   register: __postgresql_pgdg_apt_repo
-  when: ansible_facts['os_family'] == 'Debian'
+  # In check mode the module needs python3-debian, which the task above
+  # only reports on a new host
+  when:
+    - ansible_facts['os_family'] == 'Debian'
+    - not (ansible_check_mode and __postgresql_pgdg_apt_prerequisites is changed)
 
 - name: Repos | Update apt cache after repo change
   ansible.builtin.apt:
@@ -74,12 +79,12 @@
   when: ansible_facts['os_family'] == 'RedHat'
 
 # Check that the version repo file is actually on disk before touching
-# the packages. In check mode the repository task above writes nothing,
+# the packages. In check mode the repository tasks above write nothing,
 # so without this gate the package install fails with "No package
-# postgresql17-server available".
-- name: Repos | Check PGDG repository file presence (RedHat)
+# postgresql17-server available" (apt: "Unable to locate package").
+- name: Repos | Check PGDG repository file presence
   ansible.builtin.stat:
     path: '{{ __postgresql_pgdg_repo_file }}'
   register: __postgresql_pgdg_repo_stat
   check_mode: false
-  when: ansible_facts['os_family'] == 'RedHat'
+  when: ansible_facts['os_family'] in ['RedHat', 'Debian']
