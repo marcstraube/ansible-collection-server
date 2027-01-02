@@ -397,6 +397,11 @@ non-default port.
 
 ## Notes
 
+- A check run (`--check`) on a host without a cluster skips the
+  initialization, the SSL file check, the users, the databases and the
+  restore, and reports service and handler failures as ignored: the unit,
+  the `postgres` user and the default certificate only exist after the real
+  run
 - Configuration files are deployed with mode `0600` owned by the `postgres`
   system user
 - On Debian, the PostgreSQL version is embedded in file paths

@@ -29,6 +29,8 @@
   register: __postgresql_ssl_key_stat
   when: postgresql_ssl_enabled | bool
 
+# A check run on a new host installs neither the packages that ship the
+# default certificate (Debian ssl-cert) nor certificates of other roles
 - name: Configure | Assert SSL cert and key files exist when SSL enabled
   ansible.builtin.assert:
     that:
@@ -48,7 +50,9 @@
       default location. On RHEL and Arch the default expects
       `server.crt` + `server.key` in {{ __postgresql_data_dir }} —
       these distros do not ship a system-wide snakeoil certificate.
-  when: postgresql_ssl_enabled | bool
+  when:
+    - postgresql_ssl_enabled | bool
+    - not (ansible_check_mode and not __postgresql_cluster_version_stat.stat.exists)
 
 - name: Configure | Deploy postgresql.conf
   ansible.builtin.template:

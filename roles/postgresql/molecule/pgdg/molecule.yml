@@ -71,6 +71,9 @@ scenario:
     - dependency
     - create
     - prepare
+    # converge.yml with --check on the prepared host, before the PGDG
+    # repository and the packages exist
+    - check
     - converge
     - idempotence
     - side_effect
