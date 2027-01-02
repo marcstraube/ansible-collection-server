@@ -69,6 +69,9 @@ scenario:
     - dependency
     - create
     - prepare
+    # converge.yml with --check on the prepared host, before the install:
+    # every site and the default site are new
+    - check
     - converge
     - idempotence
     - side_effect

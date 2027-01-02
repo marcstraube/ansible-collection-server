@@ -12,6 +12,18 @@
 # matches are checked on every run, and a match created later gets the type
 # of the context from restorecon.
 
+# A check run on a new host only reports the package, so the web server user
+# does not exist yet; a directory owned by it is created in the real run.
+- name: Writable Paths | Look up the web server user (check mode)
+  ansible.builtin.getent:
+    database: passwd
+    key: '{{ __nginx_user }}'
+    fail_key: false
+  check_mode: false
+  when:
+    - ansible_check_mode
+    - nginx_writable_paths | length > 0
+
 # Missing parent directories are created with the same owner, group and mode.
 - name: Writable Paths | Create directories
   ansible.builtin.file:
@@ -24,7 +36,11 @@
   loop_control:
     label: '{{ item.path }}'
   register: __nginx_writable_paths_dirs
-  when: item.owner is defined or item.group is defined or item.mode is defined
+  when:
+    - item.owner is defined or item.group is defined or item.mode is defined
+    - not (ansible_check_mode
+           and (item.owner is not defined or item.group is not defined)
+           and ansible_facts['getent_passwd'][__nginx_user] is none)
 
 # The file context covers the directory and everything below it. Dots are
 # escaped, so the regex matches the path only, and a '*' component becomes

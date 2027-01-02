@@ -5,3 +5,5 @@
     enabled: "{{ nginx_service_enabled | bool }}"
     state: "{{ nginx_service_enabled | bool | ternary('started', 'stopped') }}"
     daemon_reload: true
+  # A check run on a new host has not installed the unit
+  ignore_errors: '{{ ansible_check_mode }}'
