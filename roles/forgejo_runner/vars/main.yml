@@ -1,0 +1,109 @@
+---
+#
+# Forgejo Runner — Shared Variables
+#
+
+# Unit and container the role creates (no OS variation)
+__forgejo_runner_service_name: 'forgejo-runner.service'
+__forgejo_runner_container_name: 'forgejo-runner'
+
+# Configuration and secret files on the host; the runner container sees
+# them under the same paths
+__forgejo_runner_config_dir: '/etc/forgejo-runner'
+__forgejo_runner_config_file: '/etc/forgejo-runner/config.yml'
+__forgejo_runner_secrets_dir: '/etc/forgejo-runner/secrets'
+
+# Name of the secret file of the external cache server; a connection
+# cannot take it, connection names are checked against it
+__forgejo_runner_cache_secret_name: 'cache.secret'  # pragma: allowlist secret
+
+# Runner data (HOME of the runner: action cache, cache server), mounted as
+# /data. A directory of its own, so the runner container never sees the
+# Podman storage in the home directory.
+__forgejo_runner_data_dir: '{{ forgejo_runner_user_home }}/data'
+
+# Engine socket inside the runner container
+__forgejo_runner_container_socket: '/var/run/docker.sock'
+
+# Engine socket on the host: the Podman socket of the runner user, or the
+# Docker socket
+__forgejo_runner_runtime_dir: '/run/user/{{ __forgejo_runner_uid | default("") }}'
+__forgejo_runner_host_socket: >-
+  {{ __forgejo_runner_runtime_dir ~ '/podman/podman.sock'
+     if forgejo_runner_backend == 'podman' else '/var/run/docker.sock' }}
+
+# Podman release that knows --userns=keep-id:size=
+__forgejo_runner_podman_min_version: '5.4.0'
+
+# Image of the runner with tag
+__forgejo_runner_image_ref: '{{ forgejo_runner_image }}:{{ forgejo_runner_version }}'
+
+# Keys of a connection entry
+__forgejo_runner_connection_keys: ['name', 'url', 'secret', 'uuid', 'token', 'labels', 'fetch_interval']
+
+# Label schemes the runner knows, and the plugins of the extra configuration
+__forgejo_runner_label_schemes: >-
+  {{ ['docker', 'host', 'lxc']
+     + (forgejo_runner_config_extra.plugins | list
+        if forgejo_runner_config_extra is mapping and forgejo_runner_config_extra.plugins is defined
+           and forgejo_runner_config_extra.plugins is mapping
+        else []) }}
+
+# Settings the extra configuration must not set, per section
+__forgejo_runner_reserved_config:
+  cache: ['secret', 'secret_url']
+  runner: ['labels', 'shutdown_timeout']
+
+# ASCII codes of the hexadecimal digits: Forgejo builds the UUID of a runner
+# registered with a secret from the bytes of its first 16 characters
+# (gouuid.FromBytes([]byte(token[:16])) in models/actions/forgejo.go)
+__forgejo_runner_ascii_hex:
+  '0': '30'
+  '1': '31'
+  '2': '32'
+  '3': '33'
+  '4': '34'
+  '5': '35'
+  '6': '36'
+  '7': '37'
+  '8': '38'
+  '9': '39'
+  'a': '61'
+  'b': '62'
+  'c': '63'
+  'd': '64'
+  'e': '65'
+  'f': '66'
+  'A': '41'
+  'B': '42'
+  'C': '43'
+  'D': '44'
+  'E': '45'
+  'F': '46'
+
+# Address of the cache proxy for the jobs
+__forgejo_runner_cache_host: >-
+  {{ forgejo_runner_cache_host if forgejo_runner_cache_host | length > 0
+     else ('host.containers.internal' if forgejo_runner_backend == 'podman' else '') }}
+
+# Runner configuration without the connections: the role's settings, then
+# the extra configuration. The connections (built in configure.yml from
+# forgejo_runner_connections) are added last.
+__forgejo_runner_config_base:
+  log:
+    level: 'info'
+    job_level: 'info'
+  runner:
+    capacity: '{{ forgejo_runner_capacity | int }}'
+    labels: '{{ forgejo_runner_labels }}'
+    shutdown_timeout: '{{ forgejo_runner_shutdown_timeout | int }}s'
+  cache: >-  # pragma: allowlist secret
+    {{ {'enabled': forgejo_runner_cache_enabled | bool,
+        'host': __forgejo_runner_cache_host,
+        'proxy_port': forgejo_runner_cache_proxy_port | int,
+        'external_server': forgejo_runner_cache_external_server}
+       | combine({'secret_url': 'file:' ~ __forgejo_runner_secrets_dir ~ '/' ~ __forgejo_runner_cache_secret_name}
+                 if forgejo_runner_cache_secret | length > 0 else {}) }}
+  container:
+    network: '{{ forgejo_runner_container_network }}'
+    options: '{{ forgejo_runner_container_options }}'

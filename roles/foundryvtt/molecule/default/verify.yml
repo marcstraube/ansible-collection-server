@@ -1,0 +1,978 @@
+---
+# State after side_effect.yml: alpha and beta on 14.371, gamma absent,
+# omega waiting for its release.
+- name: Verify
+  hosts: all
+  gather_facts: true
+
+  vars_files:
+    - vars/converge.yml
+    - vars/side_effect.yml
+
+  vars:
+    __verify_state_file: '/root/molecule-foundryvtt-before.json'
+    # Built-in salt of Foundry Virtual Tabletop (dist/core/auth.mjs)
+    __verify_default_salt: '17c4f39053ac5a50d5797c665ad1f4e6'
+    # Instance, port and salt of the running instances
+    __verify_running:
+      - name: 'alpha'
+        port: 30000
+        salt: 'molecule-operator-salt'
+      - name: 'beta'
+        port: 30001
+        salt: 'molecule-salt'
+
+  tasks:
+    #
+    # Releases
+    #
+
+    - name: Verify | Check the release directories
+      ansible.builtin.stat:
+        path: '/opt/foundryvtt/{{ item }}'
+      loop:
+        - '14.360'
+        - '14.371'
+        - '14.380'
+        - '14.999'
+      register: __verify_releases
+
+    - name: Verify | Check the marker of 14.371
+      ansible.builtin.stat:
+        path: '/opt/foundryvtt/14.371/.ansible-foundryvtt-release'
+      register: __verify_marker
+
+    - name: Verify | Assert one directory per used version
+      ansible.builtin.assert:
+        that:
+          - __verify_present == ['14.371']
+          - __verify_marker.stat.exists
+          - __verify_marker.stat.pw_name == 'root'
+        fail_msg: >-
+          Release directories: {{ __verify_present | to_json }} (expected ["14.371"] with
+          the marker; 14.360 is unused, 14.380 mislabeled, 14.999 missing)
+        quiet: true
+      vars:
+        __verify_present: >-
+          {{ __verify_releases.results | selectattr('stat.exists') | map(attribute='item') | list }}
+
+    #
+    # Running Instances
+    #
+
+    - name: Verify | Read the services
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt@{{ item.name }}.service'
+      loop: '{{ __verify_running }}'
+      loop_control:
+        label: '{{ item.name }}'
+      register: __verify_services
+
+    - name: Verify | Assert the services are active, enabled and sandboxed
+      ansible.builtin.assert:
+        that:
+          - item.status.ActiveState == 'active'
+          - item.status.UnitFileState == 'enabled'
+          - item.status.User == 'foundryvtt-' ~ item.item.name
+          - item.status.NoNewPrivileges == 'yes'
+          - item.status.ProtectSystem == 'strict'
+          - item.status.ProtectHome == 'yes'
+        fail_msg: >-
+          foundryvtt@{{ item.item.name }}: {{ item.status.ActiveState }} / {{ item.status.UnitFileState }},
+          User {{ item.status.User }}, NoNewPrivileges {{ item.status.NoNewPrivileges }},
+          ProtectSystem {{ item.status.ProtectSystem }}, ProtectHome {{ item.status.ProtectHome }}
+        quiet: true
+      loop: '{{ __verify_services.results }}'
+      loop_control:
+        label: '{{ item.item.name }}'
+
+    # The stub answers with its version and the arguments of the service
+    - name: Verify | Query the instances
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1:{{ item.port }}/'
+        return_content: true
+      loop: '{{ __verify_running }}'
+      loop_control:
+        label: '{{ item.name }}'
+      register: __verify_http
+      until: __verify_http.status == 200
+      retries: 10
+      delay: 2
+
+    - name: Verify | Assert the instances run 14.371 with the role's arguments
+      ansible.builtin.assert:
+        that:
+          - item.json.version == '14.371'
+          - item.json.port == item.item.port
+          - item.json.dataPath == '/var/lib/foundryvtt/' ~ item.item.name
+          - item.json.args == ['--dataPath=/var/lib/foundryvtt/' ~ item.item.name, '--noupdate', '--noupnp']
+        fail_msg: '{{ item.item.name }} answered {{ item.json | to_json }}'
+        quiet: true
+      loop: '{{ __verify_http.results }}'
+      loop_control:
+        label: '{{ item.item.name }}'
+
+    # The stub writes into Data at the start: the data directory is
+    # writable despite ProtectSystem=strict
+    - name: Verify | Read the start marker of the stub
+      ansible.builtin.slurp:
+        src: '/var/lib/foundryvtt/{{ item.name }}/Data/stub-started'
+      loop: '{{ __verify_running }}'
+      loop_control:
+        label: '{{ item.name }}'
+      register: __verify_started
+
+    - name: Verify | Assert the instances wrote into their data directories
+      ansible.builtin.assert:
+        that:
+          - item.content | b64decode == '14.371'
+        fail_msg: '{{ item.item.name }} wrote {{ item.content | b64decode }} into Data/stub-started'
+        quiet: true
+      loop: '{{ __verify_started.results }}'
+      loop_control:
+        label: '{{ item.item.name }}'
+
+    #
+    # Version Change
+    #
+    # alpha restarted on the new version, beta was not touched
+    #
+
+    - name: Verify | Read the state before the version change
+      ansible.builtin.slurp:
+        src: '{{ __verify_state_file }}'
+      register: __verify_before_file
+
+    - name: Verify | Check admin.txt of beta
+      ansible.builtin.stat:
+        path: '/var/lib/foundryvtt/beta/Config/admin.txt'
+        get_checksum: false
+      register: __verify_beta_admin
+
+    - name: Verify | Assert only alpha restarted
+      ansible.builtin.assert:
+        that:
+          - __verify_now.alpha.MainPID != __verify_before.main_pid.alpha
+          - __verify_now.beta.MainPID == __verify_before.main_pid.beta
+          - __verify_now.beta.ActiveEnterTimestamp == __verify_before.active_enter.beta
+          - __verify_beta_admin.stat.mtime == __verify_before.beta_admin_mtime
+        fail_msg: >-
+          Before: {{ __verify_before | to_json }}; now: {{ __verify_now | to_json }},
+          admin.txt of beta modified {{ __verify_beta_admin.stat.mtime }}
+        quiet: true
+      vars:
+        __verify_before: '{{ __verify_before_file.content | b64decode | from_json }}'
+        __verify_now: >-
+          {{ dict(__verify_services.results | map(attribute='item.name')
+                  | zip(__verify_services.results | map(attribute='status'))) }}
+
+    #
+    # options.json
+    #
+
+    - name: Verify | Read options.json
+      ansible.builtin.slurp:
+        src: '/var/lib/foundryvtt/{{ item.name }}/Config/options.json'
+      loop: '{{ __verify_running }}'
+      loop_control:
+        label: '{{ item.name }}'
+      register: __verify_options
+
+    - name: Verify | Check options.json of alpha
+      ansible.builtin.stat:
+        path: '/var/lib/foundryvtt/alpha/Config/options.json'
+      register: __verify_options_stat
+
+    # prepare.yml wrote language, compressStatic, moleculeForeignKey, port 1,
+    # upnp true and a passwordSalt of the operator; the role replaced its
+    # own keys and kept the others, passwordSalt too (alpha has no
+    # password_salt, so admin.txt uses the salt of the operator)
+    - name: Verify | Assert options.json of alpha keeps the foreign keys
+      ansible.builtin.assert:
+        that:
+          - __verify_alpha.moleculeForeignKey == 'kept'
+          - __verify_alpha.compressStatic is false
+          - __verify_alpha.language == 'de.core'
+          - __verify_alpha.port == 30000
+          - __verify_alpha.upnp is false
+          - __verify_alpha.hostname == 'vtt.example.com'
+          - __verify_alpha.routePrefix == 'alpha'
+          - __verify_alpha.proxySSL is true
+          - __verify_alpha.proxyPort == 443
+          - __verify_alpha.passwordSalt == 'molecule-operator-salt'
+          - __verify_options_stat.stat.pw_name == 'foundryvtt-alpha'
+          - __verify_options_stat.stat.mode == '0600'
+        fail_msg: >-
+          options.json of alpha ({{ __verify_options_stat.stat.pw_name }} {{ __verify_options_stat.stat.mode }}):
+          {{ __verify_alpha | to_json }}
+        quiet: true
+      vars:
+        __verify_alpha: '{{ __verify_options.results[0].content | b64decode | from_json }}'
+
+    - name: Verify | Assert options.json of beta holds the role's keys only
+      ansible.builtin.assert:
+        that:
+          - "__verify_beta == {'port': 30001, 'upnp': false, 'passwordSalt': 'molecule-salt'}"
+        fail_msg: 'options.json of beta: {{ __verify_beta | to_json }}'
+        quiet: true
+      vars:
+        __verify_beta: '{{ __verify_options.results[1].content | b64decode | from_json }}'
+
+    #
+    # Ownership and Permissions
+    #
+    # The data directory and everything the role writes there belong to the
+    # instance user; one instance cannot read the configuration of another.
+    #
+
+    - name: Verify | Check the data directories and their files
+      ansible.builtin.stat:
+        path: '/var/lib/foundryvtt/{{ item.0.name }}{{ item.1.path }}'
+        follow: false
+        get_checksum: false
+      loop: >-
+        {{ __verify_running | product([{'path': '', 'mode': '0750', 'isdir': true},
+                                       {'path': '/Config', 'mode': '0750', 'isdir': true},
+                                       {'path': '/Config/options.json', 'mode': '0600', 'isdir': false},
+                                       {'path': '/Config/admin.txt', 'mode': '0600', 'isdir': false}]) | list }}
+      loop_control:
+        label: '{{ item.0.name }}{{ item.1.path }}'
+      register: __verify_data_paths
+
+    - name: Verify | Assert owner and mode of the data directories and their files
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - not item.stat.islnk
+          - item.stat.isdir == item.item.1.isdir
+          - item.stat.pw_name == 'foundryvtt-' ~ item.item.0.name
+          - item.stat.gr_name == 'foundryvtt-' ~ item.item.0.name
+          - item.stat.mode == item.item.1.mode
+        fail_msg: >-
+          /var/lib/foundryvtt/{{ item.item.0.name }}{{ item.item.1.path }}:
+          {{ item.stat.pw_name | default('missing') }}:{{ item.stat.gr_name | default('') }}
+          {{ item.stat.mode | default('') }} (expected foundryvtt-{{ item.item.0.name }} {{ item.item.1.mode }})
+        quiet: true
+      loop: '{{ __verify_data_paths.results }}'
+      loop_control:
+        label: '{{ item.item.0.name }}{{ item.item.1.path }}'
+
+    - name: Verify | Read options.json of beta as the user of alpha
+      ansible.builtin.command:
+        argv:
+          - 'runuser'
+          - '-u'
+          - 'foundryvtt-alpha'
+          - '--'
+          - 'cat'
+          - '/var/lib/foundryvtt/beta/Config/options.json'
+      register: __verify_cross_read
+      changed_when: false
+      failed_when: false
+
+    - name: Verify | Assert alpha cannot read the configuration of beta
+      ansible.builtin.assert:
+        that:
+          - __verify_cross_read.rc != 0
+        fail_msg: 'foundryvtt-alpha can read options.json of beta'
+        quiet: true
+
+    # The home does not follow data_dir
+    - name: Verify | Look up the users of the instances
+      ansible.builtin.getent:
+        database: passwd
+        key: 'foundryvtt-{{ item.name }}'
+      loop: '{{ __verify_running }}'
+      loop_control:
+        label: '{{ item.name }}'
+      register: __verify_users
+
+    - name: Verify | Assert a fixed home and no login shell
+      ansible.builtin.assert:
+        that:
+          - __verify_entry[4] == '/nonexistent'
+          - __verify_entry[5] is search('/nologin$')
+        fail_msg: 'foundryvtt-{{ item.item.name }}: {{ __verify_entry | to_json }}'
+        quiet: true
+      vars:
+        __verify_entry: "{{ item.ansible_facts.getent_passwd['foundryvtt-' ~ item.item.name] }}"
+      loop: '{{ __verify_users.results }}'
+      loop_control:
+        label: '{{ item.item.name }}'
+
+    #
+    # Shared Directories
+    #
+    # alpha links the global list (pool replaced its link to another
+    # directory, assets/shared links the pool below assets), beta its own
+    # list, gamma none. The links belong to the instance users; the new
+    # directories have owner and mode of their entries, their new parents
+    # belong to root, the existing one keeps its owner and content.
+    #
+
+    - name: Verify | Check the links in Data
+      ansible.builtin.stat:
+        path: '{{ item.data_dir }}/Data/{{ item.name }}'
+        follow: false
+        get_checksum: false
+      loop:
+        - data_dir: '/var/lib/foundryvtt/alpha'
+          name: 'shared-assets'
+          user: 'foundryvtt-alpha'
+          target: '/srv/foundryvtt-shared/assets'
+        - data_dir: '/var/lib/foundryvtt/alpha'
+          name: 'pool'
+          user: 'foundryvtt-alpha'
+          target: '/srv/foundryvtt-pool'
+        - data_dir: '/var/lib/foundryvtt/alpha'
+          name: 'assets/shared'
+          user: 'foundryvtt-alpha'
+          target: '/srv/foundryvtt-pool'
+        - data_dir: '/var/lib/foundryvtt/beta'
+          name: 'beta-maps'
+          user: 'foundryvtt-beta'
+          target: '/srv/foundryvtt-beta-maps'
+        - data_dir: '/var/lib/foundryvtt/beta'
+          name: 'shared-assets'
+        - data_dir: '/var/lib/foundryvtt/beta'
+          name: 'pool'
+        - data_dir: '/var/lib/foundryvtt/beta'
+          name: 'assets/shared'
+        - data_dir: '/srv/foundryvtt-gamma'
+          name: 'shared-assets'
+        - data_dir: '/srv/foundryvtt-gamma'
+          name: 'pool'
+      loop_control:
+        label: '{{ item.data_dir }}/Data/{{ item.name }}'
+      register: __verify_links
+
+    - name: Verify | Assert the links of the instances and no others
+      ansible.builtin.assert:
+        that:
+          - >-
+            (item.item.target is defined and item.stat.exists and item.stat.islnk
+             and item.stat.lnk_target == item.item.target and item.stat.pw_name == item.item.user)
+            or (item.item.target is not defined and not item.stat.exists)
+        fail_msg: >-
+          {{ item.item.data_dir }}/Data/{{ item.item.name }}:
+          {{ ('link of ' ~ item.stat.pw_name ~ ' to ' ~ item.stat.lnk_target | default('?'))
+             if item.stat.islnk | default(false) else ('exists' if item.stat.exists else 'missing') }}
+          (expected {{ ('a link of ' ~ item.item.user ~ ' to ' ~ item.item.target)
+                       if item.item.target is defined else 'none' }})
+        quiet: true
+      loop: '{{ __verify_links.results }}'
+      loop_control:
+        label: '{{ item.item.data_dir }}/Data/{{ item.item.name }}'
+
+    - name: Verify | Check the shared directories
+      ansible.builtin.stat:
+        path: '{{ item.path }}'
+        follow: false
+        get_checksum: false
+      loop:
+        - path: '/srv/foundryvtt-shared/assets'
+          owner: 'molecule-admin'
+          mode: '0755'
+        # Missing parents belong to root
+        - path: '/srv/foundryvtt-shared'
+          owner: 'root'
+          mode: '0755'
+        - path: '/srv/foundryvtt-pool'
+          owner: 'molecule-admin'
+          mode: '0755'
+        - path: '/srv/foundryvtt-beta-maps'
+          owner: 'root'
+          mode: '0755'
+      loop_control:
+        label: '{{ item.path }}'
+      register: __verify_shared_dirs
+
+    - name: Verify | Assert owner, group and mode of the shared directories
+      ansible.builtin.assert:
+        that:
+          - item.stat.isdir
+          - item.stat.pw_name == item.item.owner
+          - item.stat.gr_name == item.item.owner
+          - item.stat.mode == item.item.mode
+        fail_msg: >-
+          {{ item.item.path }}: {{ item.stat.pw_name | default('missing') }}:{{ item.stat.gr_name | default('') }}
+          {{ item.stat.mode | default('') }} (expected {{ item.item.owner }}:{{ item.item.owner }} {{ item.item.mode }})
+        quiet: true
+      loop: '{{ __verify_shared_dirs.results }}'
+      loop_control:
+        label: '{{ item.item.path }}'
+
+    # The content of prepare.yml through the link, as the instance user
+    - name: Verify | Read the existing shared directory through the link as alpha
+      ansible.builtin.command:
+        argv:
+          - 'runuser'
+          - '-u'
+          - 'foundryvtt-alpha'
+          - '--'
+          - 'cat'
+          - '/var/lib/foundryvtt/alpha/Data/pool/pool-file'
+      register: __verify_pool_read
+      changed_when: false
+      failed_when: false
+
+    - name: Verify | Assert alpha reads the content of the administrator
+      ansible.builtin.assert:
+        that:
+          - __verify_pool_read.rc == 0
+          - __verify_pool_read.stdout == 'uploaded by the administrator'
+        fail_msg: >-
+          alpha read Data/pool/pool-file: rc {{ __verify_pool_read.rc }},
+          {{ __verify_pool_read.stdout }} {{ __verify_pool_read.stderr }}
+        quiet: true
+
+    # Data/assets of alpha is a folder of the instance that holds the link;
+    # the running stub wrote its README.txt there, as the real server does on
+    # every start, and nothing reached the read-only pool
+    - name: Verify | Check the folders and files around the link below assets
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+        get_checksum: false
+      loop:
+        - '/var/lib/foundryvtt/alpha/Data/assets'
+        - '/var/lib/foundryvtt/alpha/Data/assets/README.txt'
+        - '/srv/foundryvtt-pool/README.txt'
+      register: __verify_assets
+
+    - name: Verify | Find the files of the pool
+      ansible.builtin.find:
+        paths: '/srv/foundryvtt-pool'
+        file_type: any
+        hidden: true
+      register: __verify_pool_files
+
+    - name: Verify | Assert the link below assets left the pool untouched
+      ansible.builtin.assert:
+        that:
+          - __verify_assets.results[0].stat.isdir | default(false)
+          - not __verify_assets.results[0].stat.islnk | default(false)
+          - __verify_assets.results[0].stat.pw_name == 'foundryvtt-alpha'
+          - __verify_assets.results[0].stat.mode == '0750'
+          - __verify_assets.results[1].stat.isreg | default(false)
+          - not __verify_assets.results[2].stat.exists
+          - __verify_pool_files.files | map(attribute='path') | list == ['/srv/foundryvtt-pool/pool-file']
+        fail_msg: >-
+          {{ __verify_assets.results | map(attribute='stat') | map('dict2items')
+             | map('selectattr', 'key', 'in', ['path', 'exists', 'isdir', 'islnk', 'pw_name', 'mode'])
+             | map('items2dict') | list | to_json }}
+          pool: {{ __verify_pool_files.files | map(attribute='path') | list | to_json }}
+        quiet: true
+
+    #
+    # Pending Restarts
+    #
+    # Every restart of the version change succeeded, so none is left
+    #
+
+    - name: Verify | Find pending restarts
+      ansible.builtin.find:
+        paths: '/opt/foundryvtt/.ansible-restart'
+        file_type: file
+      register: __verify_pending
+
+    - name: Verify | Assert no restart is pending
+      ansible.builtin.assert:
+        that:
+          - __verify_pending.matched == 0
+        fail_msg: "Pending restarts: {{ __verify_pending.files | map(attribute='path') | list | to_json }}"
+        quiet: true
+
+    #
+    # Administrator Password
+    #
+    # Python computes the hash independently of node; the password reaches it
+    # on stdin, as in the role.
+    #
+
+    - name: Verify | Compute the expected admin.txt
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_facts['python']['executable'] }}"
+          - '-c'
+          - >-
+            import hashlib, sys;
+            sys.stdout.write(hashlib.pbkdf2_hmac('sha512', sys.stdin.buffer.read(),
+            sys.argv[1].encode(), 1000, 64).hex())
+          - '{{ item.salt }}'
+        stdin: "{{ (foundryvtt_instances | selectattr('name', 'eq', item.name) | first).admin_password }}"
+        stdin_add_newline: false
+      loop: '{{ __verify_running }}'
+      loop_control:
+        label: '{{ item.name }}'
+      register: __verify_expected_hash
+      changed_when: false
+
+    - name: Verify | Read admin.txt
+      ansible.builtin.slurp:
+        src: '/var/lib/foundryvtt/{{ item.name }}/Config/admin.txt'
+      loop: '{{ __verify_running }}'
+      loop_control:
+        label: '{{ item.name }}'
+      register: __verify_admin
+
+    - name: Verify | Assert admin.txt holds the expected hash without a line break
+      ansible.builtin.assert:
+        that:
+          - item.0.content | b64decode == item.1.stdout
+          - item.1.stdout | length == 128
+        fail_msg: 'admin.txt of {{ item.0.item.name }} does not match the PBKDF2-SHA512 hash'
+        quiet: true
+      loop: '{{ __verify_admin.results | zip(__verify_expected_hash.results) | list }}'
+      loop_control:
+        label: '{{ item.0.item.name }}'
+
+    #
+    # Absent Instance
+    #
+
+    - name: Verify | Read the service of gamma
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt@gamma.service'
+      register: __verify_gamma
+
+    - name: Verify | Check the drop-in and the data of gamma
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - '/etc/systemd/system/foundryvtt@gamma.service.d/instance.conf'
+        - '/srv/foundryvtt-gamma/Config/options.json'
+        - '/srv/foundryvtt-gamma/Config/admin.txt'
+        - '/srv/foundryvtt-gamma/Data/stub-started'
+      register: __verify_gamma_paths
+
+    # prepare.yml wrote passwordSalt null, as Foundry Virtual Tabletop does
+    # without a salt; the role keeps it
+    - name: Verify | Read options.json of gamma
+      ansible.builtin.slurp:
+        src: '/srv/foundryvtt-gamma/Config/options.json'
+      register: __verify_gamma_options
+
+    - name: Verify | Assert options.json of gamma keeps passwordSalt null
+      ansible.builtin.assert:
+        that:
+          - "'passwordSalt' in __verify_gamma_json"
+          - __verify_gamma_json.passwordSalt is none
+        fail_msg: 'options.json of gamma: {{ __verify_gamma_json | to_json }}'
+        quiet: true
+      vars:
+        __verify_gamma_json: '{{ __verify_gamma_options.content | b64decode | from_json }}'
+
+    - name: Verify | Assert gamma is stopped and its data kept
+      ansible.builtin.assert:
+        that:
+          - __verify_gamma.status.ActiveState == 'inactive'
+          - __verify_gamma.status.UnitFileState == 'disabled'
+          - __verify_gamma_existing == __verify_gamma_paths.results[1:] | map(attribute='item') | list
+        fail_msg: >-
+          gamma: {{ __verify_gamma.status.ActiveState }} / {{ __verify_gamma.status.UnitFileState }},
+          existing paths {{ __verify_gamma_existing | to_json }}
+        quiet: true
+      vars:
+        __verify_gamma_existing: >-
+          {{ __verify_gamma_paths.results | selectattr('stat.exists') | map(attribute='item') | list }}
+
+    #
+    # Missing Release
+    #
+    # omega waits for its release: no user, no drop-in, no data directory
+    #
+
+    # getent exits with 2 for an unknown key
+    - name: Verify | Look up the user of omega
+      ansible.builtin.command:
+        argv:
+          - getent
+          - passwd
+          - 'foundryvtt-omega'
+      register: __verify_omega_user
+      changed_when: false
+      failed_when: __verify_omega_user.rc not in [0, 2]
+
+    - name: Verify | Check the drop-in and the data directory of omega
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - '/etc/systemd/system/foundryvtt@omega.service.d'
+        - '/var/lib/foundryvtt/omega'
+      register: __verify_omega_paths
+
+    - name: Verify | Assert omega was not set up
+      ansible.builtin.assert:
+        that:
+          - __verify_omega_user.rc == 2
+          - __verify_omega_paths.results | selectattr('stat.exists') | list | length == 0
+        fail_msg: >-
+          omega without release: user {{ __verify_omega_user.stdout | default('', true) or 'missing' }},
+          paths {{ __verify_omega_paths.results | selectattr('stat.exists') | map(attribute='item') | list | to_json }}
+        quiet: true
+
+    #
+    # Backup
+    #
+    # The timer runs. A run of the backup service mirrors Data of alpha and
+    # beta (gamma is absent, omega has no data directory): alpha runs and is
+    # stopped, copied and started again, beta is stopped before and stays
+    # stopped. A copy of alpha that cannot be written still starts alpha,
+    # goes on with beta and fails the service.
+    #
+
+    - name: Verify | Read the backup timer
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt-backup.timer'
+      register: __verify_backup_timer
+
+    - name: Verify | Check the backup script and directory
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - '/usr/local/bin/foundryvtt-backup'
+        - '/var/backups/foundryvtt'
+      register: __verify_backup_paths
+
+    - name: Verify | Assert the timer runs and the backup belongs to root
+      ansible.builtin.assert:
+        that:
+          - __verify_backup_timer.status.ActiveState == 'active'
+          - __verify_backup_timer.status.UnitFileState == 'enabled'
+          - __verify_backup_timer.status.TimersCalendar is search('OnCalendar=\\*-01-01 03:33:33')
+          - __verify_backup_paths.results[0].stat.pw_name == 'root'
+          - __verify_backup_paths.results[0].stat.mode == '0750'
+          - __verify_backup_paths.results[1].stat.isdir
+          - __verify_backup_paths.results[1].stat.pw_name == 'root'
+          - __verify_backup_paths.results[1].stat.mode == '0700'
+        fail_msg: >-
+          timer {{ __verify_backup_timer.status.ActiveState }} / {{ __verify_backup_timer.status.UnitFileState }}
+          ({{ __verify_backup_timer.status.TimersCalendar | default('') }}),
+          {{ __verify_backup_paths.results | map(attribute='stat') | map('dict2items')
+             | map('selectattr', 'key', 'in', ['path', 'pw_name', 'mode']) | map('items2dict') | list | to_json }}
+        quiet: true
+
+    - name: Verify | Create a world folder in alpha
+      ansible.builtin.file:
+        path: '/var/lib/foundryvtt/alpha/Data/worlds/molecule-world'
+        state: directory
+        owner: 'foundryvtt-alpha'
+        group: 'foundryvtt-alpha'
+        mode: '0750'
+
+    - name: Verify | Write a world file in alpha
+      ansible.builtin.copy:
+        content: '{"id": "molecule-world"}'
+        dest: '/var/lib/foundryvtt/alpha/Data/worlds/molecule-world/world.json'
+        owner: 'foundryvtt-alpha'
+        group: 'foundryvtt-alpha'
+        mode: '0640'
+
+    # An earlier copy of alpha: open to others, with a file gone from Data
+    - name: Verify | Create an earlier copy of alpha
+      ansible.builtin.file:
+        path: '/var/backups/foundryvtt/alpha/Data'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Verify | Write a stale file in the earlier copy of alpha
+      ansible.builtin.copy:
+        content: 'stale'
+        dest: '/var/backups/foundryvtt/alpha/Data/stale-file'
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Verify | Make the earlier copy of alpha readable for others
+      ansible.builtin.file:
+        path: '/var/backups/foundryvtt/alpha'
+        state: directory
+        mode: '0755'
+
+    - name: Verify | Stop beta before the backup
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt@beta.service'
+        state: stopped
+
+    - name: Verify | Read alpha before the backup
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt@alpha.service'
+      register: __verify_alpha_before_backup
+
+    - name: Verify | Run the backup
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - start
+          - 'foundryvtt-backup.service'
+      changed_when: true
+
+    - name: Verify | Read the instances after the backup
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt@{{ item }}.service'
+      loop:
+        - 'alpha'
+        - 'beta'
+      register: __verify_after_backup
+
+    - name: Verify | Check the copies
+      ansible.builtin.stat:
+        path: '/var/backups/foundryvtt/{{ item }}'
+        get_checksum: false
+      loop:
+        - 'alpha'
+        - 'alpha/Data/worlds/molecule-world/world.json'
+        - 'alpha/Data/stub-started'
+        - 'alpha/Data/shared-assets'
+        - 'alpha/Data/pool'
+        - 'alpha/Data/assets/shared'
+        - 'alpha/Data/stale-file'
+        - 'alpha/Config'
+        - 'beta'
+        - 'beta/Data/stub-started'
+        - 'beta/Data/beta-maps'
+        - 'gamma'
+        - 'omega'
+      register: __verify_copies
+
+    - name: Verify | Assert the backup copied Data and restarted only alpha
+      ansible.builtin.assert:
+        that:
+          # alpha was running: stopped, copied, started again
+          - __verify_after_backup.results[0].status.ActiveState == 'active'
+          - __verify_after_backup.results[0].status.MainPID != __verify_alpha_before_backup.status.MainPID
+          # beta was stopped and stays stopped
+          - __verify_after_backup.results[1].status.ActiveState == 'inactive'
+          - __verify_copy['alpha'].isdir
+          - __verify_copy['alpha'].pw_name == 'root'
+          - __verify_copy['alpha'].mode == '0700'
+          - __verify_copy['alpha/Data/worlds/molecule-world/world.json'].isreg
+          - __verify_copy['alpha/Data/worlds/molecule-world/world.json'].pw_name == 'foundryvtt-alpha'
+          - __verify_copy['alpha/Data/worlds/molecule-world/world.json'].mode == '0640'
+          - __verify_copy['alpha/Data/stub-started'].isreg
+          # The shared directories stay links, their content is not copied
+          - __verify_copy['alpha/Data/shared-assets'].islnk
+          - __verify_copy['alpha/Data/pool'].islnk
+          - __verify_copy['alpha/Data/assets/shared'].islnk
+          - not __verify_copy['alpha/Data/stale-file'].exists
+          - not __verify_copy['alpha/Config'].exists
+          - __verify_copy['beta'].mode == '0700'
+          - __verify_copy['beta/Data/stub-started'].isreg
+          - __verify_copy['beta/Data/beta-maps'].islnk
+          - not __verify_copy['gamma'].exists
+          - not __verify_copy['omega'].exists
+        fail_msg: >-
+          alpha {{ __verify_after_backup.results[0].status.ActiveState }}
+          (MainPID {{ __verify_alpha_before_backup.status.MainPID }} ->
+          {{ __verify_after_backup.results[0].status.MainPID }}),
+          beta {{ __verify_after_backup.results[1].status.ActiveState }},
+          copies {{ __verify_copy | dict2items | map(attribute='value') | map('dict2items')
+                    | map('selectattr', 'key', 'in', ['exists', 'path', 'pw_name', 'mode', 'islnk'])
+                    | map('items2dict') | list | to_json }}
+        quiet: true
+      vars:
+        __verify_copy: >-
+          {{ dict(__verify_copies.results | map(attribute='item')
+                  | zip(__verify_copies.results | map(attribute='stat'))) }}
+
+    - name: Verify | Write a file in beta after the first copy
+      ansible.builtin.copy:
+        content: 'second copy'
+        dest: '/var/lib/foundryvtt/beta/Data/second-copy'
+        owner: 'foundryvtt-beta'
+        group: 'foundryvtt-beta'
+        mode: '0640'
+
+    # A file in place of the directory of alpha: the copy of alpha fails
+    # after its stop
+    - name: Verify | Remove the copy of alpha
+      ansible.builtin.file:
+        path: '/var/backups/foundryvtt/alpha'
+        state: absent
+
+    - name: Verify | Block the copy of alpha with a file
+      ansible.builtin.copy:
+        content: ''
+        dest: '/var/backups/foundryvtt/alpha'
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Verify | Read alpha before the failing backup
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt@alpha.service'
+      register: __verify_alpha_before_failure
+
+    - name: Verify | Run the backup with a failing copy
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - start
+          - 'foundryvtt-backup.service'
+      register: __verify_failing_backup
+      changed_when: true
+      failed_when: __verify_failing_backup.rc == 0
+
+    - name: Verify | Read the backup service after the failure
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt-backup.service'
+      register: __verify_backup_service
+
+    - name: Verify | Read the instances after the failing backup
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt@{{ item }}.service'
+      loop:
+        - 'alpha'
+        - 'beta'
+      register: __verify_after_failure
+
+    - name: Verify | Check the second copy of beta
+      ansible.builtin.stat:
+        path: '/var/backups/foundryvtt/beta/Data/second-copy'
+        get_checksum: false
+      register: __verify_beta_second_copy
+
+    - name: Verify | Assert the failing copy restarted alpha, copied beta and failed the service
+      ansible.builtin.assert:
+        that:
+          - __verify_backup_service.status.ActiveState == 'failed'
+          - __verify_backup_service.status.Result == 'exit-code'
+          - __verify_after_failure.results[0].status.ActiveState == 'active'
+          - __verify_after_failure.results[0].status.MainPID != __verify_alpha_before_failure.status.MainPID
+          - __verify_after_failure.results[1].status.ActiveState == 'inactive'
+          - __verify_beta_second_copy.stat.exists
+        fail_msg: >-
+          backup {{ __verify_backup_service.status.ActiveState }} ({{ __verify_backup_service.status.Result }}),
+          alpha {{ __verify_after_failure.results[0].status.ActiveState }}
+          (MainPID {{ __verify_alpha_before_failure.status.MainPID }} ->
+          {{ __verify_after_failure.results[0].status.MainPID }}),
+          beta {{ __verify_after_failure.results[1].status.ActiveState }},
+          second copy of beta {{ 'present' if __verify_beta_second_copy.stat.exists else 'missing' }}
+        quiet: true
+
+    - name: Verify | Remove the file in place of the copy of alpha
+      ansible.builtin.file:
+        path: '/var/backups/foundryvtt/alpha'
+        state: absent
+
+    - name: Verify | Reset the failed backup service
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - reset-failed
+          - 'foundryvtt-backup.service'
+      changed_when: true
+
+    # The instance user owns its data directory: a link in place of Data
+    # must not be followed as the source of the copy
+    - name: Verify | Move the Data folder of beta aside
+      ansible.builtin.command:
+        argv:
+          - mv
+          - '/var/lib/foundryvtt/beta/Data'
+          - '/var/lib/foundryvtt/beta/Data.real'
+      changed_when: true
+
+    - name: Verify | Create a root-only directory as the target of the link
+      ansible.builtin.file:
+        path: '/srv/foundryvtt-link-target'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Verify | Put a file in the target of the link
+      ansible.builtin.copy:
+        content: 'root only'
+        dest: '/srv/foundryvtt-link-target/root-only'
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Verify | Link the Data folder of beta to the root-only directory
+      ansible.builtin.file:
+        src: '/srv/foundryvtt-link-target'
+        dest: '/var/lib/foundryvtt/beta/Data'
+        state: link
+        owner: 'foundryvtt-beta'
+        group: 'foundryvtt-beta'
+        follow: false
+
+    - name: Verify | Read alpha before the backup with a linked Data folder
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt@alpha.service'
+      register: __verify_alpha_before_link
+
+    - name: Verify | Run the backup with a linked Data folder
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - start
+          - 'foundryvtt-backup.service'
+      register: __verify_link_backup
+      changed_when: true
+      failed_when: __verify_link_backup.rc == 0
+
+    - name: Verify | Read the backup service after the linked Data folder
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt-backup.service'
+      register: __verify_link_service
+
+    - name: Verify | Read alpha after the backup with a linked Data folder
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt@alpha.service'
+      register: __verify_alpha_after_link
+
+    - name: Verify | Check the copy of beta for the root-only file
+      ansible.builtin.stat:
+        path: '/var/backups/foundryvtt/beta/Data/root-only'
+        get_checksum: false
+      register: __verify_link_copy
+
+    - name: Verify | Assert the linked Data folder failed the backup without a copy
+      ansible.builtin.assert:
+        that:
+          - __verify_link_service.status.ActiveState == 'failed'
+          - __verify_alpha_after_link.status.ActiveState == 'active'
+          - __verify_alpha_after_link.status.MainPID != __verify_alpha_before_link.status.MainPID
+          - not __verify_link_copy.stat.exists
+        fail_msg: >-
+          backup {{ __verify_link_service.status.ActiveState }},
+          alpha {{ __verify_alpha_after_link.status.ActiveState }},
+          root-only file {{ 'copied' if __verify_link_copy.stat.exists else 'not copied' }}
+        quiet: true
+
+    - name: Verify | Remove the link in place of the Data folder of beta
+      ansible.builtin.file:
+        path: '/var/lib/foundryvtt/beta/Data'
+        state: absent
+
+    - name: Verify | Move the Data folder of beta back
+      ansible.builtin.command:
+        argv:
+          - mv
+          - '/var/lib/foundryvtt/beta/Data.real'
+          - '/var/lib/foundryvtt/beta/Data'
+      changed_when: true
+
+    - name: Verify | Remove the target of the link
+      ansible.builtin.file:
+        path: '/srv/foundryvtt-link-target'
+        state: absent
+
+    - name: Verify | Reset the backup service after the linked Data folder
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - reset-failed
+          - 'foundryvtt-backup.service'
+      changed_when: true
+
+    - name: Verify | Start beta again
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt@beta.service'
+        state: started

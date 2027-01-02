@@ -1,0 +1,225 @@
+---
+# Installs Git, the service user, the directories and Forgejo: the release
+# downloaded by download.yml (binary method) or the package of the
+# distribution (package method, Arch Linux).
+
+- name: Install | Packages
+  ansible.builtin.package:
+    name: '{{ __forgejo_packages }}'
+    state: present
+  retries: 3
+  delay: 5
+
+#
+# Service user
+#
+
+# main.yml checked the user before any change; the packages above can
+# create users of their own (on Arch Linux git creates 'git'), so the
+# check runs again before the role creates or adopts the user
+- name: Install | Look up the service user after the packages
+  ansible.builtin.getent:
+    database: passwd
+    key: '{{ __forgejo_user }}'
+    fail_key: false
+
+- name: Install | Assert an existing service user belongs to Forgejo
+  ansible.builtin.assert:
+    that:
+      - __forgejo_passwd is none or __forgejo_passwd[4] == __forgejo_work_dir
+    fail_msg: >-
+      The user {{ __forgejo_user }} exists with the home directory
+      {{ __forgejo_passwd[4] | default('') }}, not {{ __forgejo_work_dir }}: it belongs to
+      something else (a package installed it). Set forgejo_user (and forgejo_group) to a
+      free name.
+    quiet: true
+  vars:
+    __forgejo_passwd: "{{ ansible_facts['getent_passwd'][__forgejo_user] | default(none) }}"
+
+- name: Install | Forgejo package
+  ansible.builtin.package:
+    name: '{{ __forgejo_package }}'
+    state: present
+  retries: 3
+  delay: 5
+  when: forgejo_install_method == 'package'
+  notify: Restart Forgejo
+
+# The package creates its user locked and expired (sysusers 'u!'); sshd
+# refuses an expired account ("Your account has expired"). Git over the
+# system SSH daemon needs the expiry removed. The password stays locked
+# (with UsePAM yes sshd does not check the lock for key logins) unless
+# forgejo_ssh_unlock_account replaces it with '*' for UsePAM no.
+- name: Install | Remove the expiry of the package user (system SSH daemon)
+  ansible.builtin.user:
+    name: '{{ __forgejo_user }}'
+    expires: -1
+  when:
+    - forgejo_install_method == 'package'
+    - forgejo_ssh_mode == 'openssh'
+
+# The user module compares password fields without their leading '!', so
+# it cannot turn the locked '!*' into '*'; usermod sets the field directly
+- name: Install | Read the password field of the package user
+  ansible.builtin.getent:
+    database: shadow
+    key: '{{ __forgejo_user }}'
+    fail_key: false
+  when:
+    - forgejo_install_method == 'package'
+    - forgejo_ssh_mode == 'openssh'
+    - forgejo_ssh_unlock_account | bool
+
+- name: Install | Unlock the package user with the password field '*'
+  ansible.builtin.command:
+    argv:
+      - usermod
+      - '--password'
+      - '*'
+      - '{{ __forgejo_user }}'
+  changed_when: true
+  when:
+    - forgejo_install_method == 'package'
+    - forgejo_ssh_mode == 'openssh'
+    - forgejo_ssh_unlock_account | bool
+    - (ansible_facts['getent_shadow'][__forgejo_user] | default([''], true))[0] != '*'
+
+- name: Install | Service group
+  ansible.builtin.group:
+    name: '{{ __forgejo_group }}'
+    system: true
+    state: present
+  when: forgejo_install_method == 'binary'
+
+# Git over SSH logs in as this user: a login shell and a password field
+# that is not locked ('*' accepts no password but leaves key logins
+# working, also with UsePAM no)
+- name: Install | Service user
+  ansible.builtin.user:
+    name: '{{ __forgejo_user }}'
+    group: '{{ __forgejo_group }}'
+    comment: 'Forgejo'
+    home: '{{ __forgejo_work_dir }}'
+    shell: '/bin/bash'
+    password: '*'
+    update_password: on_create  # pragma: allowlist secret
+    system: true
+    create_home: false
+    state: present
+  when: forgejo_install_method == 'binary'
+
+#
+# Directories
+#
+
+# `forgejo doctor check` requires the repository and log roots to exist,
+# Forgejo creates them only on first use
+- name: Install | Work directory and its data, repository, custom and log directories
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    owner: '{{ __forgejo_user }}'
+    group: '{{ __forgejo_group }}'
+    mode: "{{ __forgejo_work_dir_mode if item == __forgejo_work_dir else '0750' }}"
+  loop:
+    - '{{ __forgejo_work_dir }}'
+    - '{{ __forgejo_data_dir }}'
+    - '{{ __forgejo_data_dir }}/forgejo-repositories'
+    - '{{ __forgejo_custom_dir }}'
+    - '{{ __forgejo_work_dir }}/log'
+
+# authorized_keys of the file method; Forgejo writes it
+- name: Install | SSH directory of the service user
+  ansible.builtin.file:
+    path: '{{ __forgejo_ssh_dir }}'
+    state: directory
+    owner: '{{ __forgejo_user }}'
+    group: '{{ __forgejo_group }}'
+    mode: '0700'
+  when: forgejo_ssh_mode == 'openssh'
+
+- name: Install | Configuration and secrets directories
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    owner: root
+    group: '{{ __forgejo_group }}'
+    mode: '0750'
+  loop:
+    - '{{ __forgejo_config_dir }}'
+    - '{{ __forgejo_secrets_dir }}'
+
+#
+# Binary
+#
+
+# A check run has not downloaded the release when it is new to the host
+# (a fresh host or another forgejo_version); the copy then has no source
+- name: Install | Forgejo binary
+  ansible.builtin.copy:
+    src: '{{ __forgejo_release_dir }}/{{ __forgejo_release_file }}'
+    dest: '{{ __forgejo_binary }}'
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0755'
+  when:
+    - forgejo_install_method == 'binary'
+    - >-
+      not (ansible_check_mode
+           and (__forgejo_release_dir_result | default({}) is changed
+                or __forgejo_download | default({}) is changed))
+  notify: Restart Forgejo
+
+# Only the release the binary is a copy of stays; a downgrade or restore
+# downloads its release again
+- name: Install | Find the releases of other versions
+  ansible.builtin.find:
+    paths: '{{ __forgejo_release_dir }}'
+    patterns: 'forgejo-*'
+    excludes: '{{ __forgejo_release_file }}'
+  register: __forgejo_old_releases
+  when: forgejo_install_method == 'binary'
+
+- name: Install | Remove the releases of other versions
+  ansible.builtin.file:
+    path: '{{ item.path }}'
+    state: absent
+  loop: '{{ __forgejo_old_releases.files | default([]) }}'
+  loop_control:
+    label: '{{ item.path | basename }}'
+  when: forgejo_install_method == 'binary'
+
+#
+# SELinux
+#
+
+# sshd reads authorized_keys only from a directory of type ssh_home_t; the
+# policy labels .ssh below /home and /root, not below /var/lib
+- name: Install | Label the SSH directory for sshd (SELinux)
+  community.general.sefcontext:
+    target: '{{ __forgejo_ssh_dir | regex_escape }}(/.*)?'
+    setype: ssh_home_t
+    state: present
+  register: __forgejo_sefcontext
+  when:
+    - ansible_facts['os_family'] == 'RedHat'
+    - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
+    - forgejo_ssh_mode == 'openssh'
+    - forgejo_ssh_keys_method == 'file'
+
+- name: Install | Apply the SELinux label to the SSH directory
+  ansible.builtin.command:
+    argv:
+      - restorecon
+      - '-R'
+      - '-v'
+      - '{{ __forgejo_ssh_dir }}'
+  register: __forgejo_restorecon
+  changed_when: __forgejo_restorecon.stdout | length > 0
+  when:
+    - not ansible_check_mode
+    - ansible_facts['os_family'] == 'RedHat'
+    - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
+    - forgejo_ssh_mode == 'openssh'
+    - forgejo_ssh_keys_method == 'file'

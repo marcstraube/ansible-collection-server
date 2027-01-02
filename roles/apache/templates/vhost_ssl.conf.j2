@@ -29,7 +29,7 @@
     # Modern SSL configuration
     SSLProtocol {{ item.ssl_protocol | default(apache_ssl_protocol) }}
     SSLCipherSuite {{ item.ssl_cipher_suite | default(apache_ssl_cipher_suite) }}
-    SSLHonorCipherOrder {{ 'on' if (item.ssl_honor_cipher_order | default(apache_ssl_honor_cipher_order)) else 'off' }}
+    SSLHonorCipherOrder {{ 'on' if (item.ssl_honor_cipher_order | default(apache_ssl_honor_cipher_order)) | bool else 'off' }}
 
     # Security headers are set globally in security.conf
 

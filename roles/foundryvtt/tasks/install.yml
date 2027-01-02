@@ -1,0 +1,31 @@
+---
+- name: Install | Packages
+  ansible.builtin.package:
+    name: '{{ __foundryvtt_packages }}'
+    state: present
+  retries: 3
+  delay: 5
+
+- name: Install | Release root directory
+  ansible.builtin.file:
+    path: '{{ foundryvtt_install_root }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# Only versions without the marker: an unpacked version is never transferred
+# again, and its release file may be gone from the controller.
+- name: Install | Include release tasks
+  ansible.builtin.include_tasks:
+    file: release.yml
+    apply:
+      tags:
+        - foundryvtt
+        - foundryvtt:install
+  loop: '{{ __foundryvtt_versions | difference(__foundryvtt_unpacked_versions) }}'
+  loop_control:
+    loop_var: __foundryvtt_version
+  tags:
+    - foundryvtt
+    - foundryvtt:install

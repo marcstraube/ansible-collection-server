@@ -1,0 +1,135 @@
+#!/bin/bash
+{{ ansible_managed | comment }}
+#
+# Mirrors the Data folder of every present Foundry Virtual Tabletop instance
+# to {{ foundryvtt_backup_dir }}/<instance>/Data, one instance after another.
+# Foundry Virtual Tabletop keeps worlds and compendia in LevelDB databases,
+# which are only consistent on disk while the server is down:
+#
+#   - a running instance (foundryvtt@<instance>.service active) is stopped,
+#     copied and started again; the start also runs when the copy fails or
+#     the script is interrupted
+#   - an instance that does not run is copied as it is and stays stopped
+#   - an instance without a Data folder (never started) is skipped
+#
+# rsync -a --delete keeps owner, group and modes and copies links as links,
+# so a shared directory linked into Data is not copied. One mirror per
+# instance, no history; Config and Logs are not copied. The script exits
+# non-zero when any instance failed, after trying all of them.
+#
+# Usage: {{ __foundryvtt_backup_script | basename }} (run by {{ __foundryvtt_backup_service_name }})
+
+set -uo pipefail
+umask 077
+
+BACKUP_DIR={{ foundryvtt_backup_dir | quote }}
+
+# Name and data directory of every present instance
+NAMES=()
+DATA_DIRS=()
+{% for __foundryvtt_instance in __foundryvtt_present_instances %}
+NAMES+=({{ __foundryvtt_instance.name | quote }})
+DATA_DIRS+=({{ __foundryvtt_instance.data_dir | quote }})
+{% endfor %}
+
+# Unit this script stopped and has not started again yet
+STOPPED_UNIT=''
+
+start_stopped_unit() {
+    local unit="${STOPPED_UNIT}"
+    [ -n "${unit}" ] || return 0
+    echo "Starting ${unit}"
+    # Cleared only after the start: a signal in between starts it once more,
+    # which is harmless, instead of leaving it stopped
+    if ! systemctl start "${unit}"; then
+        STOPPED_UNIT=''
+        echo "ERROR: ${unit} did not start again, see journalctl -u ${unit}" >&2
+        return 1
+    fi
+    STOPPED_UNIT=''
+}
+
+# An interrupted run (systemctl stop of the backup, a signal) starts the
+# instance it stopped before it exits
+trap 'start_stopped_unit' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if ! command -v rsync >/dev/null 2>&1; then
+    echo 'ERROR: rsync is missing (installed with foundryvtt_backup_enabled)' >&2
+    exit 1
+fi
+
+mkdir -p -- "${BACKUP_DIR}"
+
+# One run at a time: a second one exits at once
+exec 9<"${BACKUP_DIR}"
+if ! flock -n 9; then
+    echo "ERROR: another foundryvtt-backup holds ${BACKUP_DIR}" >&2
+    exit 1
+fi
+
+backup_instance() {
+    local name="$1" data_dir="$2"
+    local unit="foundryvtt@${name}.service"
+    local src="${data_dir}/Data"
+    local dest="${BACKUP_DIR}/${name}"
+    local state rc=0
+
+    state="$(systemctl show --property=ActiveState --value "${unit}")" || state=''
+    case "${state}" in
+        active | activating | reloading)
+            echo "Stopping ${unit}"
+            STOPPED_UNIT="${unit}"
+            if ! systemctl stop "${unit}"; then
+                echo "ERROR: ${unit} did not stop, ${name} not copied" >&2
+                start_stopped_unit
+                return 1
+            fi
+            ;;
+        inactive | failed)
+            echo "${unit} is ${state}, copied without a stop"
+            ;;
+        *)
+            # deactivating, an unknown state or a failed query: its process
+            # may still run, so neither a consistent copy nor the link check
+            # below would hold
+            echo "ERROR: ${unit} is ${state:-unknown}, ${name} not copied" >&2
+            return 1
+            ;;
+    esac
+
+    # Checked with the instance stopped: nothing of its user runs then. The
+    # instance user owns the data directory, so Data may be a link, which
+    # rsync would follow as the source.
+    if [ -L "${src}" ] || { [ -e "${src}" ] && [ ! -d "${src}" ]; }; then
+        echo "ERROR: ${src} is not a directory, ${name} not copied" >&2
+        rc=1
+    elif [ ! -e "${src}" ]; then
+        echo "${src} does not exist yet (instance never started), ${name} skipped"
+    else
+        echo "Copying ${src} to ${dest}/Data"
+        if ! install -d -o root -g root -m 0700 "${dest}"; then
+            echo "ERROR: cannot create ${dest}, ${name} not copied" >&2
+            rc=1
+        elif ! rsync -a --delete "${src}/" "${dest}/Data/"; then
+            echo "ERROR: the copy of ${name} failed, ${dest}/Data may be incomplete" >&2
+            rc=1
+        fi
+    fi
+
+    start_stopped_unit || rc=1
+    return "${rc}"
+}
+
+FAILED=()
+for i in "${!NAMES[@]}"; do
+    backup_instance "${NAMES[i]}" "${DATA_DIRS[i]}" || FAILED+=("${NAMES[i]}")
+done
+
+if [ -n "${FAILED[*]}" ]; then
+    echo "ERROR: backup failed for: ${FAILED[*]}" >&2
+    exit 1
+fi
+
+echo "Backup completed: $(date)"

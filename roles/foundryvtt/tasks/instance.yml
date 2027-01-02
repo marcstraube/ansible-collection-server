@@ -1,0 +1,353 @@
+---
+# Configures one present instance whose release is unpacked. Input:
+# __foundryvtt_instance (entry of __foundryvtt_instance_list). Every change
+# records a pending restart before it is applied; service.yml restarts only
+# those instances.
+
+#
+# Data Directory
+#
+# Root creates the data directory itself, never follows a link there and
+# touches nothing below it: the instance user can change everything inside.
+# Its parent belongs to root, so the instance user cannot swap the
+# directory itself for a link. The checks run before the user exists, so a
+# rejected directory leaves nothing behind.
+#
+
+- name: Instance | Check the parent of the data directory
+  ansible.builtin.stat:
+    path: '{{ __foundryvtt_instance.data_dir | dirname }}'
+    follow: true
+    get_checksum: false
+    get_mime: false
+  register: __foundryvtt_parent_stat
+
+# Missing parents are created as root:root 0755, every level of them
+- name: Instance | Parent of the data directory
+  ansible.builtin.file:
+    path: '{{ __foundryvtt_instance.data_dir | dirname }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: not __foundryvtt_parent_stat.stat.exists
+
+# Writable by group or others, another user could replace the data
+# directory, unless the sticky bit (first digit of mode 1, 3, 5 or 7)
+# keeps entries to their owners
+- name: Instance | Assert the parent of the data directory belongs to root
+  ansible.builtin.assert:
+    that:
+      - not __foundryvtt_parent_stat.stat.exists
+        or (__foundryvtt_parent_stat.stat.isdir and __foundryvtt_parent_stat.stat.pw_name == 'root'
+            and (not (__foundryvtt_parent_stat.stat.wgrp or __foundryvtt_parent_stat.stat.woth)
+                 or __foundryvtt_parent_stat.stat.mode is match('[1357]...')))
+    fail_msg: >-
+      Instance {{ __foundryvtt_instance.name }}: the parent {{ __foundryvtt_instance.data_dir | dirname }}
+      of the data directory must be a directory that belongs to root and is not writable by group or
+      others without the sticky bit (got
+      {{ (__foundryvtt_parent_stat.stat.pw_name | default('?') ~ ' '
+          ~ __foundryvtt_parent_stat.stat.mode | default('?'))
+         if __foundryvtt_parent_stat.stat.isdir | default(false) else 'another file type' }}).
+    quiet: true
+
+- name: Instance | Check the data directory
+  ansible.builtin.stat:
+    path: '{{ __foundryvtt_instance.data_dir }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+  register: __foundryvtt_data_stat
+
+# Only a directory of root is taken over, and only an empty one: a
+# directory of the system (/etc/nginx) must never change its owner
+- name: Instance | Check the content of a data directory of root
+  ansible.builtin.find:
+    paths: '{{ __foundryvtt_instance.data_dir }}'
+    file_type: any
+    hidden: true
+  register: __foundryvtt_data_content
+  when:
+    - __foundryvtt_data_stat.stat.isdir | default(false)
+    - not __foundryvtt_data_stat.stat.islnk
+    - __foundryvtt_data_stat.stat.pw_name == 'root'
+
+- name: Instance | Assert a usable data directory
+  ansible.builtin.assert:
+    that:
+      - not __foundryvtt_data_stat.stat.exists
+        or (__foundryvtt_data_stat.stat.isdir and not __foundryvtt_data_stat.stat.islnk
+            and (__foundryvtt_data_stat.stat.pw_name == __foundryvtt_instance.user
+                 or (__foundryvtt_data_stat.stat.pw_name == 'root'
+                     and __foundryvtt_data_content.matched | default(1) == 0)))
+    fail_msg: >-
+      Instance {{ __foundryvtt_instance.name }}: data directory {{ __foundryvtt_instance.data_dir }}
+      must be a directory (not a link) that belongs to {{ __foundryvtt_instance.user }}, or an empty
+      one of root (got
+      {{ 'a link' if __foundryvtt_data_stat.stat.islnk | default(false) else
+         ('a non-empty directory of root' if __foundryvtt_data_stat.stat.pw_name | default('') == 'root'
+          else 'a directory of ' ~ __foundryvtt_data_stat.stat.pw_name | default('?'))
+         if __foundryvtt_data_stat.stat.isdir | default(false) else 'another file type' }}).
+    quiet: true
+
+#
+# User
+#
+
+- name: Instance | Group
+  ansible.builtin.group:
+    name: '{{ __foundryvtt_instance.user }}'
+    system: true
+    state: present
+  register: __foundryvtt_group_result
+
+# A fixed home: the service sets its working directory and XDG_DATA_HOME
+# to the data directory and needs no home, and a changed data_dir never
+# needs a usermod of a running user
+- name: Instance | System user
+  ansible.builtin.user:
+    name: '{{ __foundryvtt_instance.user }}'
+    group: '{{ __foundryvtt_instance.user }}'
+    home: '{{ __foundryvtt_user_home }}'
+    create_home: false
+    shell: '{{ __foundryvtt_nologin_shell }}'
+    system: true
+    state: present
+  register: __foundryvtt_user_result
+  # Check mode does not create the group, and the user module refuses a
+  # group that does not exist
+  when: not (ansible_check_mode and __foundryvtt_group_result is changed)
+
+# Check mode creates neither group nor user, and the helper may not be on
+# the host yet; the tasks that need them are skipped then
+- name: Instance | Record a pending user in check mode
+  ansible.builtin.set_fact:
+    __foundryvtt_instance_pending: >-
+      {{ ansible_check_mode
+         and (__foundryvtt_group_result is changed or __foundryvtt_user_result is changed
+              or __foundryvtt_helper_result is changed) }}
+
+# Foundry Virtual Tabletop creates Data, Logs and Backups itself
+- name: Instance | Data directory
+  ansible.builtin.file:
+    path: '{{ __foundryvtt_instance.data_dir }}'
+    state: directory
+    follow: false
+    owner: '{{ __foundryvtt_instance.user }}'
+    group: '{{ __foundryvtt_instance.user }}'
+    mode: '0750'
+  when: not __foundryvtt_instance_pending | bool
+
+#
+# Pending Restart
+#
+# A file per instance in a root-owned directory outside the data
+# directories, written before the changes are applied: a run that fails in
+# between or ends before the restart leaves it, and the next run restarts
+# the instance. service.yml removes it once the instance listens again. The
+# changes are found first (drop-in in check mode, helper with check), a
+# mode fix alone is no reason to restart.
+#
+
+- name: Instance | Drop-in directory
+  ansible.builtin.file:
+    path: "{{ __foundryvtt_dropin_dir | replace('{name}', __foundryvtt_instance.name) }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  register: __foundryvtt_dropin_dir_result
+
+# Check mode does not create the directory the template writes into
+- name: Instance | Check the drop-in for changes
+  ansible.builtin.template:
+    src: instance.conf.j2
+    dest: "{{ __foundryvtt_dropin_dir | replace('{name}', __foundryvtt_instance.name) }}/{{ __foundryvtt_dropin_file }}"
+    owner: root
+    group: root
+    mode: '0644'
+  check_mode: true
+  diff: false
+  register: __foundryvtt_dropin_preview
+  when: not (ansible_check_mode and __foundryvtt_dropin_dir_result is changed)
+
+# The salt the hash needs: passwordSalt of options.json after the merge,
+# reported by the helper (null without a salt)
+- name: Instance | Read the salt of options.json
+  ansible.builtin.include_tasks:
+    file: helper.yml
+    apply:
+      tags:
+        - foundryvtt
+        - foundryvtt:configure
+  vars:
+    __foundryvtt_helper_mode: 'read'
+  tags:
+    - foundryvtt
+    - foundryvtt:configure
+  when: not __foundryvtt_instance_pending | bool
+
+# The output of the last helper run belongs to another instance when the
+# helper was skipped
+- name: Instance | Record the salt of options.json
+  ansible.builtin.set_fact:
+    __foundryvtt_salt: >-
+      {{ __foundryvtt_helper_output.salt | default(none)
+         if not __foundryvtt_instance_pending | bool else __foundryvtt_instance.options.passwordSalt | default(none) }}
+
+#
+# Administrator Password
+#
+# Config/admin.txt holds the hex PBKDF2-SHA512 hash of the administrator
+# password (1000 iterations, 64 bytes) with the salt Foundry Virtual
+# Tabletop uses: passwordSalt from options.json, else its built-in salt.
+# The helper reports the salt, so root never reads a file of the instance.
+# node computes the hash as root; the password reaches it on stdin, never
+# on a command line, and no process of the instance user ever sees it. The
+# helper writes admin.txt only while options.json holds the same salt.
+#
+
+- name: Instance | Compute the administrator password hash
+  ansible.builtin.command:
+    argv:
+      - '{{ foundryvtt_node_binary }}'
+      - '-e'
+      - >-
+        const c = require('node:crypto'); const d = [];
+        process.stdin.on('data', (x) => d.push(x)).on('end', () => process.stdout.write(
+        c.pbkdf2Sync(Buffer.concat(d).toString('utf8'), process.env.FOUNDRYVTT_SALT, 1000, 64, 'sha512')
+        .toString('hex')));
+    chdir: '/'
+    stdin: '{{ foundryvtt_instances[__foundryvtt_instance.index].admin_password }}'
+    stdin_add_newline: false
+  environment:
+    FOUNDRYVTT_SALT: '{{ __foundryvtt_salt or __foundryvtt_default_salt }}'
+  register: __foundryvtt_admin_hash
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Instance | Check options.json and admin.txt for changes
+  ansible.builtin.include_tasks:
+    file: helper.yml
+    apply:
+      tags:
+        - foundryvtt
+        - foundryvtt:configure
+  vars:
+    __foundryvtt_helper_mode: 'check'
+  tags:
+    - foundryvtt
+    - foundryvtt:configure
+  when: not __foundryvtt_instance_pending | bool
+
+# The output of the last helper run belongs to another instance when the
+# helper was skipped
+- name: Instance | Record the changes of the helper
+  ansible.builtin.set_fact:
+    __foundryvtt_helper_preview: >-
+      {{ __foundryvtt_helper_output | default({}) if not __foundryvtt_instance_pending | bool else {} }}
+
+- name: Instance | Record a change for the restart
+  ansible.builtin.set_fact:
+    __foundryvtt_restart: >-
+      {{ __foundryvtt_restart
+         + ([__foundryvtt_instance.name]
+            if __foundryvtt_unit_result is changed
+               or __foundryvtt_dropin_dir_result is changed
+               or __foundryvtt_dropin_preview is changed
+               or __foundryvtt_helper_preview.options_changed | default(false)
+               or __foundryvtt_helper_preview.admin_changed | default(false) else []) }}
+
+# Check mode may lack the directory; the run above remembers the restart
+- name: Instance | Record a pending restart
+  ansible.builtin.copy:
+    content: ''
+    dest: '{{ __foundryvtt_restart_dir }}/{{ __foundryvtt_instance.name }}'
+    owner: root
+    group: root
+    mode: '0600'
+    force: false
+  when:
+    - __foundryvtt_instance.name in __foundryvtt_restart
+    - not ansible_check_mode
+
+#
+# Apply the Changes
+#
+
+- name: Instance | Deploy the drop-in
+  ansible.builtin.template:
+    src: instance.conf.j2
+    dest: "{{ __foundryvtt_dropin_dir | replace('{name}', __foundryvtt_instance.name) }}/{{ __foundryvtt_dropin_file }}"
+    owner: root
+    group: root
+    mode: '0644'
+  when: not (ansible_check_mode and __foundryvtt_dropin_dir_result is changed)
+
+# Foundry Virtual Tabletop writes options.json itself (setup screen). The
+# role sets only its own keys and keeps all others, passwordSalt too when
+# password_salt is not set; the helper writes the file only when a value
+# differs, so the formatting of the application never causes a change.
+- name: Instance | Configure options.json and admin.txt
+  ansible.builtin.include_tasks:
+    file: helper.yml
+    apply:
+      tags:
+        - foundryvtt
+        - foundryvtt:configure
+  vars:
+    __foundryvtt_helper_mode: 'write'
+  tags:
+    - foundryvtt
+    - foundryvtt:configure
+  when:
+    - not ansible_check_mode
+    - __foundryvtt_helper_preview.values() | select('sameas', true) | list | length > 0
+
+# service.yml counts the instance as configured
+- name: Instance | Record the configured instance
+  ansible.builtin.set_fact:
+    __foundryvtt_applied: '{{ __foundryvtt_applied + [__foundryvtt_instance.name] }}'
+
+#
+# Shared Directories
+#
+# Data/<name> links to each shared directory. The helper makes the links as
+# the instance user, so root never follows or plants a link in a directory
+# the instance user controls; it creates Data when Foundry Virtual Tabletop
+# has not started yet and the missing folders on the way to a link (name
+# may be a path such as assets/shared), replaces a link with another target
+# and reports a path in the way (also a link or file in place of a folder on
+# the way) or a shared directory the instance user cannot read. Those
+# fail the run after the services (main.yml); the helper moves and deletes
+# nothing. A link changes nothing the running service holds, so no restart.
+#
+
+- name: Instance | Link the shared directories
+  ansible.builtin.include_tasks:
+    file: helper.yml
+    apply:
+      tags:
+        - foundryvtt
+        - foundryvtt:configure
+  vars:
+    __foundryvtt_helper_mode: 'links'
+  tags:
+    - foundryvtt
+    - foundryvtt:configure
+  when:
+    - not __foundryvtt_instance_pending | bool
+    - __foundryvtt_instance.shared_dirs | length > 0
+
+# The output of the last helper run belongs to another instance when the
+# helper was skipped
+- name: Instance | Record the problems of the shared directories
+  ansible.builtin.set_fact:
+    __foundryvtt_shared_errors: >-
+      {{ __foundryvtt_shared_errors
+         + (__foundryvtt_helper_output.conflicts | default([])
+            | map('regex_replace', '^', 'Instance ' ~ __foundryvtt_instance.name ~ ': ') | list) }}
+  when:
+    - not __foundryvtt_instance_pending | bool
+    - __foundryvtt_instance.shared_dirs | length > 0

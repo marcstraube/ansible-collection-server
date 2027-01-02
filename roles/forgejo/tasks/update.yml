@@ -1,0 +1,379 @@
+---
+# Runs after the backup tasks and before the install tasks: reads the
+# installed version, refuses downgrades, and on a version change flushes
+# the queues of the running instance, stops the service and takes a
+# pre-update backup set with the backup script. A backup set named in
+# forgejo_update_restore is restored here as well. The install tasks then
+# replace the binary, and service.yml starts Forgejo, waits for it and runs
+# the doctor checks.
+
+#
+# Installed version
+#
+
+- name: Update | Check for the Forgejo binary
+  ansible.builtin.stat:
+    path: '{{ __forgejo_binary }}'
+  register: __forgejo_binary_stat
+
+# 'forgejo version 15.0.12+gitea-1.22.0 built with ...'; --version reads
+# no configuration
+- name: Update | Read the installed version
+  ansible.builtin.command:
+    argv:
+      - '{{ __forgejo_binary }}'
+      - '--version'
+  register: __forgejo_version_output
+  changed_when: false
+  check_mode: false
+  when: __forgejo_binary_stat.stat.exists
+
+- name: Update | Set version facts
+  ansible.builtin.set_fact:
+    __forgejo_installed_version: '{{ __forgejo_installed }}'
+    # The package method follows the package; only the binary method
+    # changes the version itself
+    __forgejo_target_version: >-
+      {{ forgejo_version if forgejo_install_method == 'binary' else __forgejo_installed }}
+    __forgejo_version_changed: >-
+      {{ forgejo_install_method == 'binary' and __forgejo_installed | length > 0
+         and __forgejo_installed != forgejo_version }}
+    __forgejo_downgrade: >-
+      {{ forgejo_install_method == 'binary' and __forgejo_installed | length > 0
+         and __forgejo_installed is version(forgejo_version, '>') }}
+  vars:
+    __forgejo_installed: >-
+      {{ __forgejo_version_output.stdout | default('')
+         | regex_search('[Vv]ersion ([0-9]+\.[0-9]+\.[0-9]+)', '\1') | default([''], true) | first }}
+
+#
+# Backup sets and guards
+#
+
+# A set is complete once its VERSION file exists (the script writes it
+# last and only then renames the set to its name); unfinished sets keep a
+# hidden .partial- name
+- name: Update | List the complete backup sets
+  ansible.builtin.find:
+    paths: '{{ forgejo_backup_dir }}'
+    file_type: file
+    patterns: 'VERSION'
+    recurse: true
+    depth: 2
+  register: __forgejo_backup_versions
+  failed_when: false
+
+- name: Update | Set the backup sets fact
+  ansible.builtin.set_fact:
+    __forgejo_backup_sets: >-
+      {{ __forgejo_backup_versions.files | default([]) | map(attribute='path') | map('dirname')
+         | map('basename') | select('match', __forgejo_set_pattern) | sort }}
+
+- name: Update | Refuse a downgrade without a backup set to restore
+  ansible.builtin.assert:
+    that:
+      - not __forgejo_downgrade | bool or forgejo_update_restore | length > 0
+    fail_msg: |
+      Refusing to downgrade Forgejo from {{ __forgejo_installed_version }} to
+      {{ forgejo_version }}: Forgejo refuses to start on a database migrated
+      by a newer release.
+
+      Restore the backup set taken before the upgrade by passing
+      forgejo_update_restore with its name together with the lower version.
+      Backup sets in {{ forgejo_backup_dir }}:
+      {% for set in __forgejo_backup_sets %}
+        - {{ set }}
+      {% else %}
+        (none)
+      {% endfor %}
+
+# Both kinds of sets restore: the pre-update set
+# forgejo-<version>-<timestamp> and the scheduled set
+# forgejo-scheduled-<version>-<timestamp>.
+- name: Update | Validate the backup set to restore
+  ansible.builtin.assert:
+    that:
+      - forgejo_update_restore in __forgejo_backup_sets
+      - forgejo_update_restore | regex_replace(__forgejo_set_pattern, '\\1') == __forgejo_target_version
+    fail_msg: |
+      forgejo_update_restore '{{ forgejo_update_restore }}' is not a complete
+      backup set in {{ forgejo_backup_dir }}, or its version does not match
+      the Forgejo version {{ __forgejo_target_version | default('(not installed)', true) }}.
+      A set restores the data of the version in its name; with the binary
+      method pin that version (and its checksum) alongside.
+      Complete backup sets:
+      {% for set in __forgejo_backup_sets %}
+        - {{ set }}
+      {% else %}
+        (none)
+      {% endfor %}
+  when: forgejo_update_restore | length > 0
+
+# Before anything stops or is removed: the files the restore reads. The
+# SQLite database travels inside data.tar.gz.
+- name: Update | Check the files of the backup set to restore
+  ansible.builtin.stat:
+    path: '{{ forgejo_backup_dir }}/{{ forgejo_update_restore }}/{{ item }}'
+    get_checksum: false
+  loop: >-
+    {{ ['VERSION', 'data.tar.gz']
+       + (['db.dump'] if forgejo_db_type == 'postgresql' else [])
+       + (['db.sql'] if forgejo_db_type == 'mariadb' else []) }}
+  register: __forgejo_restore_files
+  when: forgejo_update_restore | length > 0
+
+- name: Update | Look for the SQLite database in the backup set
+  ansible.builtin.command:
+    argv:
+      - tar
+      - -tzf
+      - '{{ forgejo_backup_dir }}/{{ forgejo_update_restore }}/data.tar.gz'
+      - data/forgejo.db
+  register: __forgejo_restore_sqlite
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - forgejo_update_restore | length > 0
+    - forgejo_db_type == 'sqlite'
+    - __forgejo_restore_files.results | selectattr('item', 'equalto', 'data.tar.gz')
+      | map(attribute='stat.exists') | first
+
+- name: Update | Assert the backup set to restore is complete
+  ansible.builtin.assert:
+    that:
+      - __forgejo_missing | length == 0
+    fail_msg: >-
+      Backup set {{ forgejo_update_restore }} lacks
+      {{ __forgejo_missing | join(', ') }}; nothing was changed. Restore
+      another set.
+    quiet: true
+  vars:
+    __forgejo_missing: >-
+      {{ __forgejo_restore_files.results | rejectattr('stat.exists') | map(attribute='item') | list
+         + (['data/forgejo.db in data.tar.gz']
+            if forgejo_db_type == 'sqlite' and __forgejo_restore_sqlite.rc | default(1) != 0
+               and 'data.tar.gz' not in (__forgejo_restore_files.results | rejectattr('stat.exists')
+                                         | map(attribute='item'))
+            else []) }}
+  when: forgejo_update_restore | length > 0
+
+# Without forgejo_backup_enabled an update has no set to go back to
+- name: Update | Warn about a version change without a pre-update set
+  ansible.builtin.debug:
+    msg: >-
+      forgejo_backup_enabled is false: the update from
+      {{ __forgejo_installed_version }} to {{ forgejo_version }} runs without
+      a pre-update backup set. Forgejo migrates the database on start and
+      cannot go back to {{ __forgejo_installed_version }} without one.
+  when:
+    - __forgejo_version_changed | bool
+    - not forgejo_backup_enabled | bool
+
+#
+# Stop and back up before a version change or a restore
+#
+
+# The marker keeps scheduled sets from starting until this run reaches the
+# service tasks (service.yml removes it after the health check) or the
+# host reboots (/run). A running scheduled set finishes first: it
+# would start Forgejo again on its exit. A failure in the block starts
+# Forgejo again if it ran and leaves the installed version untouched.
+- name: Update | Stop Forgejo and take the pre-update backup set
+  when: __forgejo_version_changed | bool or forgejo_update_restore | length > 0
+  block:
+    - name: Update | Mark the update in progress for the backup script
+      ansible.builtin.copy:
+        content: "{{ forgejo_update_restore if forgejo_update_restore | length > 0 else forgejo_version }}\n"
+        dest: '{{ __forgejo_update_marker }}'
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Update | Wait for a running backup set to finish
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - '{{ __forgejo_backup_service_name }}'
+      register: __forgejo_backup_active
+      until: __forgejo_backup_active.stdout not in ['active', 'activating', 'deactivating']
+      retries: 360
+      delay: 10
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Update | Read the state of Forgejo
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=LoadState,ActiveState
+          - '{{ __forgejo_service_name }}'
+      register: __forgejo_unit_state
+      changed_when: false
+      check_mode: false
+
+    # Queued items may not be readable by the next release
+    - name: Update | Flush the queues of the running instance
+      ansible.builtin.command:
+        argv: "{{ __forgejo_cli + ['manager', 'flush-queues', '--timeout', forgejo_update_flush_timeout] }}"
+      changed_when: true
+      when:
+        - __forgejo_version_changed | bool
+        - "'ActiveState=active' in __forgejo_unit_state.stdout_lines"
+
+    # Also a unit in its restart loop (activating) stops here
+    - name: Update | Stop Forgejo before the version change
+      ansible.builtin.systemd_service:
+        name: '{{ __forgejo_service_name }}'
+        state: stopped
+      when: "'LoadState=loaded' in __forgejo_unit_state.stdout_lines"
+
+    # The script writes forgejo-<installed version>-<timestamp> with the
+    # service stopped above, keeps the newest forgejo_backup_update_keep
+    # pre-update sets and never removes the set named for a restore.
+    - name: Update | Take the pre-update backup set
+      ansible.builtin.command:
+        argv: >-
+          {{ [__forgejo_backup_script, 'update']
+             + ([forgejo_update_restore] if forgejo_update_restore | length > 0 else []) }}
+      changed_when: true
+      when:
+        - forgejo_backup_enabled | bool
+        - __forgejo_installed_version | length > 0
+
+  rescue:
+    - name: Update | Start Forgejo again after the failure
+      ansible.builtin.systemd_service:
+        name: '{{ __forgejo_service_name }}'
+        state: started
+      when:
+        - __forgejo_unit_state is defined
+        - __forgejo_unit_state.stdout_lines | default([])
+          | select('match', '^ActiveState=(active|activating|reloading)$') | list | length > 0
+
+    - name: Update | Remove the update marker after the failure
+      ansible.builtin.file:
+        path: '{{ __forgejo_update_marker }}'
+        state: absent
+
+    - name: Update | Fail with the reason
+      ansible.builtin.fail:
+        msg: >-
+          '{{ ansible_failed_task.name | default('') }}' failed before
+          {{ 'the restore' if forgejo_update_restore | length > 0 else 'the update to ' ~ forgejo_version }}:
+          {{ ansible_failed_result.msg | default('') }}
+          {{ ansible_failed_result.stderr | default('') }}
+          Forgejo {{ __forgejo_installed_version }} stays installed with its data
+          and was started again if it ran.
+
+#
+# Restore
+#
+
+- name: Update | Restore a backup set
+  when: forgejo_update_restore | length > 0
+  vars:
+    __forgejo_restore_dir: '{{ forgejo_backup_dir }}/{{ forgejo_update_restore }}'
+  block:
+    # The set holds no ~/.ssh: an authorized_keys file of the replaced data
+    # would disagree with the restored keys (and keys unknown to the
+    # database stop Forgejo on start). Without the file Forgejo writes it
+    # from the database on start.
+    - name: Update | Remove authorized_keys before the restore
+      ansible.builtin.file:
+        path: '{{ __forgejo_ssh_dir }}/authorized_keys'
+        state: absent
+      when:
+        - forgejo_ssh_mode == 'openssh'
+        - forgejo_ssh_keys_method == 'file'
+
+    - name: Update | Remove the data and custom directories before the restore
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: absent
+      loop:
+        - '{{ __forgejo_data_dir }}'
+        - '{{ __forgejo_custom_dir }}'
+
+    # Entries are relative to the work directory and keep their owners
+    - name: Update | Restore the data and custom directories
+      ansible.builtin.unarchive:
+        src: '{{ __forgejo_restore_dir }}/data.tar.gz'
+        dest: '{{ __forgejo_work_dir }}'
+        remote_src: true
+
+    # The database is recreated rather than restored in place: pg_restore
+    # --clean only drops objects contained in the dump, tables of newer
+    # migrations would survive.
+    - name: Update | Drop the PostgreSQL database before the restore
+      community.postgresql.postgresql_db:
+        name: '{{ forgejo_db_name }}'
+        login_unix_socket: '{{ __forgejo_pg_socket_dir | default(omit, true) }}'
+        login_port: '{{ __forgejo_db_port | int }}'
+        state: absent
+      become: true
+      become_user: postgres
+      when: forgejo_db_type == 'postgresql'
+
+    - name: Update | Recreate the PostgreSQL database
+      community.postgresql.postgresql_db:
+        name: '{{ forgejo_db_name }}'
+        login_unix_socket: '{{ __forgejo_pg_socket_dir | default(omit, true) }}'
+        login_port: '{{ __forgejo_db_port | int }}'
+        owner: '{{ forgejo_db_user }}'
+        encoding: UTF8
+        template: template0
+        state: present
+      become: true
+      become_user: postgres
+      when: forgejo_db_type == 'postgresql'
+
+    - name: Update | Restore the PostgreSQL database
+      ansible.builtin.shell:
+        cmd: >-
+          runuser -u postgres -- pg_restore -p {{ __forgejo_db_port }}
+          {{ ('-h ' ~ (__forgejo_pg_socket_dir | quote)) if __forgejo_pg_socket_dir | length > 0 else '' }}
+          -d {{ forgejo_db_name | quote }} < {{ (__forgejo_restore_dir ~ '/db.dump') | quote }}
+      changed_when: true
+      when: forgejo_db_type == 'postgresql'
+
+    - name: Update | Drop the MariaDB database before the restore
+      ansible.mariadb.mariadb_db:
+        name: '{{ forgejo_db_name }}'
+        login_unix_socket: '{{ __forgejo_mariadb_db_socket or __forgejo_mariadb_socket }}'
+        state: absent
+      when: forgejo_db_type == 'mariadb'
+
+    - name: Update | Recreate the MariaDB database
+      ansible.mariadb.mariadb_db:
+        name: '{{ forgejo_db_name }}'
+        encoding: utf8mb4
+        collation: utf8mb4_bin
+        login_unix_socket: '{{ __forgejo_mariadb_db_socket or __forgejo_mariadb_socket }}'
+        state: present
+      when: forgejo_db_type == 'mariadb'
+
+    - name: Update | Restore the MariaDB database
+      ansible.mariadb.mariadb_db:
+        name: '{{ forgejo_db_name }}'
+        target: '{{ __forgejo_restore_dir }}/db.sql'
+        login_unix_socket: '{{ __forgejo_mariadb_db_socket or __forgejo_mariadb_socket }}'
+        state: import
+      when: forgejo_db_type == 'mariadb'
+
+    # The runners of the set are the ones in its database; every runner
+    # registers again
+    - name: Update | Forget the registered runners
+      ansible.builtin.file:
+        path: '{{ __forgejo_runners_state_dir }}'
+        state: absent
+
+    - name: Update | Remind to unset forgejo_update_restore
+      ansible.builtin.debug:
+        msg: >-
+          Backup set {{ forgejo_update_restore }} restored. Do not pass
+          forgejo_update_restore again, otherwise the next run restores it
+          again.

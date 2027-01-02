@@ -1,0 +1,818 @@
+---
+# Pending restart: a run that changed beta but ended before its restart
+# (a failure, a tag selection without foundryvtt:service) left the file of
+# the pending restart. While another process holds the port of beta, the
+# restart fails and the file stays; once the port is free, the next run
+# restarts beta, although nothing changes now, and removes the file.
+#
+# Validation: every invalid setting must fail the run with its own message
+# before any change; a release file of another version is removed again.
+# The state of the running services is recorded first and must survive the
+# failed runs.
+#
+# Version change: alpha moves from 14.360 to 14.371 and gamma is removed.
+# Only alpha restarts, beta keeps running untouched (verify.yml compares the
+# recorded state), 14.360 is removed and the data of gamma stays.
+- name: Side Effect — Pending restart
+  hosts: all
+  gather_facts: true
+
+  vars_files:
+    - vars/converge.yml
+
+  vars:
+    __side_effect_marker: '/opt/foundryvtt/.ansible-restart/beta'
+
+  tasks:
+    # beta frees its port for another process, which then holds it
+    - name: Side Effect | Stop beta
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt@beta.service'
+        state: stopped
+
+    - name: Side Effect | Hold the port of beta with another process
+      ansible.builtin.command:
+        argv:
+          - 'systemd-run'
+          - '--unit=molecule-port-holder'
+          - "{{ ansible_facts['python']['executable'] }}"
+          - '-m'
+          - 'http.server'
+          - '30001'
+      changed_when: true
+
+    - name: Side Effect | Wait for the other process on the port of beta
+      ansible.builtin.wait_for:
+        port: 30001
+        timeout: 30
+
+    - name: Side Effect | Leave a pending restart of beta
+      ansible.builtin.copy:
+        content: ''
+        dest: '{{ __side_effect_marker }}'
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Side Effect | Run the role while another process holds the port
+      block:
+        - name: Side Effect | Include foundryvtt role with a held port  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+      rescue:
+        - name: Side Effect | Record the failure with the held port
+          ansible.builtin.set_fact:
+            __side_effect_port_failure: '{{ ansible_failed_result | to_json }}'
+
+    - name: Side Effect | Check the pending restart after the failure
+      ansible.builtin.stat:
+        path: '{{ __side_effect_marker }}'
+      register: __side_effect_marker_failed
+
+    - name: Side Effect | Assert the held port failed the run and kept the pending restart
+      ansible.builtin.assert:
+        that:
+          - "'its port is held by another process' in __side_effect_port_failure | default('')"
+          - __side_effect_marker_failed.stat.exists
+        fail_msg: >-
+          Held port: {{ __side_effect_port_failure | default('the run did not fail') }},
+          pending restart {{ 'kept' if __side_effect_marker_failed.stat.exists else 'removed' }}
+        quiet: true
+
+    - name: Side Effect | Release the port of beta
+      ansible.builtin.systemd_service:
+        name: 'molecule-port-holder.service'
+        state: stopped
+
+    # The pending restart alone restarts beta, nothing else changed
+    - name: Side Effect | Include foundryvtt role with a pending restart  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+
+    - name: Side Effect | Read beta after the pending restart
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt@beta.service'
+      register: __side_effect_beta_after
+
+    - name: Side Effect | Check the pending restart after the second run
+      ansible.builtin.stat:
+        path: '{{ __side_effect_marker }}'
+      register: __side_effect_marker_done
+
+    - name: Side Effect | Assert beta runs again and the pending restart is gone
+      ansible.builtin.assert:
+        that:
+          - __side_effect_beta_after.status.ActiveState == 'active'
+          - not __side_effect_marker_done.stat.exists
+        fail_msg: >-
+          beta {{ __side_effect_beta_after.status.ActiveState }}, pending restart
+          {{ 'left' if __side_effect_marker_done.stat.exists else 'removed' }}
+        quiet: true
+
+- name: Side Effect — Validation
+  hosts: all
+  gather_facts: true
+
+  vars_files:
+    - vars/converge.yml
+
+  vars:
+    __side_effect_state_file: '/root/molecule-foundryvtt-before.json'
+    # A valid instance with the release of another version
+    __side_effect_valid:
+      name: 'case'
+      version: '14.371'
+      port: 31000
+      admin_password: 'case-secret'
+    __side_effect_cases:
+      # YAML reads an unquoted 14.360 as the number 14.36
+      - key: 'version_float'
+        expect: 'version must be a quoted release version'
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: 14.36
+              port: 31000
+              admin_password: 'case-secret'
+      - key: 'name'
+        expect: 'name must match'
+        vars:
+          foundryvtt_instances:
+            - name: 'Case One'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+      - key: 'port_privileged'
+        expect: 'port must be 1024-65535'
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 80
+              admin_password: 'case-secret'
+      - key: 'password_missing'
+        expect: 'needs admin_password'
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+      - key: 'unknown_key'
+        expect: 'has unknown keys: admin_pasword'
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_pasword: 'case-secret'
+      - key: 'reserved_option'
+        expect: 'options must not set port'
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+              options:
+                port: 31001
+      # Unit and user names must not exist twice
+      - key: 'name_duplicate'
+        expect: 'names must be unique (used more than once: case)'
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+            - name: 'case'
+              version: '14.371'
+              port: 31001
+              state: 'absent'
+      - key: 'port_duplicate'
+        expect: 'ports must be unique among the present instances (used more than once: 31000)'
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+            - name: 'case2'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+      - key: 'data_overlap'
+        expect: 'is or contains the data directory of another present instance (/srv/case/inner)'
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+              data_dir: '/srv/case'
+            - name: 'case2'
+              version: '14.371'
+              port: 31001
+              admin_password: 'case-secret'
+              data_dir: '/srv/case/inner'
+      - key: 'data_in_install_root'
+        expect: 'must not be inside foundryvtt_install_root'
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+              data_dir: '/opt/foundryvtt/case'
+      - key: 'data_in_home'
+        expect: 'not below /home, /root'
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+              data_dir: '/home/case'
+      - key: 'data_shallow'
+        expect: "data_dir must be an absolute path of at least two components"
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+              data_dir: '/srv'
+      - key: 'data_system_dir'
+        expect: "not a directory of the system"
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+              data_dir: '/var/lib'
+      # An empty directory of the system must not pass to the instance user
+      - key: 'data_below_system_dir'
+        expect: 'other than below foundryvtt_data_root'
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+              data_dir: '/usr/local/sbin'
+      - key: 'data_dot_segment'
+        expect: "no '.', '..', '//' or trailing '/'"
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+              data_dir: '/srv/case/../etc'
+      # PrivateTmp=true hides /tmp from the service
+      - key: 'data_in_tmp'
+        expect: "/tmp, /var/tmp"
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+              data_dir: '/tmp/case'
+      - key: 'data_is_data_root'
+        expect: 'must not be or contain foundryvtt_data_root /var/lib/foundryvtt'
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+              data_dir: '/var/lib/foundryvtt'
+      - key: 'install_root_shallow'
+        expect: 'foundryvtt_install_root must be an absolute path of at least two components'
+        vars:
+          foundryvtt_install_root: '/opt'
+      # A trailing line break must not pass the anchors of the regexes
+      - key: 'version_newline'
+        expect: 'version must be a quoted release version'
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: "14.371\n"
+              port: 31000
+              admin_password: 'case-secret'
+      # The message names the type only, never the content with the
+      # password
+      - key: 'instances_not_a_list'
+        expect: 'foundryvtt_instances must be a list (got dict)'
+        secret: 'case-leak-check-secret'
+        vars:
+          foundryvtt_instances:
+            name: 'case'
+            version: '14.371'
+            port: 31000
+            admin_password: 'case-leak-check-secret'
+      # Links the instance user planted in its data directory: the run
+      # fails, root follows none of them, and the target stays root's
+      - key: 'config_link'
+        expect: 'Config is not a directory (a link or another type)'
+        setup:
+          - ['mv', '/var/lib/foundryvtt/beta/Config', '/var/lib/foundryvtt/beta/Config.case']
+          - ['runuser', '-u', 'foundryvtt-beta', '--', 'ln', '-s', '/etc', '/var/lib/foundryvtt/beta/Config']
+        teardown:
+          - ['rm', '-f', '/var/lib/foundryvtt/beta/Config']
+          - ['mv', '/var/lib/foundryvtt/beta/Config.case', '/var/lib/foundryvtt/beta/Config']
+      - key: 'options_link'
+        expect: 'options.json is not a regular file (a link or another type)'
+        setup:
+          - ['mv', '/var/lib/foundryvtt/beta/Config/options.json', '/var/lib/foundryvtt/beta/options.json.case']
+          - ['runuser', '-u', 'foundryvtt-beta', '--', 'ln', '-s', '/etc/shadow',
+             '/var/lib/foundryvtt/beta/Config/options.json']
+        teardown:
+          - ['rm', '-f', '/var/lib/foundryvtt/beta/Config/options.json']
+          - ['mv', '/var/lib/foundryvtt/beta/options.json.case', '/var/lib/foundryvtt/beta/Config/options.json']
+      # An existing directory of root with content is no data directory
+      - key: 'data_root_owned_nonempty'
+        expect: 'or an empty one of root (got a non-empty directory of root)'
+        setup:
+          - ['mkdir', '-p', '/srv/case-nonempty']
+          - ['touch', '/srv/case-nonempty/foreign-file']
+        teardown:
+          - ['rm', '-rf', '/srv/case-nonempty']
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+              data_dir: '/srv/case-nonempty'
+      # Another user could replace the data directory in a parent anyone
+      # may write to
+      - key: 'data_parent_writable'
+        expect: 'is not writable by group or others without the sticky bit (got root 0777)'
+        setup:
+          - ['mkdir', '-p', '/srv/case-open']
+          - ['chmod', '0777', '/srv/case-open']
+        teardown:
+          - ['rm', '-rf', '/srv/case-open']
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+              data_dir: '/srv/case-open/case'
+      # The release root gets owner and mode of the role; the data root
+      # passes empty directories to instance users
+      - key: 'install_root_below_system_dir'
+        expect: "foundryvtt_install_root must not lie in or below"
+        vars:
+          foundryvtt_install_root: '/etc/ssl/private'
+      - key: 'data_root_below_system_dir'
+        expect: "foundryvtt_data_root must not lie in or below"
+        vars:
+          foundryvtt_data_root: '/usr/lib/systemd'
+      # /var/run is /run, a tmpfs
+      - key: 'data_in_var_run'
+        expect: '/run, /var/run, /var/lock'
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+              data_dir: '/var/run/case'
+      #
+      # Shared Directories
+      #
+      - key: 'shared_not_a_list'
+        expect: 'foundryvtt_shared_dirs must be a list (got str)'
+        vars:
+          foundryvtt_shared_dirs: '/srv/assets'
+      - key: 'shared_instance_not_a_list'
+        expect: 'shared_dirs must be a list (got dict); [] links no shared directory.'
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+              shared_dirs:
+                name: 'assets/shared'
+                path: '/srv/assets'
+      - key: 'shared_relative'
+        expect: "foundryvtt_shared_dirs entry 0: path must be an absolute path of at least two components"
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'assets/shared'
+              path: 'srv/assets'
+      # ProtectHome=true hides /home from the services
+      - key: 'shared_in_home'
+        expect: "foundryvtt_shared_dirs entry 1: path must not lie below /home, /root"
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'assets/shared'
+              path: '/srv/assets'
+            - name: 'home'
+              path: '/home/admin/assets'
+      - key: 'shared_in_system_dir'
+        expect: 'path must not lie in or below /bin, /etc'
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'etc'
+              path: '/etc/ssl'
+      # gamma of converge.yml has the data directory /srv/foundryvtt-gamma
+      - key: 'shared_in_data_dir'
+        expect: 'path must not be, contain or lie inside the data directory of an instance (/srv/foundryvtt-gamma;'
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'assets/shared'
+              path: '/srv/foundryvtt-gamma/assets'
+      - key: 'shared_contains_data_root'
+        expect: 'path must not be, contain or lie inside foundryvtt_data_root /var/lib/foundryvtt'
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'assets/shared'
+              path: '/var/lib'
+      # The override of an instance is checked on its own
+      - key: 'shared_bad_name'
+        expect: "Instance case: shared_dirs entry 0: name must be a relative path below Data"
+        vars:
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+              shared_dirs:
+                - name: '../assets'
+                  path: '/srv/assets'
+      - key: 'shared_reserved_name'
+        expect: 'name must not be assets, modules, systems, worlds'
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'assets'
+              path: '/srv/assets'
+      # Foundry Virtual Tabletop writes into the packages below modules,
+      # systems and worlds
+      - key: 'shared_below_package_folder'
+        expect: "foundryvtt_shared_dirs entry 0: name must not lie below modules, systems, worlds"
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'modules/x'
+              path: '/srv/assets'
+      - key: 'shared_name_dotdot'
+        expect: "no '.', '..', '//', leading or trailing '/' (got 'a/../b')"
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'a/../b'
+              path: '/srv/assets'
+      - key: 'shared_name_empty_component'
+        expect: "no '.', '..', '//', leading or trailing '/' (got 'a//b')"
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'a//b'
+              path: '/srv/assets'
+      - key: 'shared_name_trailing_slash'
+        expect: "no '.', '..', '//', leading or trailing '/' (got 'assets/shared/')"
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'assets/shared/'
+              path: '/srv/assets'
+      - key: 'shared_name_too_deep'
+        expect: "no '.', '..', '//', leading or trailing '/' (got 'a/b/c/d/e')"
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'a/b/c/d/e'
+              path: '/srv/assets'
+      - key: 'shared_name_prefix'
+        expect: >-
+          foundryvtt_shared_dirs entry 1: name assets/shared/maps lies below the link assets/shared of the same
+          list
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'assets/shared'
+              path: '/srv/assets'
+            - name: 'assets/shared/maps'
+              path: '/srv/maps'
+      - key: 'shared_duplicate_name'
+        expect: 'foundryvtt_shared_dirs names must be unique (used more than once: assets/shared)'
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'assets/shared'
+              path: '/srv/assets'
+            - name: 'assets/shared'
+              path: '/srv/other-assets'
+      # A link in place of a folder on the way to the link: the run fails
+      # and nothing is created through it (the teardown fails when the
+      # link of the role appeared in its target)
+      - key: 'shared_name_parent_link'
+        expect: >-
+          Instance alpha: /var/lib/foundryvtt/alpha/Data/case-folder is a link, not a folder; the role links no
+          shared directory below it (case-folder/maps -> /srv/foundryvtt-pool)
+        setup:
+          - ['runuser', '-u', 'foundryvtt-alpha', '--', 'ln', '-s', '/var/lib/foundryvtt/alpha/Logs',
+             '/var/lib/foundryvtt/alpha/Data/case-folder']
+        teardown:
+          - ['rm', '/var/lib/foundryvtt/alpha/Data/case-folder']
+          - ['test', '!', '-e', '/var/lib/foundryvtt/alpha/Logs/maps']
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'case-folder/maps'
+              path: '/srv/foundryvtt-pool'
+      - key: 'shared_mode_closed'
+        expect: "mode must give others read and execute but not write (last digit 5)"
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'assets/shared'
+              path: '/srv/assets'
+              mode: '0750'
+      - key: 'shared_unknown_key'
+        expect: 'has unknown keys: target'
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'assets/shared'
+              target: '/srv/assets'
+      # A real directory where the link of beta belongs: the run fails, and
+      # the directory and its file stay (the teardown removes them and
+      # fails when they are gone)
+      - key: 'shared_directory_in_the_way'
+        expect: >-
+          Instance beta: /var/lib/foundryvtt/beta/Data/beta-maps is a directory, not a link to the shared
+          directory /srv/foundryvtt-beta-maps; the role moves and deletes nothing.
+        setup:
+          - ['mv', '/var/lib/foundryvtt/beta/Data/beta-maps', '/var/lib/foundryvtt/beta/beta-maps.case']
+          - ['runuser', '-u', 'foundryvtt-beta', '--', 'mkdir', '/var/lib/foundryvtt/beta/Data/beta-maps']
+          - ['runuser', '-u', 'foundryvtt-beta', '--', 'touch', '/var/lib/foundryvtt/beta/Data/beta-maps/kept']
+        teardown:
+          - ['rm', '/var/lib/foundryvtt/beta/Data/beta-maps/kept']
+          - ['rmdir', '/var/lib/foundryvtt/beta/Data/beta-maps']
+          - ['mv', '/var/lib/foundryvtt/beta/beta-maps.case', '/var/lib/foundryvtt/beta/Data/beta-maps']
+      # Nested across the global list and the list of an instance
+      - key: 'shared_nested'
+        expect: >-
+          Instance case: shared_dirs entry 0: path /srv/case-pool/sub lies inside the shared directory
+          /srv/case-pool: shared directories must not nest
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'pool'
+              path: '/srv/case-pool'
+          foundryvtt_instances:
+            - name: 'case'
+              version: '14.371'
+              port: 31000
+              admin_password: 'case-secret'
+              shared_dirs:
+                - name: 'sub'
+                  path: '/srv/case-pool/sub'
+      # A file in the way: it stays as well
+      - key: 'shared_file_in_the_way'
+        expect: >-
+          Instance beta: /var/lib/foundryvtt/beta/Data/beta-maps is a file, not a link to the shared
+          directory /srv/foundryvtt-beta-maps; the role moves and deletes nothing.
+        setup:
+          - ['mv', '/var/lib/foundryvtt/beta/Data/beta-maps', '/var/lib/foundryvtt/beta/beta-maps.case']
+          - ['runuser', '-u', 'foundryvtt-beta', '--', 'touch', '/var/lib/foundryvtt/beta/Data/beta-maps']
+        teardown:
+          - ['rm', '/var/lib/foundryvtt/beta/Data/beta-maps']
+          - ['mv', '/var/lib/foundryvtt/beta/beta-maps.case', '/var/lib/foundryvtt/beta/Data/beta-maps']
+      # The role checks the path, a link would bypass the checks of its target
+      - key: 'shared_path_link'
+        expect: 'Shared directory /srv/case-link exists but is not a directory (a link or another file type)'
+        setup:
+          - ['ln', '-s', '/srv/foundryvtt-pool', '/srv/case-link']
+        teardown:
+          - ['rm', '/srv/case-link']
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'assets/shared'
+              path: '/srv/case-link'
+      # The owner of a parent could swap the next component for a link
+      - key: 'shared_parent_foreign'
+        expect: >-
+          the parent /srv/case-owned must be a directory (not a link) that belongs to root and is not
+          writable by group or others without the sticky bit (got molecule-admin 0755).
+        setup:
+          - ['mkdir', '/srv/case-owned']
+          - ['chown', 'molecule-admin:molecule-admin', '/srv/case-owned']
+        teardown:
+          - ['rm', '-r', '/srv/case-owned']
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'assets/shared'
+              path: '/srv/case-owned/assets'
+      - key: 'shared_parent_link'
+        expect: 'the parent /srv/case-parent-link must be a directory (not a link)'
+        setup:
+          - ['ln', '-s', '/srv/foundryvtt-pool', '/srv/case-parent-link']
+        teardown:
+          - ['rm', '/srv/case-parent-link']
+        vars:
+          foundryvtt_shared_dirs:
+            - name: 'assets/shared'
+              path: '/srv/case-parent-link/assets'
+      # The instance users read the shared directories as others
+      - key: 'shared_unreadable'
+        expect: >-
+          Instance alpha: the instance user cannot read the shared directory /srv/foundryvtt-pool (EACCES)
+        setup:
+          - ['chmod', '0750', '/srv/foundryvtt-pool']
+        teardown:
+          - ['chmod', '0755', '/srv/foundryvtt-pool']
+      # The backup directory is root's and holds the copies of every instance
+      - key: 'backup_dir_relative'
+        expect: "foundryvtt_backup_dir must be an absolute path of at least two components"
+        vars:
+          foundryvtt_backup_dir: 'backups/foundryvtt'
+      - key: 'backup_dir_tmp'
+        expect: "not below /home, /root, /run"
+        vars:
+          foundryvtt_backup_dir: '/tmp/foundryvtt-backup'
+      - key: 'backup_dir_system'
+        expect: 'foundryvtt_backup_dir must not lie in or below /bin'
+        vars:
+          foundryvtt_backup_dir: '/etc/foundryvtt-backup'
+      - key: 'backup_dir_in_data_dir'
+        expect: >-
+          foundryvtt_backup_dir must not be, contain or lie inside a directory of the instances (data
+          directories, foundryvtt_data_root, foundryvtt_install_root, shared directories: /var/lib/foundryvtt,
+          /var/lib/foundryvtt/alpha; got '/var/lib/foundryvtt/alpha/backup')
+        vars:
+          foundryvtt_backup_dir: '/var/lib/foundryvtt/alpha/backup'
+      - key: 'backup_dir_holds_shared'
+        expect: "shared directories: /srv/foundryvtt-shared/assets; got '/srv/foundryvtt-shared')"
+        vars:
+          foundryvtt_backup_dir: '/srv/foundryvtt-shared'
+      - key: 'backup_on_calendar'
+        expect: 'foundryvtt_backup_on_calendar must be a systemd OnCalendar expression on one line'
+        vars:
+          foundryvtt_backup_on_calendar: "daily\nExecStart=/bin/true"
+      - key: 'node_version'
+        expect: 'is not supported; accepted: 99.0.0 or newer, below 100'
+        vars:
+          foundryvtt_node_versions:
+            - min: '99.0.0'
+              below: '100'
+      # The file is named 14.380 but holds 14.360 (prepare.yml); the
+      # instances of converge.yml stay in the list, so a run that went on
+      # would leave them as they are
+      - key: 'release_mislabeled'
+        expect: 'holds release 14.360, not 14.380'
+        vars:
+          foundryvtt_instances: >-
+            {{ __side_effect_converge_instances + [__side_effect_valid | combine({'version': '14.380'})] }}
+
+  tasks:
+    - name: Side Effect | Read the services before the invalid runs
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt@{{ item }}.service'
+      loop:
+        - 'alpha'
+        - 'beta'
+      register: __side_effect_services
+
+    - name: Side Effect | Read admin.txt of beta before the version change
+      ansible.builtin.stat:
+        path: '/var/lib/foundryvtt/beta/Config/admin.txt'
+        get_checksum: false
+      register: __side_effect_beta_admin
+
+    # verify.yml compares the services after the version change with this
+    # state
+    - name: Side Effect | Record the state before the version change
+      ansible.builtin.copy:
+        content: >-
+          {{ {'main_pid': dict(__side_effect_names | zip(__side_effect_services.results
+                                                          | map(attribute='status.MainPID'))),
+              'active_enter': dict(__side_effect_names | zip(__side_effect_services.results
+                                                              | map(attribute='status.ActiveEnterTimestamp'))),
+              'beta_admin_mtime': __side_effect_beta_admin.stat.mtime}
+             | to_nice_json }}
+        dest: '{{ __side_effect_state_file }}'
+        owner: root
+        group: root
+        mode: '0600'
+      vars:
+        __side_effect_names: "{{ __side_effect_services.results | map(attribute='item') | list }}"
+
+    # The cases replace foundryvtt_instances; a case that extends the list of
+    # converge.yml reads this copy instead of the variable it replaces
+    - name: Side Effect | Keep the instances and shared directories of converge.yml
+      ansible.builtin.set_fact:
+        __side_effect_converge_instances: '{{ foundryvtt_instances }}'
+        __side_effect_converge_shared_dirs: '{{ foundryvtt_shared_dirs }}'
+
+    - name: Side Effect | Run every validation case
+      ansible.builtin.include_tasks:
+        file: tasks/validation_case.yml
+      loop: '{{ __side_effect_cases }}'
+      loop_control:
+        loop_var: __case
+        label: '{{ __case.key }}'
+
+    - name: Side Effect | Assert every invalid run failed with its own message
+      ansible.builtin.assert:
+        that:
+          - item.expect in (__side_effect_failures | default({}))[item.key] | default('')
+          - item.secret is not defined
+            or item.secret not in (__side_effect_failures | default({}))[item.key] | default('')
+        fail_msg: >-
+          Case {{ item.key }}: expected '{{ item.expect }}', got
+          {{ (__side_effect_failures | default({}))[item.key] | default('no failure') }}
+        quiet: true
+      loop: '{{ __side_effect_cases }}'
+      loop_control:
+        label: '{{ item.key }}'
+
+    - name: Side Effect | Check the targets of the planted links
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - '/etc'
+        - '/etc/shadow'
+        - '/var/lib/foundryvtt/beta/Config'
+        - '/var/lib/foundryvtt/beta/Config/options.json'
+      register: __side_effect_link_targets
+
+    - name: Side Effect | Assert the link targets stayed root's and beta is restored
+      ansible.builtin.assert:
+        that:
+          - __side_effect_link_targets.results[0].stat.pw_name == 'root'
+          - __side_effect_link_targets.results[0].stat.mode == '0755'
+          - __side_effect_link_targets.results[1].stat.pw_name == 'root'
+          - __side_effect_link_targets.results[1].stat.mode in ['0000', '0400', '0600', '0640']
+          - __side_effect_link_targets.results[2].stat.isdir and not __side_effect_link_targets.results[2].stat.islnk
+          - __side_effect_link_targets.results[3].stat.isreg
+        fail_msg: >-
+          {{ __side_effect_link_targets.results
+             | map(attribute='stat') | map('dict2items') | map('selectattr', 'key', 'in', ['path', 'pw_name', 'mode',
+                                                                                          'islnk'])
+             | map('items2dict') | list | to_json }}
+        quiet: true
+
+    # The data directory is checked before the user is created; getent
+    # exits with 2 for an unknown key
+    - name: Side Effect | Look up the user of the rejected instance
+      ansible.builtin.command:
+        argv:
+          - getent
+          - passwd
+          - 'foundryvtt-case'
+      register: __side_effect_case_user
+      changed_when: false
+      failed_when: __side_effect_case_user.rc not in [0, 2]
+
+    - name: Side Effect | Assert the invalid runs created no user
+      ansible.builtin.assert:
+        that:
+          - __side_effect_case_user.rc == 2
+        fail_msg: 'An invalid run created foundryvtt-case: {{ __side_effect_case_user.stdout }}'
+        quiet: true
+
+    - name: Side Effect | Check the directory of the mislabeled release
+      ansible.builtin.stat:
+        path: '/opt/foundryvtt/14.380'
+      register: __side_effect_mislabeled_dir
+
+    - name: Side Effect | Assert the mislabeled release was removed
+      ansible.builtin.assert:
+        that:
+          - not __side_effect_mislabeled_dir.stat.exists
+        fail_msg: '/opt/foundryvtt/14.380 is left over from the mislabeled release'
+        quiet: true
+
+    - name: Side Effect | Read the services after the invalid runs
+      ansible.builtin.systemd_service:
+        name: 'foundryvtt@{{ item.item }}.service'
+      loop: '{{ __side_effect_services.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+      register: __side_effect_services_after
+
+    - name: Side Effect | Assert the invalid runs restarted no service
+      ansible.builtin.assert:
+        that:
+          - item.status.MainPID == __side_effect_before.status.MainPID
+          - item.status.ActiveEnterTimestamp == __side_effect_before.status.ActiveEnterTimestamp
+        fail_msg: >-
+          foundryvtt@{{ item.item.item }} restarted during the invalid runs
+          (MainPID {{ __side_effect_before.status.MainPID }} -> {{ item.status.MainPID }})
+        quiet: true
+      vars:
+        __side_effect_before: '{{ item.item }}'
+      loop: '{{ __side_effect_services_after.results }}'
+      loop_control:
+        label: '{{ item.item.item }}'
+
+- name: Side Effect — Version change
+  hosts: all
+  gather_facts: true
+
+  vars_files:
+    - vars/converge.yml
+    - vars/side_effect.yml
+
+  tasks:
+    - name: Side Effect | Include foundryvtt role with the version change  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'

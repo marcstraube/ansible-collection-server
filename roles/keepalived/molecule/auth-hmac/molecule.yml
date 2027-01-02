@@ -1,0 +1,88 @@
+---
+# auth_hmac on Arch Linux, the only supported platform whose package is
+# new enough (2.4.2 or newer): two nodes share the keys and elect one
+# master, a third node signs with a wrong key and is rejected by both. The
+# containers and the test service are those of the default scenario.
+driver:
+  name: podman
+platforms:
+  - name: keepalived-auth-hmac-1
+    image: docker.io/marcstraube/archlinux-ansible:latest
+    pre_build_image: true
+    command: /usr/lib/systemd/systemd
+    privileged: true
+    network: keepalived-auth-hmac
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k
+      /tmp: rw,nosuid,nodev
+  - name: keepalived-auth-hmac-2
+    image: docker.io/marcstraube/archlinux-ansible:latest
+    pre_build_image: true
+    command: /usr/lib/systemd/systemd
+    privileged: true
+    network: keepalived-auth-hmac
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k
+      /tmp: rw,nosuid,nodev
+  - name: keepalived-auth-hmac-3
+    image: docker.io/marcstraube/archlinux-ansible:latest
+    pre_build_image: true
+    command: /usr/lib/systemd/systemd
+    privileged: true
+    network: keepalived-auth-hmac
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      /run: rw,nosuid,nodev,size=65536k
+      /tmp: rw,nosuid,nodev
+provisioner:
+  name: ansible
+  playbooks:
+    prepare: ../default/prepare.yml
+    converge: converge.yml
+    side_effect: side_effect.yml
+    verify: verify.yml
+  inventory:
+    host_vars:
+      keepalived-auth-hmac-1:
+        ansible_python_interpreter: /usr/bin/python
+        __test_priority: 150
+        __test_keys:
+          - id: 1
+            secret: 'hex:000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'  # pragma: allowlist secret
+          - id: 2
+            secret: 'molecule-second-key-of-32-characters'  # pragma: allowlist secret
+      keepalived-auth-hmac-2:
+        ansible_python_interpreter: /usr/bin/python
+        __test_priority: 100
+        __test_keys:
+          - id: 1
+            secret: 'hex:000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'  # pragma: allowlist secret
+          - id: 2
+            secret: 'molecule-second-key-of-32-characters'  # pragma: allowlist secret
+      # Same key id, other secret
+      keepalived-auth-hmac-3:
+        ansible_python_interpreter: /usr/bin/python
+        __test_priority: 50
+        __test_keys:
+          - id: 1
+            secret: 'hex:1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100'  # pragma: allowlist secret
+  config_options:
+    defaults:
+      allow_broken_conditionals: true
+verifier:
+  name: ansible
+scenario:
+  test_sequence:
+    - dependency
+    - create
+    - prepare
+    - converge
+    - idempotence
+    - side_effect
+    - verify
+    - destroy

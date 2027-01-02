@@ -3,8 +3,8 @@
 ## Overview
 
 Server roles for self-hosted infrastructure: web servers, Let's Encrypt
-certificates, PostgreSQL, n8n and Activepieces. Builds on `marcstraube.common`
-for the base system (podman, pki, firewalld, fail2ban).
+certificates, PostgreSQL, n8n, Activepieces and Forgejo. Builds on
+`marcstraube.common` for the base system (podman, pki, firewalld, fail2ban).
 Multi-OS support: Arch Linux (primary), Debian Trixie, Rocky Linux 9/10.
 
 ## Coding Standards (ansible-core 2.19+)
@@ -24,15 +24,18 @@ Full reference with YAML quoting rules: see infra project `.claude/CLAUDE.md`.
 
 ## Roles
 
-| Role           | Purpose                                                         |
-| -------------- | --------------------------------------------------------------- |
-| `nginx`        | Nginx web server, reverse proxy, stream proxy                   |
-| `apache`       | Apache HTTP Server, MPM selection, HTTP/2, PHP-FPM              |
-| `certbot`      | Let's Encrypt certificates and renewal hooks                    |
-| `postgresql`   | PostgreSQL server, TLS, PGDG repository option                  |
-| `n8n`          | n8n workflow automation as a rootless Podman container          |
-| `activepieces` | Activepieces workflow automation as a rootless Podman container |
-| `wazuh_server` | Wazuh all-in-one server (indexer, manager, dashboard)           |
+| Role             | Purpose                                                         |
+| ---------------- | --------------------------------------------------------------- |
+| `nginx`          | Nginx web server, reverse proxy, stream proxy                   |
+| `apache`         | Apache HTTP Server, MPM selection, HTTP/2, PHP-FPM              |
+| `certbot`        | Let's Encrypt certificates and renewal hooks                    |
+| `postgresql`     | PostgreSQL server, TLS, PGDG repository option                  |
+| `n8n`            | n8n workflow automation as a rootless Podman container          |
+| `activepieces`   | Activepieces workflow automation as a rootless Podman container |
+| `forgejo`        | Forgejo Git forge: LTS binary, backup, update, Actions runners  |
+| `forgejo_runner` | Forgejo Actions runner on rootless Podman or Docker             |
+| `keepalived`     | Floating addresses with keepalived (VRRP) and health checks     |
+| `wazuh_server`   | Wazuh all-in-one server (indexer, manager, dashboard)           |
 
 Every role ships with `<role>_enabled: false` in its defaults; the inventory
 turns it on per host group.
@@ -65,6 +68,9 @@ Available entry task files:
 | `mail_server.yml` | Mail stack: valkey, postfixadmin, postfix, dovecot, rspamd, sogo, roundcube, mail_discovery |
 | `n8n.yml` | N8N workflow automation (podman, postgresql, pki, nginx) |
 | `activepieces.yml` | Activepieces workflow automation (podman, postgresql, pki, nginx) |
+| `foundryvtt.yml` | Foundry Virtual Tabletop (nodejs, foundryvtt, nginx) |
+| `forgejo.yml` | Forgejo Git forge (postgresql or mariadb, pki, nginx) |
+| `forgejo_runner.yml` | Forgejo Actions runner (podman or docker, forgejo_runner) |
 | `wazuh_server.yml` | Wazuh all-in-one server with pki-issued certificates |
 | `system_update.yml` | Arch Linux full upgrade, `pre_tasks` of every collection playbook |
 

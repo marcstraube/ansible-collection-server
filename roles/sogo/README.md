@@ -67,7 +67,7 @@ collections:
 
 | Platform                  | Notes                                                                   |
 | ------------------------- | ----------------------------------------------------------------------- |
-| Arch Linux                | AUR packages `sogo`, `sope`, `libwbxml` (built with `makepkg`)          |
+| Arch Linux                | AUR packages `sogo`, `sope`, `lasso`, `libwbxml`                        |
 | Debian Trixie             | Distribution package (SOGo 5.12 with Debian security updates)           |
 | EL 9 (Rocky, Alma, RHEL)  | Local image on `debian:trixie` with the Debian package, rootless podman |
 | EL 10 (Rocky, Alma, RHEL) | As EL 9                                                                 |
@@ -792,7 +792,7 @@ stay on the previous image.
 | Platform | Differences the role covers                                                        |
 | -------- | ---------------------------------------------------------------------------------- |
 | Debian   | Unit of the package (`/etc/default/sogo` for the workers), `/usr/sbin`             |
-| Arch     | AUR build (`libwbxml`, `sope`, `sogo`), unit of the package, own timers            |
+| Arch     | AUR build (`libwbxml`, `lasso`, `sope`, `sogo`), unit of the package, own timers   |
 | EL       | Local image, own `sogo.service` (rootless podman), jobs in containers of the image |
 
 On Rocky Linux the `sogo` user (home `/var/lib/sogo`, podman storage below
@@ -806,31 +806,20 @@ the packages with APT's sandbox user switched off: the subordinate ID range
 of the build may not contain `nogroup` (65534), and the build runs
 unprivileged on the host anyway.
 
-On Arch Linux, gnustep-make 2.9.4 installs the resources of a library to
-`/usr/share`, so SOPE built with it puts the NGObjWeb defaults into
-`/usr/share/NGObjWeb`; gnustep-base (1.31.1 and 1.32.0) looks only below
-`Libraries/Resources` of its domains, and sogod aborts at start ("Couldn't
-instantiate WOContextClass"). While `/usr/share/NGObjWeb` exists and
-`/usr/lib/GNUstep/Libraries/Resources/NGObjWeb` does not, the role links
-`/var/lib/sogo/GNUstep/Library/Libraries/Resources/NGObjWeb` (the user
-domain of the `sogo` user, which no package owns) to it, and removes the
-link otherwise. A SOPE built before keeps its directory in the system
-domain. The link is made by the role, so a SOPE rebuilt by a system upgrade
-in between starts only after the next run; programs of GNUstep run as
-another user than `sogo` (e.g. `sogo-tool` as root) do not see it, run them
-as `sogo`. gnustep-base 1.31.1 also prints "Configuration contains unknown
-keys - GNUSTEP_*_RESOURCES" on every start; `sogo-backup` ignores that
-notice. The link goes away with a SOPE or gnustep-base that puts or finds
-the resources in the same place.
+On Arch Linux, `sogo` depends on the AUR packages `lasso` (SAML 2.0) and
+`libwbxml`. `lasso` pins the release series of `python` and `perl` it was built
+for, so pacman refuses a system upgrade to a new series ("breaks dependency
+... required by lasso") as long as that `lasso` is installed.
 
-The role builds the `sogo` package without its unit tests (`makepkg
---nocheck`): with gnustep-base 1.32.0, `test_rendering` of SOGo 5.12.14
-fails on the order of named values in a rendered vCard line, which the test
-expects in one of two orders. A `sogo` installed before is not rebuilt. A
-rebuild of `sogo` by the AUR helper of the system upgrade runs the unit
-tests (`check` is on in the default `BUILDENV` of `/etc/makepkg.conf`) and
-fails the same way; build that release with `makepkg --nocheck` as
-`aur_builder`.
+Version 1.2.0 of the role linked
+`/var/lib/sogo/GNUstep/Library/Libraries/Resources/NGObjWeb` to
+`/usr/share/NGObjWeb` on Arch Linux, where a `sope` built with gnustep-make
+2.9.4 had put the NGObjWeb defaults. `sope` 5.12.14-3 installs them in the
+GNUstep system domain again, and the role no longer manages the link. Such
+an older `sope` needs the link until an AUR upgrade (the AUR helper; the
+role installs AUR packages only when they are missing) has installed
+`sope` 5.12.14-3; on a host without the link, that upgrade is the fix.
+Afterwards the link points nowhere, does no harm and can be removed.
 
 ### Logging
 

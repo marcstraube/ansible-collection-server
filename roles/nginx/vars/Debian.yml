@@ -16,3 +16,19 @@ __nginx_htpasswd_package: 'apache2-utils'
 # Installed packages a targeted update moves along (nginx, nginx-common,
 # dynamic modules)
 __nginx_update_pattern: '^(nginx(-.+)?|libnginx-mod-.+)$'
+
+# Module snippets of the packages (directory and file), which a wildcard
+# include in nginx_extra_config may match
+__nginx_module_snippet_files:
+  - 'modules-enabled/50-mod-http-geoip.conf'
+  - 'modules-enabled/50-mod-http-image-filter.conf'
+  - 'modules-enabled/50-mod-http-perl.conf'
+  - 'modules-enabled/50-mod-http-xslt-filter.conf'
+  - 'modules-enabled/50-mod-mail.conf'
+  - 'modules-enabled/50-mod-stream.conf'
+  - 'modules-available/mod-http-geoip.conf'
+  - 'modules-available/mod-http-image-filter.conf'
+  - 'modules-available/mod-http-perl.conf'
+  - 'modules-available/mod-http-xslt-filter.conf'
+  - 'modules-available/mod-mail.conf'
+  - 'modules-available/mod-stream.conf'

@@ -94,9 +94,12 @@ postfixadmin_db_create: false
 # MariaDB account host (default 'localhost'); PostgreSQL controls the
 # client addresses in pg_hba.conf. 'tables' defaults to domain, mailbox,
 # alias and alias_domain; the SOGo user needs the view
-# (postfixadmin_sogo_view_name). 'update_columns' grants UPDATE on single columns
-# ('<table>.<column>' of 'tables'), e.g. the c_password column of the view
-# for password changes in SOGo. state: absent removes the user.
+# (postfixadmin_sogo_view_name). 'select_columns' limits SELECT to single
+# columns ('<table>.<column>' of 'tables'): a table with columns in the list
+# gets SELECT on these only, a table without keeps SELECT on all columns.
+# 'update_columns' grants UPDATE on single columns (same form), e.g. the
+# c_password column of the view for password changes in SOGo.
+# state: absent removes the user.
 postfixadmin_db_readers: []
 # Example:
 #   - name: 'postfix'
@@ -104,7 +107,12 @@ postfixadmin_db_readers: []
 #     host: '192.0.2.25'
 #   - name: 'dovecot'
 #     password: '{{ vault_postfixadmin_db_dovecot_password }}'
-#     tables: ['domain', 'mailbox', 'alias_domain']
+#     tables: ['domain', 'mailbox']
+#     # The columns of the Dovecot queries (README: Column Privileges);
+#     # mailbox.quota only with dovecot_quota_enabled (default true)
+#     select_columns: ['domain.domain', 'domain.active', 'domain.backupmx',
+#                      'mailbox.username', 'mailbox.password', 'mailbox.maildir',
+#                      'mailbox.domain', 'mailbox.active', 'mailbox.quota']
 #   - name: 'sogo_view'
 #     password: '{{ vault_postfixadmin_db_sogo_password }}'
 #     host: '127.0.0.1'

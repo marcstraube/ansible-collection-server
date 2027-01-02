@@ -1,0 +1,181 @@
+---
+#
+# Role Control
+#
+
+# Enable the foundryvtt role
+foundryvtt_enabled: false
+
+# Enable and start the Foundry Virtual Tabletop services (every instance
+# with state 'present')
+foundryvtt_service_enabled: true
+
+#
+# Service
+#
+
+# Seconds a started or restarted instance has to listen on its port; the
+# run fails after that with a pointer to the journal of the instance
+foundryvtt_start_timeout: 60
+
+#
+# Releases
+#
+# The release of Foundry Virtual Tabletop is licensed and can only be
+# downloaded from the operator's account. Download the Node.js build of every
+# version an instance uses (https://foundryvtt.com/me/licenses, Operating
+# System "Node.js") and place it in foundryvtt_source_dir on the Ansible
+# controller. A missing file prints a notice and skips the instances on that
+# version; a version that is already unpacked on the host needs no file.
+
+# Directory on the Ansible controller with the downloaded release files:
+# the vendor directory of marcstraube.common.vendor_packages by default
+foundryvtt_source_dir: "{{ vendor_packages_dir | default(inventory_dir ~ '/files/vendor') }}"
+
+# File name of the Node.js build in foundryvtt_source_dir; {version} is
+# replaced by the version of the instance (e.g. FoundryVTT-Node-14.371.zip)
+foundryvtt_source_file_pattern: 'FoundryVTT-Node-{version}.zip'
+
+# Every version is unpacked once into its own directory below this path
+# (<root>/<version>) and shared by all instances on that version
+foundryvtt_install_root: '/opt/foundryvtt'
+
+#
+# Node.js
+#
+# Node.js comes from marcstraube.common.nodejs (or any other source that
+# installs foundryvtt_node_binary). The role checks the version before any
+# change.
+
+# Node.js binary the services run
+foundryvtt_node_binary: '/usr/bin/node'
+
+# Accepted Node.js versions: a version passes when it is at least 'min' and
+# below 'below' in one of the ranges. The default is the engines range of
+# Foundry Virtual Tabletop V14 (package.json): 24.22.3 or newer on the 24
+# line, 26.13.1 or newer on the 26 line.
+foundryvtt_node_versions:
+  - min: '24.22.3'
+    below: '25'
+  - min: '26.13.1'
+    below: '27'
+
+#
+# Instances
+#
+
+# Data directories of the instances that set no data_dir: <root>/<name>
+foundryvtt_data_root: '/var/lib/foundryvtt'
+
+# Instances, one service foundryvtt@<name> and one system user
+# foundryvtt-<name> each. Keys:
+#   name           (required) [a-z0-9][a-z0-9_-]*, at most 21 characters;
+#                  part of the unit and the user name
+#   version        (required) quoted release version, e.g. '14.371'
+#   port           (required) port of the instance, 1024-65535, unique
+#   state          'present' (default) or 'absent': stops and disables the
+#                  service and keeps the data directory and the user
+#   data_dir       data directory (--dataPath), default
+#                  <foundryvtt_data_root>/<name>; at least two path
+#                  components, not below /home, /root, /run, /tmp, /var/tmp
+#   admin_password (required with state 'present') administrator password
+#                  of the setup screen: long and random, from the vault
+#   password_salt  salt for the administrator password (passwordSalt in
+#                  options.json), unique per instance; empty: the
+#                  passwordSalt in options.json stays as it is, and
+#                  admin.txt uses it, or the public built-in salt of
+#                  Foundry Virtual Tabletop when it is null
+#   hostname       options.json hostname (public host name behind the proxy)
+#   route_prefix   options.json routePrefix (path prefix, e.g. 'game1')
+#   proxy_ssl      options.json proxySSL (true behind a TLS proxy)
+#   proxy_port     options.json proxyPort (port of the proxy, e.g. 443)
+#   options        further options.json keys, set as given
+#   shared_dirs    shared directories of this instance in place of
+#                  foundryvtt_shared_dirs (same keys); [] links none
+# Example:
+#   foundryvtt_instances:
+#     - name: 'monday'
+#       version: '14.371'
+#       port: 30000
+#       admin_password: '{{ vault_foundryvtt_monday_admin_password }}'
+#       password_salt: '{{ vault_foundryvtt_monday_password_salt }}'
+#       hostname: 'vtt.example.com'
+#       route_prefix: 'monday'
+#       proxy_ssl: true
+#       proxy_port: 443
+#     - name: 'friday'
+#       version: '14.360'
+#       port: 30001
+#       admin_password: '{{ vault_foundryvtt_friday_admin_password }}'
+#       password_salt: '{{ vault_foundryvtt_friday_password_salt }}'
+#       options:
+#         language: 'de.core'
+#       shared_dirs: []
+foundryvtt_instances: []
+
+#
+# Shared Directories
+#
+# Read-only directories linked into the Data folder of every present
+# instance (Data/<name> -> path), e.g. one asset pool for all instances,
+# uploaded by the administrator over SSH. The service sees them read-only
+# (ProtectSystem=strict). Each instance runs as its own user: the directory
+# needs read and execute for others, every parent execute for others.
+
+# Shared directories of every instance without shared_dirs of its own. Keys:
+#   name   (required) path of the link below Data: one to four folder
+#          names joined by '/', each of letters, digits and . _ @ + -, not
+#          starting with '.' or '-'; not assets, modules, systems or worlds
+#          (Foundry Virtual Tabletop writes into them on every start), not
+#          below modules, systems or worlds (packages), and no name below
+#          another of the same list. Below assets is the usual place, e.g.
+#          'assets/shared'; missing folders on the way are created
+#   path   (required) absolute path of the directory, outside the data
+#          directories, foundryvtt_data_root and foundryvtt_install_root;
+#          not below /home, /root, /run, /tmp, /var/tmp, /etc, /usr,
+#          /var/lib and the other directories of the system
+#   owner  owner of a new directory, default 'root'
+#   group  group of a new directory, default 'root'
+#   mode   quoted mode of a new directory with read and execute for
+#          others, default '0755'
+# A missing directory is created with owner, group and mode (missing
+# parents too); an existing one stays as it is, and the role never touches
+# its content. Links of removed entries stay.
+# Example:
+#   foundryvtt_shared_dirs:
+#     - name: 'assets/shared'
+#       path: '/srv/foundryvtt-assets'
+#       owner: 'admin'
+#       group: 'admin'
+#       mode: '0755'
+foundryvtt_shared_dirs: []
+
+#
+# Backup
+#
+# The script /usr/local/bin/foundryvtt-backup mirrors the Data folder of
+# every present instance to <foundryvtt_backup_dir>/<name>/Data (rsync
+# --delete), one instance after another. Foundry Virtual Tabletop keeps
+# worlds and compendia in LevelDB databases and asks to back them up only
+# while the server is down: the script stops a running instance for its
+# copy and starts it again afterwards, also when the copy fails; a stopped
+# instance is copied as it is and stays stopped. foundryvtt-backup.timer
+# runs it on a schedule. One mirror per instance, no history: the backup
+# tool that reads foundryvtt_backup_dir keeps the versions. Config and Logs
+# are not copied, and links in Data (the shared directories) are copied as
+# links, not their content.
+
+# Enable the scheduled backup (foundryvtt-backup.timer). Off by default:
+# every run stops the running instances for the time of their copy.
+foundryvtt_backup_enabled: false
+
+# Backup directory (root, 0700), one directory <name> per instance
+foundryvtt_backup_dir: '/var/backups/foundryvtt'
+
+# Enable and start the foundryvtt-backup timer
+foundryvtt_backup_timer_enabled: true
+
+# Schedule of the timer (systemd OnCalendar). The running instances stop
+# for their copy: choose a time when nobody plays, and run the backup tool
+# that reads foundryvtt_backup_dir afterwards.
+foundryvtt_backup_on_calendar: '*-*-* 05:00:00'

@@ -1,0 +1,49 @@
+---
+# Writes the secret files and app.ini. Both are owned by root and only
+# readable for the service group: Forgejo never writes its configuration.
+
+# One file per secret, referenced from app.ini through the *_URI options;
+# Forgejo reads them with surrounding whitespace removed.
+- name: Configure | Secret files
+  ansible.builtin.copy:
+    content: '{{ item.value }}'
+    dest: '{{ __forgejo_secrets_dir }}/{{ item.name }}'
+    owner: root
+    group: '{{ __forgejo_group }}'
+    mode: '0640'
+  loop: '{{ __forgejo_secret_files }}'
+  loop_control:
+    label: '{{ item.name }}'
+  no_log: true
+  notify: Restart Forgejo
+
+# Own state: the database and mailer password files go with the setting
+# that needs them (SQLite, no mailer password)
+- name: Configure | Remove secret files without a setting
+  ansible.builtin.file:
+    path: '{{ __forgejo_secrets_dir }}/{{ item }}'
+    state: absent
+  loop: >-
+    {{ ['db_password', 'mailer_password']
+       | difference(__forgejo_secret_files | map(attribute='name')) }}
+  notify: Restart Forgejo
+
+- name: Configure | Deploy app.ini
+  ansible.builtin.template:
+    src: app.ini.j2
+    dest: '{{ __forgejo_config_file }}'
+    owner: root
+    group: '{{ __forgejo_group }}'
+    mode: '0640'
+  notify: Restart Forgejo
+
+# The package's tmpfiles.d entry makes app.ini writable for Forgejo on
+# every boot; a file of the same name in /etc replaces it
+- name: Configure | Deploy the tmpfiles.d entry for the package
+  ansible.builtin.template:
+    src: forgejo-tmpfiles.conf.j2
+    dest: '{{ __forgejo_tmpfiles_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: forgejo_install_method == 'package'

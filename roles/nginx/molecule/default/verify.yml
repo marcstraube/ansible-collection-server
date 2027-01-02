@@ -163,6 +163,73 @@
         success_msg: "test-proxy.conf contains WebSocket configuration"
 
     #
+    # Per-Site Proxy Headers
+    #
+    # test-proxy-headers replaces X-Forwarded-For and Host, drops
+    # X-Forwarded-Port and adds X-Test-Header; X-Real-IP keeps the global
+    # value. The forged X-Forwarded-For must not reach the backend, every
+    # header is set exactly once in location / and in /located/ (a location
+    # with proxy_headers: true), and the quoted value of X-Test-Header
+    # (space, ';', '"', '\') arrives as written through both.
+    #
+
+    - name: Verify | Read test-proxy-headers.conf
+      ansible.builtin.slurp:
+        src: '{{ __nginx_sites_dir }}/test-proxy-headers.conf'
+      register: __verify_proxy_headers_conf
+
+    - name: Verify | Request the proxy site with a forged X-Forwarded-For
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1/headers'
+        headers:
+          Host: 'headers.example.com'
+          X-Forwarded-For: '203.0.113.9'
+          X-Forwarded-Port: '1'
+        return_content: true
+      register: __verify_proxy_headers
+
+    - name: Verify | Assert the backend gets the headers of the site
+      ansible.builtin.assert:
+        that:
+          - __verify_proxy_headers.content == __verify_proxy_headers_answer
+          - __verify_proxy_headers_lines | select('match', '(?i)proxy_set_header x-forwarded-for ') | list
+            == ['proxy_set_header X-Forwarded-For "$remote_addr";'] * 2
+          - __verify_proxy_headers_lines | select('match', '(?i)proxy_set_header host ') | list
+            == ['proxy_set_header host "echo.example.com";'] * 2
+          - __verify_proxy_headers_lines | select('match', '(?i)proxy_set_header x-forwarded-port ') | list
+            == ['proxy_set_header X-Forwarded-Port "";'] * 2
+          - __verify_proxy_headers_lines | select('match', '(?i)proxy_set_header x-test-header ') | list
+            == [__verify_proxy_headers_test_line] * 2
+        fail_msg: >-
+          Backend answer: {{ __verify_proxy_headers.content }};
+          header lines: {{ __verify_proxy_headers_lines | select('match', 'proxy_set_header') | list }}
+        success_msg: 'The proxy site overrides, drops and adds headers; the forged X-Forwarded-For is gone'
+      vars:
+        __verify_proxy_headers_lines: >-
+          {{ (__verify_proxy_headers_conf.content | b64decode).splitlines() | map('trim') | list }}
+        __verify_proxy_headers_answer: 'f=127.0.0.1|r=127.0.0.1|p=|h=echo.example.com|t=per site; say "hi" C:\new'
+        __verify_proxy_headers_test_line: 'proxy_set_header X-Test-Header "per site; say \"hi\" C:\\new";'
+
+    - name: Verify | Request the location with proxy_headers with a forged X-Forwarded-For
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1/located/'
+        headers:
+          Host: 'headers.example.com'
+          X-Forwarded-For: '203.0.113.9'
+          X-Forwarded-Port: '1'
+        return_content: true
+      register: __verify_proxy_headers_located
+
+    - name: Verify | Assert the location with proxy_headers sends the headers of the site
+      ansible.builtin.assert:
+        that:
+          - __verify_proxy_headers_located.content == __verify_proxy_headers_answer
+        fail_msg: 'Backend answer: {{ __verify_proxy_headers_located.content }}'
+        success_msg: 'A location with proxy_headers: true sends the same headers as location /'
+      vars:
+        __verify_proxy_headers_answer: 'f=127.0.0.1|r=127.0.0.1|p=|h=echo.example.com|t=per site; say "hi" C:\new'
+
+    #
     # Upstream Verification
     #
 
@@ -241,6 +308,201 @@
         fail_msg: "Authentik forward auth directives missing"
         success_msg: "Authentik forward auth directives present"
 
+    # test-authentik-locations asks the stub outpost on port 8008: without
+    # its cookie location / and /protected/ redirect to the sign-in, with it
+    # the backend gets the user of the outpost, not the forged one, and no
+    # X-authentik-entitlements, which the outpost does not set. = /open
+    # (authentik: false) answers without login and drops the forged headers.
+    - name: Verify | Request the authentik locations without login
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1{{ __verify_authentik_path }}'
+        headers:
+          Host: 'authentik-locations.example.com'
+          X-authentik-username: 'mallory'
+          X-authentik-entitlements: 'admin'
+        follow_redirects: none
+        status_code: [200, 302, 401, 500]
+        return_content: true
+      loop:
+        - '/'
+        - '/protected/'
+        - '/open'
+      loop_control:
+        loop_var: __verify_authentik_path
+      register: __verify_authentik_anonymous
+
+    - name: Verify | Request the authentik locations signed in
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1{{ __verify_authentik_path }}'
+        headers:
+          Host: 'authentik-locations.example.com'
+          Cookie: 'authentik_test=ok'
+          X-authentik-username: 'mallory'
+          X-authentik-entitlements: 'admin'
+        follow_redirects: none
+        status_code: [200, 302, 401, 500]
+        return_content: true
+      loop:
+        - '/'
+        - '/protected/'
+      loop_control:
+        loop_var: __verify_authentik_path
+      register: __verify_authentik_signed_in
+
+    - name: Verify | Assert every location but the opted-out one needs the login
+      ansible.builtin.assert:
+        that:
+          - __verify_authentik_anonymous.results[0].status == 302
+          - __verify_authentik_anonymous.results[0].location | default('')
+            is search('/outpost\\.goauthentik\\.io/start\\?rd=/$')
+          - __verify_authentik_anonymous.results[1].status == 302
+          - __verify_authentik_anonymous.results[1].location | default('')
+            is search('/outpost\\.goauthentik\\.io/start\\?rd=/protected/$')
+          - __verify_authentik_anonymous.results[2].status == 200
+          - __verify_authentik_anonymous.results[2].content == 'u=|e='
+          - __verify_authentik_signed_in.results | map(attribute='status') | list == [200, 200]
+          - __verify_authentik_signed_in.results | map(attribute='content') | list == ['u=alice|e=', 'u=alice|e=']
+        fail_msg: >-
+          Without login: {{ __verify_authentik_anonymous.results
+          | map(attribute='status') | list }}
+          {{ __verify_authentik_anonymous.results | map(attribute='location', default='') | list }}
+          {{ __verify_authentik_anonymous.results | map(attribute='content', default='') | list }};
+          signed in: {{ __verify_authentik_signed_in.results | map(attribute='status') | list }}
+          {{ __verify_authentik_signed_in.results | map(attribute='content', default='') | list }}
+        success_msg: >-
+          location / and /protected/ need the login and pass the user of authentik only;
+          = /open answers without login and drops the forged X-authentik-* headers
+
+    # test-authentik-static, test-authentik-php and test-authentik-custom:
+    # every location the role builds, /files/, the server level of the
+    # custom site and its extra_config location redirect to the sign-in
+    # without login, a sensitive path is denied with 403 before the login;
+    # ^~ /open/ (authentik: false), the ACME challenge and,
+    # signed in, the static locations serve the file. The PHP location
+    # passes the user with fastcgi_param, the asset location of an authentik
+    # site sends Cache-Control: private.
+    - name: Verify | Request the static and PHP authentik sites
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1{{ __verify_authentik_request.path }}'
+        headers: >-
+          {{ {'Host': __verify_authentik_request.host}
+             | combine({'Cookie': 'authentik_test=ok'} if __verify_authentik_request.login else {}) }}
+        follow_redirects: none
+        status_code: [200, 302, 401, 403, 404, 500, 502]
+      loop:
+        - host: 'authentik-static.example.com'
+          path: '/allowed.txt'
+          login: false
+          status: 302
+        - host: 'authentik-static.example.com'
+          path: '/style.css'
+          login: false
+          status: 302
+        - host: 'authentik-static.example.com'
+          path: '/files/allowed.txt'
+          login: false
+          status: 302
+        - host: 'authentik-static.example.com'
+          path: '/open/allowed.txt'
+          login: false
+          status: 200
+        - host: 'authentik-static.example.com'
+          path: '/allowed.txt'
+          login: true
+          status: 200
+        - host: 'authentik-static.example.com'
+          path: '/files/allowed.txt'
+          login: true
+          status: 200
+        - host: 'authentik-php.example.com'
+          path: '/'
+          login: false
+          status: 302
+        - host: 'authentik-php.example.com'
+          path: '/index.php'
+          login: false
+          status: 302
+        - host: 'authentik-custom.example.com'
+          path: '/allowed.txt'
+          login: false
+          status: 302
+        - host: 'authentik-custom.example.com'
+          path: '/extra/allowed.txt'
+          login: false
+          status: 302
+        - host: 'authentik-custom.example.com'
+          path: '/open/allowed.txt'
+          login: false
+          status: 200
+        - host: 'authentik-custom.example.com'
+          path: '/.well-known/acme-challenge/molecule'
+          login: false
+          status: 200
+        - host: 'authentik-custom.example.com'
+          path: '/.git/config'
+          login: false
+          status: 403
+        - host: 'authentik-custom.example.com'
+          path: '/allowed.txt'
+          login: true
+          status: 200
+        - host: 'authentik-custom.example.com'
+          path: '/extra/allowed.txt'
+          login: true
+          status: 200
+        # The outpost location (^~) wins over the asset location: the stub
+        # outpost answers 404 for an unknown file, without login
+        - host: 'authentik-static.example.com'
+          path: '/outpost.goauthentik.io/x.css'
+          login: false
+          status: 404
+      loop_control:
+        loop_var: __verify_authentik_request
+        label: >-
+          {{ __verify_authentik_request.host }}{{ __verify_authentik_request.path }}
+          login={{ __verify_authentik_request.login }}
+      register: __verify_authentik_types
+
+    - name: Verify | Read test-authentik-php.conf
+      ansible.builtin.slurp:
+        src: '{{ __nginx_sites_dir }}/test-authentik-php.conf'
+      register: __verify_authentik_php_conf
+
+    - name: Verify | Read test-authentik-static.conf
+      ansible.builtin.slurp:
+        src: '{{ __nginx_sites_dir }}/test-authentik-static.conf'
+      register: __verify_authentik_static_conf
+
+    - name: Verify | Assert the static and PHP sites need the login
+      ansible.builtin.assert:
+        that:
+          - __verify_authentik_types.results | map(attribute='status') | list
+            == __verify_authentik_types.results | map(attribute='__verify_authentik_request.status') | list
+          - __verify_authentik_types.results | selectattr('status', 'equalto', 302)
+            | map(attribute='location') | reject('search', '/outpost\\.goauthentik\\.io/start\\?rd=/') | list
+            == []
+          - __verify_authentik_php_lines | select('match', 'auth_request /outpost') | list | length == 2
+          - >-
+            'fastcgi_param HTTP_X_AUTHENTIK_USERNAME $authentik_username if_not_empty;'
+            in __verify_authentik_php_lines
+          - >-
+            'fastcgi_param HTTP_X_AUTHENTIK_META_JWKS $authentik_meta_jwks if_not_empty;'
+            in __verify_authentik_php_lines
+          - >-
+            'add_header Cache-Control "private, immutable";'
+            in (__verify_authentik_static_conf.content | b64decode).splitlines() | map('trim') | list
+        fail_msg: >-
+          Answers: {{ __verify_authentik_types.results | map(attribute='status') | list }}
+          {{ __verify_authentik_types.results | map(attribute='location', default='') | list }};
+          PHP lines: {{ __verify_authentik_php_lines | select('search', 'auth_request |fastcgi_param') | list }}
+        success_msg: >-
+          The static, PHP and custom sites ask authentik in every location they build, in /files/
+          and on the server level of the custom site; ^~ /open/, the ACME challenge and the
+          outpost answer without login
+      vars:
+        __verify_authentik_php_lines: >-
+          {{ (__verify_authentik_php_conf.content | b64decode).splitlines() | map('trim') | list }}
+
     #
     # Configuration Validation
     #
@@ -259,6 +521,23 @@
           - "'test is successful' in __nginx_test.stderr"
         fail_msg: "Nginx configuration test failed"
         success_msg: "Nginx configuration syntax valid"
+
+    - name: Verify | Read nginx.conf for the module lines
+      ansible.builtin.slurp:
+        src: '{{ __nginx_config_file }}'
+      register: __verify_module_conf
+
+    # nginx_modules: ['stream'] without a load_module in nginx_extra_config
+    - name: Verify | Assert nginx.conf loads the stream module once
+      ansible.builtin.assert:
+        that:
+          - __verify_module_lines == ['load_module ' ~ __nginx_modules_dir ~ '/ngx_stream_module.so;']
+        fail_msg: 'Unexpected load_module lines in nginx.conf: {{ __verify_module_lines | to_json }}'
+        success_msg: 'nginx.conf loads the stream module of nginx_modules once'
+      vars:
+        __verify_module_lines: >-
+          {{ (__verify_module_conf.content | b64decode).splitlines()
+             | select('match', '\s*load_module\s') | map('trim') | list }}
 
     # The default site and test-redirect-default share port 443; different
     # listen options on one port make nginx warn and drop the later ones.
@@ -649,6 +928,38 @@
         - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
 
     #
+    # Supplementary Groups
+    #
+
+    - name: Verify | Read the groups of the nginx user
+      ansible.builtin.command:
+        argv: ['id', '-nG', '{{ __nginx_user }}']
+      register: __verify_user_groups
+      changed_when: false
+
+    - name: Verify | Request the files of the group-readable site
+      ansible.builtin.uri:
+        url: 'http://127.0.0.1/{{ item.name }}'
+        headers:
+          Host: group.example.com
+        status_code: '{{ item.status }}'
+      loop:
+        - name: 'shared.txt'
+          status: 200
+        - name: 'private.txt'
+          status: 403
+      loop_control:
+        label: '{{ item.name }}'
+
+    - name: Verify | Assert the nginx user keeps its group and has the shared one
+      ansible.builtin.assert:
+        that:
+          - "'webshare' in __verify_user_groups.stdout.split()"
+          - __nginx_group in __verify_user_groups.stdout.split()
+        fail_msg: 'Groups of {{ __nginx_user }}: {{ __verify_user_groups.stdout }}'
+        success_msg: 'The nginx user keeps its group and serves the file of the shared group'
+
+    #
     # Writable Paths
     #
     # Owner and mode on every platform. The SELinux part needs a host with
@@ -662,6 +973,7 @@
         - '/var/www/writable.example.local/var/cache'
         - '/var/log/molecule-writable'
         - '/var/www/writable.example.local/uploads'
+        - '/var/www/writable.example.local/builds/release-1/cache'
       register: __verify_writable_stat
 
     - name: Verify | Assert the writable path directories
@@ -678,6 +990,8 @@
           # label only: left as prepare.yml planted it
           - __writable['/var/www/writable.example.local/uploads'].pw_name == 'root'
           - __writable['/var/www/writable.example.local/uploads'].mode == '0755'
+          - __writable['/var/www/writable.example.local/builds/release-1/cache'].pw_name == 'root'
+          - __writable['/var/www/writable.example.local/builds/release-1/cache'].mode == '0755'
         fail_msg: 'The writable paths do not have the expected state: {{ __writable }}'
         success_msg: 'Writable paths are created and corrected, label-only paths are left alone'
       vars:
@@ -714,6 +1028,8 @@
           - '/var/log/molecule-writable'
           - '/var/www/writable.example.local/uploads'
           - '/var/www/writable.example.local/uploads/existing.txt'
+          - '/var/www/writable.example.local/builds/release-1/cache'
+          - '/var/www/writable.example.local/builds/release-1/cache/existing.txt'
       register: __verify_writable_labels
       changed_when: false
       when:
@@ -727,25 +1043,78 @@
           - __fcontexts[__fc_cache] | default('') is search(':httpd_sys_rw_content_t:')
           - __fcontexts[__fc_log] | default('') is search(':httpd_log_t:')
           - __fcontexts[__fc_uploads] | default('') is search(':httpd_sys_rw_content_t:')
+          - __fcontexts[__fc_builds] | default('') is search(':httpd_sys_rw_content_t:')
           - __labels['/var/www/writable.example.local/var/cache'] is search(':httpd_sys_rw_content_t:')
           - __labels['/var/www/writable.example.local/var/cache/existing.txt'] is search(':httpd_sys_rw_content_t:')
           - __labels['/var/log/molecule-writable'] is search(':httpd_log_t:')
           - __labels['/var/www/writable.example.local/uploads'] is search(':httpd_sys_rw_content_t:')
           - __labels['/var/www/writable.example.local/uploads/existing.txt'] is search(':httpd_sys_rw_content_t:')
+          - __labels['/var/www/writable.example.local/builds/release-1/cache'] is search(':httpd_sys_rw_content_t:')
+          - >-
+            __labels['/var/www/writable.example.local/builds/release-1/cache/existing.txt']
+            is search(':httpd_sys_rw_content_t:')
         fail_msg: >-
           Unexpected SELinux state. File contexts: {{ __fcontexts }}, labels: {{ __labels }}
         success_msg: 'The writable paths, and the files in them, carry the type of their entry'
       vars:
-        # The role escapes the dots of a path in the file context regex
+        # The role escapes the dots of a path in the file context regex and
+        # writes a '*' component as '[^/]+'
         __fc_cache: '/var/www/writable\.example\.local/var/cache(/.*)?'
         __fc_log: '/var/log/molecule-writable(/.*)?'
         __fc_uploads: '/var/www/writable\.example\.local/uploads(/.*)?'
+        __fc_builds: '/var/www/writable\.example\.local/builds/[^/]+/cache(/.*)?'
         __fcontexts: >-
           {{ dict(__verify_writable_fcontexts.stdout_lines | map('split') | map('first')
                   | zip(__verify_writable_fcontexts.stdout_lines | map('split') | map('last'))) }}
         __labels: >-
           {{ dict(__verify_writable_labels.stdout_lines | map('split') | map('first')
                   | zip(__verify_writable_labels.stdout_lines | map('split') | map('last'))) }}
+      when:
+        - ansible_facts['os_family'] == 'RedHat'
+        - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
+
+    # A release directory the deployment creates after the run inherits the
+    # type of its parent; restorecon gives it the type of the file context.
+    - name: Verify | Create the cache of a later release
+      ansible.builtin.file:
+        path: '/var/www/writable.example.local/builds/release-2/cache'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      when:
+        - ansible_facts['os_family'] == 'RedHat'
+        - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
+
+    - name: Verify | Restore the labels of the later release like a deployment
+      ansible.builtin.command:
+        argv:
+          - restorecon
+          - '-R'
+          - '/var/www/writable.example.local/builds/release-2/cache'
+      changed_when: true
+      when:
+        - ansible_facts['os_family'] == 'RedHat'
+        - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
+
+    - name: Verify | Read the SELinux label of the later release
+      ansible.builtin.command:
+        argv:
+          - stat
+          - '--format=%C'
+          - '/var/www/writable.example.local/builds/release-2/cache'
+      register: __verify_writable_later_label
+      changed_when: false
+      when:
+        - ansible_facts['os_family'] == 'RedHat'
+        - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
+
+    - name: Verify | Assert the later release gets the type of the file context
+      ansible.builtin.assert:
+        that:
+          - __verify_writable_later_label.stdout is search(':httpd_sys_rw_content_t:')
+        fail_msg: 'Label of builds/release-2/cache after restorecon: {{ __verify_writable_later_label.stdout }}'
+        success_msg: 'A release created later gets the type of the file context from restorecon'
       when:
         - ansible_facts['os_family'] == 'RedHat'
         - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'

@@ -1,0 +1,50 @@
+---
+- name: Reload Forgejo Runner systemd units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: forgejo_runner_enabled | bool
+  failed_when: false
+
+# A changed subordinate range takes effect once the pause process of the
+# user and its containers have been stopped and the storage migrated. A
+# check run on a new host has no runner user to switch to.
+- name: Migrate Forgejo Runner containers
+  ansible.builtin.command:
+    argv:
+      - podman
+      - system
+      - migrate
+  become: true
+  become_user: '{{ forgejo_runner_user }}'
+  environment:
+    XDG_RUNTIME_DIR: '{{ __forgejo_runner_runtime_dir }}'
+  changed_when: true
+  when:
+    - forgejo_runner_enabled | bool
+    - forgejo_runner_backend == 'podman'
+  ignore_errors: '{{ ansible_check_mode }}'
+
+# The Podman service behind the socket reads containers.conf at its start
+- name: Restart Forgejo Runner Podman service
+  ansible.builtin.systemd_service:
+    name: podman.service
+    scope: user
+    state: restarted
+  become: true
+  become_user: '{{ forgejo_runner_user }}'
+  environment:
+    XDG_RUNTIME_DIR: '{{ __forgejo_runner_runtime_dir }}'
+  when:
+    - forgejo_runner_enabled | bool
+    - forgejo_runner_backend == 'podman'
+  ignore_errors: '{{ ansible_check_mode }}'
+
+# A check run cannot restart a unit the run has not deployed yet; report
+# the failure and continue so the remaining diffs show
+- name: Restart Forgejo Runner
+  ansible.builtin.systemd_service:
+    name: '{{ __forgejo_runner_service_name }}'
+    state: restarted
+  register: __forgejo_runner_restarted
+  when: forgejo_runner_service_enabled | bool
+  ignore_errors: '{{ ansible_check_mode }}'

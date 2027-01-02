@@ -3,6 +3,9 @@
         root {{ nginx_acme_webroot }};
         default_type text/plain;
         auth_basic off;
+{% if __nginx_authentik_server | default(false) %}
+        auth_request off;
+{% endif %}
         allow all;
     }
 

@@ -1,0 +1,147 @@
+---
+#
+# Role Control
+#
+
+# Enable the keepalived role
+keepalived_enabled: false
+
+# Enable and start the keepalived service
+keepalived_service_enabled: true
+
+#
+# Package Updates
+#
+
+# State of the keepalived package:
+#   'present' installs a missing package and never updates (default).
+#   'latest'  updates the installed keepalived package and restarts the
+#             keepalived service while it still runs the replaced binary.
+# Pass 'latest' for a targeted update instead of setting it in inventory:
+#   --tags keepalived -e keepalived_packages_state=latest
+# Ignored on Arch Linux: updating single packages is a partial upgrade there,
+# keepalived updates with the full system upgrade.
+keepalived_packages_state: 'present'
+
+# Lowest acceptable version, checked before the update (nothing changes when
+# the repository does not offer it yet) and again after it. Meant to be passed
+# with the update command to require a fix. Either an upstream version, which
+# accepts every distribution release of it:
+#   -e keepalived_packages_minimum=2.3.3
+# or the full distribution version, which also covers fixes the distribution
+# backports without a new upstream version:
+#   -e keepalived_packages_minimum=2.2.8-6.el9
+# A mapping per platform (keys '<os_family>-<major>' or '<os_family>') covers
+# mixed hosts in one run; a host without a matching key fails:
+#   -e @keepalived-minimum.yml
+keepalived_packages_minimum: ''
+
+#
+# Global Settings
+#
+
+# Name of this node in the logs (router_id in global_defs). Empty: keepalived
+# uses the host name.
+keepalived_router_id: ''
+
+# Advertisement interval in seconds (advert_int) of every instance without
+# its own; all nodes of an instance must use the same value
+keepalived_advert_int: 1
+
+#
+# VRRP Instances
+#
+# One entry per VRRP instance. Every instance starts in state BACKUP with
+# nopreempt: the first election goes to the node with the higher priority,
+# and a recovered node never takes the address back. Several instances with
+# swapped priorities run one address per node (active/active).
+#
+# Keys:
+#   name                 instance name (letters, digits, '_', '.', '-'), unique
+#   interface            interface the instance sends and receives adverts on
+#   virtual_router_id    1-255, the same on all nodes, unique per interface
+#   priority             1-254, different on every node
+#   virtual_ipaddresses  addresses that move between the nodes, with optional
+#                        prefix length, all of one address family
+#   advert_int           optional, overrides keepalived_advert_int
+#   unicast_peers        addresses of the other nodes; empty: multicast
+#   unicast_src_ip       own address the adverts are sent from, required with
+#                        unicast_peers
+#   track_interfaces     optional, further interfaces whose failure fails the
+#                        instance (the own interface is tracked anyway)
+#   track_processes      optional, names from keepalived_track_processes
+#   track_scripts        optional, names from keepalived_scripts
+#   auth_hmac            optional, signed adverts (keepalived 2.4.2 or newer):
+#     keys               list of {id: 1-255, secret: 32-64 bytes}; the secret
+#                        is 32-64 printable ASCII characters without blanks or
+#                        'hex:' followed by 64-128 hexadecimal digits
+#     active_key         id of the key this node signs with
+#     anti_replay        optional, 'time' (keepalived default) or 'monotonic'
+#     time_window        optional, 1-300 seconds of the 'time' check
+#     mode               optional, 'enforce' (keepalived default), 'permissive'
+#                        or 'receive-only'
+#
+# Example:
+#   keepalived_instances:
+#     - name: 'VI_WEB'
+#       interface: 'eth0'
+#       virtual_router_id: 51
+#       priority: 150
+#       virtual_ipaddresses:
+#         - '192.0.2.10/24'
+#       unicast_src_ip: '192.0.2.11'
+#       unicast_peers:
+#         - '192.0.2.12'
+#       track_processes:
+#         - 'nginx'
+#       auth_hmac:
+#         keys:
+#           - id: 1
+#             secret: '{{ vault_keepalived_vi_web_key_1 }}'
+#         active_key: 1
+keepalived_instances: []
+
+#
+# Health Checks
+#
+# Checks an instance references by name. A failing check with weight 0 (the
+# role default) puts the instance into FAULT, which moves the address to the
+# other node. A weight other than 0 only changes the priority, and with
+# nopreempt a lower priority never moves the address from a running master.
+
+# Processes that must run (vrrp_track_process). The process is matched
+# against the process name (Name: in /proc/<pid>/status).
+# Keys: name, process (default: name), weight (default 0), quorum (minimum
+# number of processes, default 1), delay (seconds before a change counts).
+# track_process needs the kernel's process events, which only reach the
+# initial network namespace; inside a container with a network namespace of
+# its own, use a script check instead.
+# Example:
+#   keepalived_track_processes:
+#     - name: 'nginx'
+keepalived_track_processes: []
+
+# Check commands (vrrp_script), run as the user keepalived_script.
+# Keys: name, script (command line with an absolute path), interval,
+# timeout, fall, rise (seconds and counts as in keepalived.conf(5), keepalived
+# defaults when unset), weight (default 0).
+# Example:
+#   keepalived_scripts:
+#     - name: 'chk_http'
+#       script: '/usr/libexec/keepalived/check-http'
+#       interval: 2
+#       timeout: 2
+#       fall: 2
+#       rise: 2
+keepalived_scripts: []
+
+# Check scripts deployed to /usr/libexec/keepalived (root:root 0755), from
+# a file on the controller (src) or inline (content). Files removed from the
+# list stay on the host.
+# Example:
+#   keepalived_script_files:
+#     - name: 'check-http'
+#       content: |
+#         #!/bin/sh
+#         exec curl --fail --silent --output /dev/null --max-time 2 http://127.0.0.1/
+keepalived_script_files: []

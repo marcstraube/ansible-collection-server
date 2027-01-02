@@ -1,0 +1,11 @@
+{{ ansible_managed | comment }}
+# Foundry Virtual Tabletop instance {{ __foundryvtt_instance.name }}
+[Service]
+Environment=FOUNDRYVTT_VERSION={{ __foundryvtt_instance.version }}
+Environment=FOUNDRYVTT_APP_DIR={{ foundryvtt_install_root }}/{{ __foundryvtt_instance.version }}
+Environment=FOUNDRYVTT_DATA_DIR={{ __foundryvtt_instance.data_dir }}
+# Points the per-user data location of Node.js applications into the data
+# directory instead of ~/.local/share
+Environment=XDG_DATA_HOME={{ __foundryvtt_instance.data_dir }}
+WorkingDirectory={{ __foundryvtt_instance.data_dir }}
+ReadWritePaths={{ __foundryvtt_instance.data_dir }}
