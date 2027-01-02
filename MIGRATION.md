@@ -15,6 +15,8 @@ heading or rename it to a concrete version — the workflow handles that.
 
 ## Unreleased
 
+## v1.2.1 - 2027-01-02
+
 ### `wazuh_server` — the dashboard applies the API role mapping
 
 The dashboard plugin configuration sets `run_as: true`
