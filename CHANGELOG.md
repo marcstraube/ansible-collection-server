@@ -2,6 +2,19 @@
 
 All notable changes to this collection will be documented in this file.
 
+## 1.2.1 (2027-01-02)
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Bug Fixes
+* fix(nginx): pass check runs with sites that are not deployed yet by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/348
+* fix(postgresql): pass check runs on a host without PostgreSQL by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/356
+* fix(wazuh_server): apply the Wazuh API role mapping to dashboard users by @marcstraube in https://github.com/marcstraube/ansible-collection-server/pull/358
+
+
+**Full Changelog**: https://github.com/marcstraube/ansible-collection-server/compare/v1.2.0...v1.2.1
+
 ## 1.2.0 (2026-12-04)
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
