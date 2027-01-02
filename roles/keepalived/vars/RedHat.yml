@@ -1,0 +1,6 @@
+---
+# keepalived binary of the package
+__keepalived_binary: '/usr/sbin/keepalived'
+
+# Login shell of the script user
+__keepalived_nologin_shell: '/usr/sbin/nologin'

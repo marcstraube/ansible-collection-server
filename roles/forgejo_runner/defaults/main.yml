@@ -1,0 +1,187 @@
+---
+#
+# Role Control
+#
+
+# Enable the forgejo_runner role
+forgejo_runner_enabled: false
+
+# Enable and start the forgejo_runner service
+forgejo_runner_service_enabled: true
+
+#
+# Installation
+#
+# The runner runs as an unprivileged container with a read-only root file
+# system from the official image. It starts the job and service containers
+# through the container engine of forgejo_runner_backend.
+
+# Container engine of the runner and the jobs:
+#   'podman' - rootless Podman of forgejo_runner_user. Podman itself comes
+#              from marcstraube.common.podman; the role starts the Podman
+#              socket of the user as a user unit and enables lingering, so
+#              the user manager runs without a login.
+#   'docker' - the Docker daemon of marcstraube.common.docker. Access to
+#              its socket is root-equivalent, so the runner container can
+#              take over the host through it.
+forgejo_runner_backend: 'podman'
+
+# Forgejo Runner release: the tag of the image the role runs. Bumped by the
+# update-forgejo-runner-version workflow; a changed version pulls the new
+# image and restarts the runner.
+forgejo_runner_version: '13.3.0'
+
+# Image of the runner, without tag
+forgejo_runner_image: 'data.forgejo.org/forgejo/runner'
+
+# Pull policy of the runner image: missing, always or never
+forgejo_runner_pull_policy: 'missing'
+
+# Further arguments of `podman run` or `docker run` for the runner
+# container, e.g. ['--memory=1g']. They go into ExecStart of the unit: one
+# word per argument, without blanks, quotes, backslashes, % and $.
+forgejo_runner_extra_args: []
+
+# Start timeout of the runner unit (TimeoutStartSec). The first start after
+# an image change copies the image layers into the user namespace, which
+# can take minutes on a slow disk.
+forgejo_runner_service_start_timeout: 300
+
+# Seconds the runner waits for running jobs to finish when it stops
+# (runner.shutdown_timeout); jobs still running afterwards are cancelled.
+# 0 cancels them at once. A restart of the runner (new version or
+# configuration) waits as long.
+forgejo_runner_shutdown_timeout: 0
+
+#
+# User
+#
+
+# Dedicated user of the runner: it owns the runner data and reads the
+# configuration and the secrets; with 'podman' it also runs the rootless
+# Podman instance of the runner and the jobs
+forgejo_runner_user: 'forgejo-runner'
+forgejo_runner_group: 'forgejo-runner'
+forgejo_runner_user_home: '/var/lib/forgejo-runner'
+forgejo_runner_user_shell: '/usr/sbin/nologin'
+
+# Subordinate ID range of forgejo_runner_user ('podman' only). Every job,
+# step and service container gets a user namespace of its own from this
+# range (userns "auto" in the containers.conf of the user): as many IDs as
+# the image uses, at least 1024 and up to 65536 for images with high IDs.
+# The runner container takes forgejo_runner_userns_size of them. The
+# default of 1048576 IDs leaves room for 15 namespaces of the largest size
+# next to the runner, e.g. capacity 3 with a job, a step and three service
+# containers per job. The range must not overlap the ranges of other users
+# in /etc/subuid and /etc/subgid (useradd assigns 65536 IDs from 100000 up
+# to every regular user).
+forgejo_runner_subid_start: 1000000
+forgejo_runner_subid_count: 1048576
+
+# Size of the user namespace of the runner container ('podman' only,
+# --userns=keep-id:size=). A keep-id namespace without a size takes the
+# whole subordinate range, and no job container could get one of its own.
+forgejo_runner_userns_size: 65536
+
+#
+# Connections
+#
+# One entry per Forgejo instance, rendered into server.connections of the
+# runner configuration. An entry registers the runner either with
+#   secret       - the 40 hexadecimal characters shared with
+#                  forgejo_actions_runners of marcstraube.server.forgejo
+#                  (forgejo-cli actions register --secret). The role derives
+#                  the UUID from it the way Forgejo does.
+#   uuid + token - UUID and token of a runner registered in the Forgejo UI
+#                  or through the API (POST .../actions/runners), e.g. for
+#                  an instance the collection does not manage.
+# Secret and token go into one file per connection below
+# /etc/forgejo-runner/secrets, which the runner reads through token_url;
+# the configuration never contains them.
+forgejo_runner_connections: []
+# Example:
+#   forgejo_runner_connections:
+#     - name: 'forge'                         # unique, letters, digits, . _ -
+#       url: 'https://forge.example.com/'
+#       secret: '{{ vault_forgejo_runner_forge_secret }}'
+#     - name: 'other'
+#       url: 'https://git.example.org/'
+#       uuid: '{{ vault_forgejo_runner_other_uuid }}'
+#       token: '{{ vault_forgejo_runner_other_token }}'
+#       labels:                               # optional: forgejo_runner_labels
+#         - 'debian:docker://node:24-trixie'
+#       fetch_interval: '30s'                 # optional: upstream default 2s
+
+#
+# Runner
+#
+
+# Jobs the runner executes at the same time over all connections
+# (runner.capacity)
+forgejo_runner_capacity: 1
+
+# Labels of the connections without labels of their own (runner.labels):
+# '<name>:docker://<image>' runs a job that asks for <name> in a container
+# of <image>
+forgejo_runner_labels:
+  - 'docker:docker://node:24-trixie'
+
+#
+# Job Containers
+#
+
+# Network of the job containers (container.network): empty creates a
+# network per job, in which the service containers are reachable by name;
+# 'host', 'bridge' or the name of an existing network otherwise
+forgejo_runner_container_network: ''
+
+# Further options of every job container (container.options), e.g.
+# '--cpus=2 --memory=4g'. Options such as --privileged or a --volume of the
+# host undo the isolation of the jobs, as does the network 'host' above.
+forgejo_runner_container_options: ''
+
+#
+# Cache
+#
+# Cache for actions/cache: the runner starts a cache proxy for the jobs
+# and, without an external server, a cache server of its own, which keeps
+# its data in the runner data directory.
+
+# Offer the cache to the jobs (cache.enabled)
+forgejo_runner_cache_enabled: true
+
+# Address under which the jobs reach the cache proxy (cache.host). Empty:
+# 'host.containers.internal' with 'podman' (the job containers share the
+# host address through pasta, so the address of the host would point back
+# into the container), the address the runner detects with 'docker'.
+forgejo_runner_cache_host: ''
+
+# Port of the cache proxy (cache.proxy_port); 0 picks a free port at every
+# start. A firewall rule for the jobs needs a fixed port.
+forgejo_runner_cache_proxy_port: 0
+
+# URL of an external cache server (cache.external_server); empty starts the
+# cache server inside the runner
+forgejo_runner_cache_external_server: ''
+
+# Secret shared with the external cache server, required with one. Written
+# to a secret file the runner reads through cache.secret_url; the internal
+# cache server generates its own.
+forgejo_runner_cache_secret: ''
+
+#
+# Extra Configuration
+#
+
+# Further settings of the runner configuration, merged last and
+# recursively over the role's settings, e.g. runner.envs, runner.timeout,
+# container.valid_volumes or log.level. server, cache.secret,
+# cache.secret_url, runner.labels and runner.shutdown_timeout are rejected:
+# the role sets them from its own variables.
+# Example:
+#   forgejo_runner_config_extra:
+#     log:
+#       level: 'debug'
+#     runner:
+#       timeout: '1h'
+forgejo_runner_config_extra: {}

@@ -1,0 +1,108 @@
+---
+# Check scripts run as this user (script_user). No login, no home: the
+# scripts are started by keepalived, never through a login.
+- name: Configure | Create the script group
+  ansible.builtin.group:
+    name: '{{ __keepalived_script_user }}'
+    system: true
+    state: present
+
+- name: Configure | Create the script user
+  ansible.builtin.user:
+    name: '{{ __keepalived_script_user }}'
+    group: '{{ __keepalived_script_user }}'
+    home: '/nonexistent'
+    create_home: false
+    shell: '{{ __keepalived_nologin_shell }}'
+    system: true
+    state: present
+
+# Only root may write to the scripts (keepalived refuses a script that runs
+# as root from a path others may write to). The EL package ships the
+# directory; Arch Linux and Debian do not.
+- name: Configure | Create the check script directory
+  ansible.builtin.file:
+    path: '{{ __keepalived_scripts_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Configure | Deploy the check scripts
+  ansible.builtin.copy:
+    src: '{{ item.src | default(omit) }}'
+    content: '{{ item.content | default(omit) }}'
+    dest: '{{ __keepalived_scripts_dir }}/{{ item.name }}'
+    owner: root
+    group: root
+    mode: '0755'
+  loop: '{{ keepalived_script_files }}'
+  loop_control:
+    label: '{{ item.name }}'
+
+#
+# auth_hmac Keys
+#
+# One root-only file per instance and key id, referenced with file: from
+# keepalived.conf, so the secrets stay out of the configuration and its
+# diff. The directory belongs to the role: a key that is no longer
+# configured is removed once keepalived.conf no longer references it.
+#
+
+- name: Configure | Create the auth_hmac key directory
+  ansible.builtin.file:
+    path: '{{ __keepalived_auth_hmac_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  when: not __keepalived_check_mode_install | default(false) | bool
+
+# keepalived strips a trailing line break from the file
+- name: Configure | Deploy the auth_hmac keys
+  ansible.builtin.copy:
+    content: '{{ item.1.secret }}'
+    dest: '{{ __keepalived_auth_hmac_dir }}/{{ item.0.name }}_{{ item.1.id }}.key'
+    owner: root
+    group: root
+    mode: '0600'
+  loop: '{{ __keepalived_auth_hmac_instances | subelements("auth_hmac.keys") }}'
+  loop_control:
+    label: '{{ item.0.name }} key {{ item.1.id }}'
+  no_log: true
+  notify: Reload keepalived
+  when: not __keepalived_check_mode_install | default(false) | bool
+
+# keepalived --config-test reads the new file before it replaces the old
+# one: syntax, interfaces, script security and the auth_hmac key files. On
+# a check run of a new host there is no keepalived binary to test with.
+- name: Configure | Deploy keepalived.conf
+  ansible.builtin.template:
+    src: keepalived.conf.j2
+    dest: '{{ __keepalived_config_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+    validate: '{{ __keepalived_binary }} --config-test --use-file=%s'
+  notify: Reload keepalived
+  when: not __keepalived_check_mode_install | default(false) | bool
+
+# Only after the new keepalived.conf has passed --config-test and replaced
+# the old one: until then the old file may still reference these keys.
+- name: Configure | Find the auth_hmac keys on the host
+  ansible.builtin.find:
+    paths: '{{ __keepalived_auth_hmac_dir }}'
+    file_type: any
+    hidden: true
+  register: __keepalived_auth_hmac_found
+  when: not __keepalived_check_mode_install | default(false) | bool
+
+- name: Configure | Remove auth_hmac keys that are no longer configured
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: absent
+  loop: >-
+    {{ __keepalived_auth_hmac_found.files | default([]) | map(attribute='path') | list
+       | difference(__keepalived_auth_hmac_key_files) }}
+  notify: Reload keepalived
+  when: not __keepalived_check_mode_install | default(false) | bool

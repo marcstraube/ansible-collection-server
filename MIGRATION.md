@@ -15,6 +15,365 @@ heading or rename it to a concrete version — the workflow handles that.
 
 ## Unreleased
 
+### `nginx` — switches take booleans
+
+The switches of the entries of `nginx_sites` (`enabled`, `http_redirect`,
+`websocket`, `ssl.enabled`, `rate_limit.nodelay`, `basic_auth.enabled`,
+`authentik.enabled`), of the servers of `nginx_upstreams` (`backup`, `down`)
+and, with `nginx_stream_enabled`, of `nginx_stream_upstreams` (`backup`) and
+`nginx_stream_servers` (`udp`) accept `true` and `false` only;
+`www_redirect` accepts `true`, `false`, `'www'` and `'non-www'`. The role
+read them by their truth value, so a quoted `'false'` or `'no'` switched the
+feature on. Such a value now fails the run before any change.
+
+The global switches `nginx_sendfile`, `nginx_tcp_nopush`,
+`nginx_tcp_nodelay`, `nginx_server_tokens`, `nginx_gzip_vary`,
+`nginx_ssl_prefer_server_ciphers`, `nginx_ssl_session_tickets`,
+`nginx_ssl_stapling_verify`, `nginx_hsts_include_subdomains` and
+`nginx_hsts_preload` now go through the `bool` filter: a string such as
+`'false'`, `'no'` or `'off'`, which rendered the directive on before, now
+renders it off. Other strings fail the run, except `'build'` for
+`nginx_server_tokens`, which now renders `server_tokens build;` instead of
+`on`.
+
+#### Required action
+
+Write the switches of the entries without quotes:
+
+```yaml
+# Before
+nginx_sites:
+  - name: 'app.example.com'
+    http_redirect: 'false'
+    ssl:
+      enabled: 'yes'
+
+# After
+nginx_sites:
+  - name: 'app.example.com'
+    http_redirect: false
+    ssl:
+      enabled: true
+```
+
+Check global switches set to a string: `nginx_server_tokens: 'off'` now
+hides the version, as intended.
+
+`nginx_access_log` set to `'false'`, `'no'` or `'off'` (as `-e` passes it)
+rendered `access_log false main;`, a log file named `false`; it now
+switches the access log off. A value other than an absolute path, a
+`syslog:` destination or `false`, such as `true` or a relative path, fails
+the run; write the absolute path instead.
+
+### `nginx` — `nginx_proxy_headers` is validated
+
+`nginx_proxy_headers` is now checked before any change, like the site key
+`proxy_headers`: a header name is a single token of letters, digits, `-`,
+`_` and `.`; a value is a string or number on one line; a name may appear
+only once (names compare without case); `Host` may not be empty. Some
+values the check rejects already failed `nginx -t` (`null`, `Host: ''`, a
+value on several lines). These forms rendered before and now fail the run:
+
+- `Host: '""'` or `Host: "''"`, which sent the request without a `Host`
+  header
+- a boolean value, which nginx received as `True` or `False`
+- a name given twice in different case, which sent the header twice
+- a name with other characters, such as `X+Id`
+
+#### Required action
+
+Quote boolean values, give each header once, and send the host of
+`proxy_pass` with `$proxy_host` instead of an empty `Host`:
+
+```yaml
+# Before
+nginx_proxy_headers:
+  Host: '""'
+  X-Flag: true
+  X-Real-IP: '$remote_addr'
+  x-real-ip: '$remote_addr'
+
+# After
+nginx_proxy_headers:
+  Host: '$proxy_host'
+  X-Flag: 'true'
+  X-Real-IP: '$remote_addr'
+```
+
+### `nginx` — authentik protects every location of a site
+
+On a site with `authentik.enabled`, the forward auth covered `location /`
+of a proxy site only: the entries of `locations` were reachable without
+login, and `X-authentik-*` headers the client sent reached their backend
+unchanged. A site of type `static`, `php` or `custom` got the outpost
+location but no forward auth at all. Now every location the role builds
+(`location /`, the PHP location and the static asset location) and every
+entry of `locations` requires the login, on every site type; a `custom`
+site runs the forward auth on the server level, so its `extra_config`
+locations and requests no location matches need the login too; the
+server-level `proxy_set_header` lines there end the inheritance of those of
+the `http` level. The
+`X-authentik-*` headers of authentik go to the backend with
+`proxy_set_header` (`location /` of a proxy site and the entries of
+`locations`) and as `HTTP_X_AUTHENTIK_*` with `fastcgi_param` (the PHP
+location). A new location key `authentik: false` leaves a location reachable
+without login; the role then drops the `X-authentik-*` headers the client
+sent. The key accepts `true` and `false` only, on sites with
+`authentik.enabled`; anything else fails the run before any change.
+
+The role now writes `proxy_set_header` and `error_page 401` lines into the
+protected locations of these sites, so they no longer inherit the
+`proxy_set_header` lines of the server level (from `extra_config`) or of
+the `http` level (a `conf.d` file or an include), nor the `error_page`
+lines of the server level. On a proxy site set `proxy_headers: true` on the
+location for the headers of the site; on other sites set the headers and
+error pages in the `config` of the location. `X-authentik-entitlements` is
+now passed from authentik as well, also on `location /`, and no longer
+taken from the client. Static assets of a site with authentik are sent with
+`Cache-Control: private` instead of `public`.
+
+The `type` of a site now accepts `static`, `proxy`, `php` and `custom`
+only. A site of another type got no `location /`; it now fails the run
+before any change.
+
+#### Required action
+
+Remove the authentik forward auth lines of your own: an `auth_request` to
+the outpost and its `auth_request_set`, `error_page 401` and
+`proxy_set_header X-authentik-*` lines in the `config` of the entries of
+`locations`, and a `location @goauthentik_proxy_signin` in `extra_config`.
+nginx refuses a second `auth_request` in a location, so the configuration
+test fails the run until it is gone; a second named location of the same
+name is ignored, and a second `proxy_set_header` line sends the header
+twice.
+
+Such lines on the server level of `extra_config` go as well. On a `custom`
+site the role writes them there itself (nginx refuses a second server-level
+`auth_request`). On the other site types the role sets no forward auth on
+the server level, and the locations it leaves open (`authentik: false`,
+the ACME challenge, `nginx_global_locations`) get no `auth_request off;`,
+so a server-level `auth_request` would put them behind the login. Before
+you remove the server-level lines there, move every other location of
+`extra_config` (also one from an included file) into `locations`, without
+the forward auth lines of its own listed above: one that needs the login
+as it is, one that stays open with `authentik: false`. The role then
+writes the forward auth into the first, and with `proxy_pass` it replaces
+the `X-authentik-*` headers of the client in both; a moved location with
+`fastcgi_pass`, `uwsgi_pass`, `scgi_pass` or `grpc_pass` sets these
+headers for its backend itself, as the README of the role describes.
+Otherwise such a location is reachable without login or passes forged
+headers to its backend. The role writes
+`proxy_set_header` and, for the login, `error_page 401` lines into a moved
+location, so it repeats the other server-level `proxy_set_header` and
+`error_page` lines of `extra_config` in its `config`.
+
+On a `custom` site with authentik, check each location of `extra_config`
+against the list in the README of the role: a location with
+`proxy_set_header` lines or a `fastcgi_pass` of its own repeats the
+`X-authentik-*` lines, one with an `error_page` of its own adds
+`error_page 401 = @goauthentik_proxy_signin;`, and one that must stay
+open, such as an own ACME challenge location, sets `auth_request off;`.
+
+Give each location that must stay reachable without login, such as a
+health check or an API with a token of its own, `authentik: false`. On a
+`static` site whose content must stay public, switch `authentik.enabled`
+off or open the public paths with `^~` locations and `authentik: false`; on
+a `php` site such a location needs a nested `location ~ \.php$` with its
+own `fastcgi_pass` (see the README of the role):
+
+```yaml
+# Before
+nginx_sites:
+  - name: 'app.example.com'
+    type: 'proxy'
+    proxy_pass: 'http://127.0.0.1:3000'
+    authentik:
+      enabled: true
+    locations:
+      - path: '= /health'
+        config: |
+          proxy_pass http://127.0.0.1:3000;
+
+# After
+nginx_sites:
+  - name: 'app.example.com'
+    type: 'proxy'
+    proxy_pass: 'http://127.0.0.1:3000'
+    authentik:
+      enabled: true
+    locations:
+      - path: '= /health'
+        authentik: false
+        config: |
+          proxy_pass http://127.0.0.1:3000;
+```
+
+### `apache` — `autoindex` loads the module only on EL and Arch Linux
+
+On EL and Arch Linux `autoindex` in `apache_modules_enabled` loads the module
+only; its settings go into `apache_extra_config`. Debian keeps the
+`mods-enabled/autoindex.conf` of its package (`IndexOptions`,
+`Alias /icons/`, `IndexIgnore`) and is not affected.
+
+On EL the role now replaces the `conf.d/autoindex.conf` of `httpd` with a
+neutral file whether `autoindex` is loaded or not, and exclusive vhost
+pruning always keeps it. Hosts that load `autoindex` through
+`apache_modules_enabled` or `apache_optional_modules` from the first run
+lose the settings of the package file: `IndexOptions FancyIndexing HTMLTable
+VersionSort`, `ReadmeName README.html`, `HeaderName HEADER.html`, the icons
+and an `Alias /icons/` for every vhost. The `IndexIgnore` of the package file,
+which hides dotfiles and backup files from listings, now comes from the
+role's `httpd.conf` on EL and Arch Linux, so `.git` or `.env` stay out of
+listings. Everything else runs on the built-in defaults of `mod_autoindex`.
+
+On Arch Linux the role's `httpd.conf` never included
+`extra/httpd-autoindex.conf`, so listings showed every file. The role now
+sets the `IndexIgnore` server-wide there as well: dotfiles, `README*` and
+`HEADER*` disappear from Arch Linux listings.
+
+#### Required action
+
+On EL hosts with `autoindex` in `apache_modules_enabled` or
+`apache_optional_modules` whose listings need these settings, add them to
+`apache_extra_config`:
+
+```yaml
+apache_modules_enabled:
+  - 'autoindex'
+  - 'alias'
+apache_extra_config: |
+  IndexOptions FancyIndexing HTMLTable VersionSort
+  ReadmeName README.html
+  HeaderName HEADER.html
+  Alias /icons/ "/usr/share/httpd/icons/"
+  <Directory "/usr/share/httpd/icons">
+      Options None
+      AllowOverride None
+      Require all granted
+  </Directory>
+```
+
+On EL and Arch Linux, a directory whose listing must show these files resets
+the list in its `<Directory>` block, for example in `apache_extra_config` or
+the `custom_config` of a vhost:
+
+```apache
+<Directory "/srv/http/downloads">
+    IndexIgnoreReset ON
+    IndexIgnore .??* *~
+</Directory>
+```
+
+### `apache` — on/off keys of the vhost lists accept booleans only; `apache_ssl_honor_cipher_order` is validated
+
+The role now validates the keys that switch a part of a vhost on or off,
+before any change. Until now the templates read them by their truth value,
+so any non-empty string switched the feature on, a quoted `'false'`
+included; `default_vhost` went through the `bool` filter for the file name,
+but the check for a single default vhost counted a quoted `'false'` as set.
+These keys now accept `true` and `false` only, and anything else (a string,
+`~`, a number) fails the run:
+
+| List                     | Keys                                                                             |
+| ------------------------ | -------------------------------------------------------------------------------- |
+| `apache_vhosts`          | `default_vhost`, `redirect_to_https`                                             |
+| `apache_vhosts_ssl`      | `default_vhost`, `ssl_honor_cipher_order` (`http2` was checked already)          |
+| `apache_reverse_proxies` | `default_vhost`, `proxy_preserve_host`, `redirect_to_https`, `websocket_enabled` |
+
+`apache_ssl_honor_cipher_order` keeps accepting strings, like
+`apache_http2_enabled`:
+`true`, `false`, `0`, `1` and the strings `true`, `false`, `yes`, `no`,
+`on`, `off`, `1`, `0` in any case. A quoted `'false'` used to render
+`SSLHonorCipherOrder on`; it now renders `off`. Any other value fails the
+run.
+
+#### Required action
+
+Write these keys as unquoted booleans:
+
+```yaml
+# Before
+apache_reverse_proxies:
+  - server_name: 'app.example.com'
+    proxy_pass: 'http://127.0.0.1:3000'
+    proxy_preserve_host: 'false'   # rendered ProxyPreserveHost On
+
+# After
+apache_reverse_proxies:
+  - server_name: 'app.example.com'
+    proxy_pass: 'http://127.0.0.1:3000'
+    proxy_preserve_host: false
+```
+
+Check an `apache_ssl_honor_cipher_order` given as a string: `'false'`, `'no'`
+or `'off'` now switch the server cipher order off, as intended.
+
+### `nginx` — the role loads the modules of `nginx_modules`
+
+`nginx.conf` now loads every module of `nginx_modules` with a `load_module`
+line of its own. A module that a `load_module` line in `nginx_extra_config`
+already loads, as the README described before, is left to that line: nginx
+refuses a module loaded twice. The same holds for the module of a single
+snippet of the packages that `nginx_extra_config` includes, and for the
+snippets a narrower wildcard such as `mod-http-*.conf` matches. An `include`
+of every snippet (`*.conf`) loads every installed module, so with such an
+include the role loads no module itself. The role warns about such a line on
+every run.
+
+#### Required action
+
+Remove the `load_module` lines of the modules in `nginx_modules` from
+`nginx_extra_config`, and an `include` of the module snippets
+(`include /usr/share/nginx/modules/*.conf;` on EL,
+`include /etc/nginx/modules-enabled/*.conf;` on Debian,
+`include modules.d/*.conf;` on Arch Linux, a single snippet or a narrower
+wildcard). Remove as
+well any other source that loads a module of `nginx_modules` and that the
+role does not detect, such as a snippet directory of your own that
+`nginx_extra_config` includes, or a `load_module` after a quoted `#` on the
+same line; otherwise `nginx -t` fails with "module already loaded":
+
+```yaml
+# Before
+nginx_modules:
+  - 'stream'
+nginx_extra_config: 'load_module /usr/lib/nginx/modules/ngx_stream_module.so;'
+
+# After
+nginx_modules:
+  - 'stream'
+```
+
+### `postfixadmin` — PostgreSQL readers lose `SELECT` on tables outside `tables`
+
+On PostgreSQL the role now revokes the table-level `SELECT` of an entry of
+`postfixadmin_db_readers` on every PostfixAdmin table and the SOGo view
+that is not in its `tables` (MariaDB always did). Up to v1.2.0 such a grant
+stayed, whether an earlier `tables` list or an administrator had given it.
+The role revokes what the owner of the table granted, which includes grants
+of `postgres` or another superuser; grants of other roles and privileges
+`WITH GRANT OPTION` stay and are listed in a warning. Other tables of the
+schema are left alone and not reported.
+
+#### Required action
+
+Before the upgrade, add every PostfixAdmin table a reader still needs to its
+`tables`:
+
+```yaml
+# Before: SELECT on vacation was granted by hand
+postfixadmin_db_readers:
+  - name: 'dovecot'
+    password: '{{ vault_postfixadmin_db_dovecot_password }}'
+    tables: ['domain', 'mailbox']
+
+# After
+postfixadmin_db_readers:
+  - name: 'dovecot'
+    password: '{{ vault_postfixadmin_db_dovecot_password }}'
+    tables: ['domain', 'mailbox', 'vacation']
+```
+
 ## v1.2.0 - 2026-12-04
 
 ### `nginx` — the role serves the ACME challenge on hosts with certbot

@@ -213,7 +213,10 @@ written to `/etc/dovecot/dovecot-db-password.conf.ext` (`root:dovecot
 contain any character but a line break.
 
 The database user needs `SELECT` on `mailbox` and `domain`. On the
-PostfixAdmin host the postfixadmin role creates it:
+PostfixAdmin host the postfixadmin role creates it; `select_columns`
+limits it to the columns of the default queries (a custom query of
+`dovecot_sql_passdb_query` or `dovecot_sql_userdb_query` needs its columns
+added):
 
 ```yaml
 postfixadmin_db_readers:
@@ -221,6 +224,16 @@ postfixadmin_db_readers:
     password: '{{ vault_postfixadmin_db_dovecot_password }}'
     tables: ['mailbox', 'domain']
     host: '192.0.2.20'   # MariaDB account host of the Dovecot host
+    select_columns:
+      - 'domain.domain'
+      - 'domain.active'
+      - 'domain.backupmx'
+      - 'mailbox.username'
+      - 'mailbox.password'
+      - 'mailbox.maildir'
+      - 'mailbox.domain'
+      - 'mailbox.active'
+      - 'mailbox.quota'   # only with dovecot_quota_enabled
 ```
 
 The default queries read active mailboxes of active domains that are no

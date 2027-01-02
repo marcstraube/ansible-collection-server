@@ -1,0 +1,78 @@
+---
+# The runner user owns the runner data and reads the configuration and
+# the secrets; with podman it also runs the rootless Podman instance.
+
+# Ansible hands the files of a task run as the runner user over through
+# ACLs when it connects as an unprivileged user (setfacl)
+- name: Install | Install acl
+  ansible.builtin.package:
+    name: acl
+    state: present
+
+- name: Install | Create the runner group
+  ansible.builtin.group:
+    name: '{{ forgejo_runner_group }}'
+    system: true
+    state: present
+
+- name: Install | Create the runner user
+  ansible.builtin.user:
+    name: '{{ forgejo_runner_user }}'
+    group: '{{ forgejo_runner_group }}'
+    home: '{{ forgejo_runner_user_home }}'
+    shell: '{{ forgejo_runner_user_shell }}'
+    system: true
+    create_home: true
+    state: present
+
+# The user and group IDs go into the unit and the paths of the Podman
+# socket, so every sub-tag needs them. A check run on a new host has not
+# created the user, so the lookup may find nothing there.
+- name: Install | Look up the runner user
+  ansible.builtin.getent:
+    database: passwd
+    key: '{{ forgejo_runner_user }}'
+    fail_key: false
+  tags:
+    - always
+
+- name: Install | Set the runner user facts
+  ansible.builtin.set_fact:
+    __forgejo_runner_uid: '{{ __forgejo_runner_passwd[1] | default("") }}'
+    __forgejo_runner_gid: '{{ __forgejo_runner_passwd[2] | default("") }}'
+  vars:
+    __forgejo_runner_passwd: "{{ ansible_facts['getent_passwd'][forgejo_runner_user] | default([], true) }}"
+  tags:
+    - always
+
+- name: Install | Create the home directory
+  ansible.builtin.file:
+    path: '{{ forgejo_runner_user_home }}'
+    state: directory
+    owner: '{{ forgejo_runner_user }}'
+    group: '{{ forgejo_runner_group }}'
+    mode: '0750'
+
+# The home directory belongs to the runner user, so everything below it is
+# created as that user: a symbolic link the user plants there leads only
+# where the user may write anyway, never root. A check run on a new host
+# has no runner user to switch to; report the failure and continue.
+- name: Install | Create the data directory
+  ansible.builtin.file:
+    path: '{{ __forgejo_runner_data_dir }}'
+    state: directory
+    mode: '0700'
+  become: true
+  become_user: '{{ forgejo_runner_user }}'
+  ignore_errors: '{{ ansible_check_mode }}'
+
+- name: Install | Create the configuration and secrets directories
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    owner: root
+    group: '{{ forgejo_runner_group }}'
+    mode: '0750'
+  loop:
+    - '{{ __forgejo_runner_config_dir }}'
+    - '{{ __forgejo_runner_secrets_dir }}'

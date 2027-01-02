@@ -43,13 +43,33 @@ See [defaults/main.yml](defaults/main.yml) for all available variables.
 | Variable         | Default | Description                           |
 | ---------------- | ------- | ------------------------------------- |
 | `nginx_mainline` | `false` | Use mainline instead of stable (Arch) |
-| `nginx_modules`  | `[]`    | Additional modules to install         |
+| `nginx_modules`  | `[]`    | Dynamic modules to install and load   |
 
 `nginx_modules` takes the module names `http_geoip`, `http_image_filter`,
 `stream` and `mail` on all platforms, and `http_perl` and
 `http_xslt_filter` on Debian and EL. On Arch Linux with `nginx_mainline` the
 role installs the mainline builds (`nginx-mainline-mod-*`); the stable
 module packages depend on `nginx` and conflict with `nginx-mainline`.
+
+The role loads each module with a `load_module` line at the top of
+`nginx.conf` (`/usr/lib/nginx/modules/ngx_<name>_module.so`, on EL
+`/usr/lib64/nginx/modules`); the `nginx.conf` of the role does not include
+the module snippets of the distribution packages. nginx refuses a module
+loaded twice, so a module that a `load_module` line in `nginx_extra_config`
+loads is left to that line, as is the module of a single snippet that
+`nginx_extra_config` includes (`/usr/share/nginx/modules/mod-stream.conf` on
+EL, `/etc/nginx/modules-enabled/50-mod-stream.conf` on Debian,
+`modules.d/10-stream.conf` on Arch Linux), or of the snippets a narrower
+wildcard matches (`/usr/share/nginx/modules/mod-http-*.conf`). An `include`
+of every snippet (`/usr/share/nginx/modules/*.conf`,
+`/etc/nginx/modules-enabled/*.conf`, `modules.d/*.conf`) loads every
+installed module, so the role then loads none itself. In each case the role
+warns on every run until the line is removed. Any other source that loads a
+module of `nginx_modules`, such as a snippet directory of your own that
+`nginx_extra_config` includes, or a `load_module` after a quoted `#` on the
+same line, is not detected: remove it, or `nginx -t` fails with "module
+already loaded" (see
+[MIGRATION.md](https://github.com/marcstraube/ansible-collection-server/blob/main/MIGRATION.md)).
 
 ### Package Updates
 
@@ -108,6 +128,26 @@ a partial upgrade there, nginx updates with the full system upgrade. Run the
 role with `latest` together with the system upgrade (`--tags
 system-update,nginx`) to restart nginx after it.
 
+### User
+
+| Variable            | Default | Description                                    |
+| ------------------- | ------- | ---------------------------------------------- |
+| `nginx_user_groups` | `[]`    | Supplementary groups of the user nginx runs as |
+
+Use it when static files belong to a shared group, for example the group the
+PHP-FPM workers run as. The groups are added to the existing ones and must
+exist; the run fails on a missing group. Removing an entry does not remove the
+membership; remove it by hand (`gpasswd -d <user> <group>`). The role reloads
+nginx when the membership changes: the master starts new workers, which take
+the groups of the user at their start. On Debian (`www-data`) and Arch Linux
+(`http`) the user is shared with other web services, which get the groups as
+well and need a restart of their own.
+
+Every group is granted to all code that runs as the web server user, on
+Debian and Arch Linux including PHP-FPM pools and other services that share
+the user. Avoid privileged groups such as `root`, `wheel`, `sudo`, `adm`,
+`shadow`, `ssl-cert`, `systemd-journal`, `docker`, `libvirt` or `disk`.
+
 ### HTTP Core
 
 | Variable                     | Default  | Description                         |
@@ -118,6 +158,27 @@ system-update,nginx`) to restart nginx after it.
 | `nginx_types_hash_max_size`  | `4096`   | Maximum size of types hash table    |
 | `nginx_server_tokens`        | `false`  | Hide Nginx version in headers       |
 | `nginx_client_max_body_size` | `'64m'`  | Client body size limit              |
+
+`nginx_access_log` (default `/var/log/nginx/access.log`) takes an absolute
+path, a `syslog:` destination, or `false` (also `null`, `''`, `'false'`,
+`'no'`, `'off'`, `'0'`) for `access_log off`. Anything else, such as `true` or
+`'on'`, fails the run before any change, since nginx would write the log to
+a file of that name. `nginx_error_log` (default `/var/log/nginx/error.log`)
+is written as it is; nginx has no `off` for it.
+
+`nginx_server_tokens: false` hides the nginx version in the `Server` header
+and on error pages, `true` shows it, and `'build'` adds the build name as
+well (`server_tokens build`).
+
+The on/off switches of the main configuration (`nginx_sendfile`,
+`nginx_tcp_nopush`, `nginx_tcp_nodelay`, `nginx_server_tokens`,
+`nginx_gzip_vary`, `nginx_ssl_prefer_server_ciphers`,
+`nginx_ssl_session_tickets`, `nginx_ssl_stapling_verify`) and of the HSTS
+header (`nginx_hsts_include_subdomains`, `nginx_hsts_preload`) take `true`
+and `false`, `1` and `0`, or a string the `bool` filter maps unambiguously
+(`'true'`, `'false'`, `'yes'`, `'no'`, `'on'`, `'off'`, `'1'`, `'0'`), since
+`-e` passes a string; `'off'` switches the directive off. Anything else fails
+the run before any change.
 
 ### SSL/TLS
 
@@ -247,6 +308,8 @@ certificates per server block (`ssl_verify_client`) only.
 | `nginx_security_headers_enabled` | `true`     | Enable global security headers |
 | `nginx_hsts_enabled`             | `true`     | Enable HSTS                    |
 | `nginx_hsts_max_age`             | `31536000` | HSTS max-age (seconds)         |
+| `nginx_hsts_include_subdomains`  | `true`     | Add `includeSubDomains`        |
+| `nginx_hsts_preload`             | `false`    | Add `preload`                  |
 
 ### Sensitive Paths
 
@@ -340,8 +403,18 @@ nginx_sites:
 | ------------- | ------- | ------------------------ |
 | `nginx_sites` | `[]`    | Site (virtual host) list |
 
-Site types: `static`, `proxy`, `php`, `custom`. See defaults/main.yml for
+Site types: `static`, `proxy`, `php`, `custom` (default `static`); any other
+`type` fails the run before any change. See defaults/main.yml for
 full site definition schema with SSL, basic auth, rate limiting, and locations.
+
+The switches of a site (`enabled`, `http_redirect`, `websocket`,
+`ssl.enabled`, `rate_limit.nodelay`, `basic_auth.enabled`,
+`authentik.enabled`), of the servers of `nginx_upstreams` (`backup`,
+`down`) and, with `nginx_stream_enabled`, of the servers of
+`nginx_stream_upstreams` (`backup`) and of `nginx_stream_servers` (`udp`)
+take `true` or `false` only, without quotes: a quoted `'false'` would read
+as on. `www_redirect` takes `'www'`, `'non-www'`, `true` (same as
+`'www'`) or `false`. Anything else fails the run before any change.
 
 A site without SSL listens on `listen` (default `80`), a site with SSL on
 `listen_ssl` (default `443`) and, with `http_redirect`, also on `listen` for
@@ -386,6 +459,251 @@ The default site listens on 80 and on `443 ssl` (before nginx 1.25.1
 `443 ssl http2` while `nginx_http2_enabled` is on), the same options as the
 SSL sites, so the sites can share port 443 with it. Its HTTP/2 follows
 `nginx_http2_enabled` (see [HTTP/2](#http2)).
+
+### Proxy Request Headers
+
+| Variable / site key           | Default      | Description                                         |
+| ----------------------------- | ------------ | --------------------------------------------------- |
+| `nginx_proxy_headers`         | see defaults | Headers every proxy site sends to its backend       |
+| `proxy_headers` (site)        | –            | Headers of one proxy site, merged over the above    |
+| `proxy_headers` (`locations`) | `false`      | Send the headers of the site from this location too |
+
+Every site of type `proxy` sends `nginx_proxy_headers` (`Host`, `X-Real-IP`,
+`X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host`,
+`X-Forwarded-Port`) to its backend. A `proxy_set_header` in `extra_config`
+does not change them: nginx inherits `proxy_set_header` from the server
+level only into a location that sets none of its own, and the proxy location
+sets them all. The site key `proxy_headers` takes a mapping of header name
+to value and is merged over `nginx_proxy_headers` for that site: a header of
+both replaces the global value (names compare without case), a new header is
+added, and an empty value (`''`) drops the header, so it is not passed to
+the backend. Sites of other types do not use the key, but it is validated
+on every site.
+
+The role writes the values of `proxy_headers` in double quotes and escapes
+`\` and `"` in them, so a value may hold spaces, `;`, `{`, `}`, `#` and
+quotes as plain text; nginx variables such as `$remote_addr` are still
+expanded. The values of `nginx_proxy_headers` are written as they are, in
+nginx syntax, so a global value with spaces or `;` still needs nginx quotes
+there (`'"Bearer abc"'`). In both, a `$` starts a variable.
+
+The merge covers `nginx_proxy_headers` only: the headers the role sets
+itself for `websocket` (`Upgrade`, `Connection`) and authentik
+(`X-authentik-*`) are not changed by it. A `proxy_headers` entry with one of
+these names on a site with `websocket` or authentik on fails the run, as it
+would send the header twice; an empty value is accepted there, since nginx
+sends no header with an empty value (it drops the header of
+`nginx_proxy_headers`, if there is one). A header of `nginx_proxy_headers`
+with such a name is not checked and is sent besides the one of the role on
+these sites; drop it there with an empty value in `proxy_headers`.
+
+The headers apply to the proxy location `location /`. An entry of the site
+key `locations` with its own `proxy_pass` gets them too with
+`proxy_headers: true`: the role writes the same `proxy_set_header` lines at
+the top of the location, before its `config`. A `proxy_set_header` in that
+`config` adds a header, or sends one of the site twice. Since nginx inherits
+`proxy_set_header` from the server level only into a location that sets
+none of its own, such a location no longer gets the `proxy_set_header`
+lines of the server level (from `extra_config`). The switch covers these
+request headers only: `rate_limit` and the `websocket` headers (`Upgrade`,
+`Connection`) stay on `location /`. The forward auth of a site with
+authentik covers every entry of `locations` on its own, with or without the
+switch (see [Authentik Forward Auth](#authentik-forward-auth)). The key is
+`true` or `false`; `true` is accepted on sites of type `proxy` only.
+Anything else fails the run before any change.
+
+Without the switch (the default), a location in `locations` (or in
+`extra_config`) with its own `proxy_pass` does not get the headers: it
+sends what its `config` sets with `proxy_set_header`, or, if it sets none,
+the `proxy_set_header` lines of the server level (from `extra_config`), or
+else the nginx defaults (`Host $proxy_host`, `Connection close`).
+On a site with authentik, the role writes `proxy_set_header` lines for the
+`X-authentik-*` headers into every entry of `locations`, so these locations
+do not get the lines of the server level or of the `http` level (a
+`conf.d` file or an include) either; on a site of another type than `proxy`
+such a location sets the headers it needs in its `config`.
+
+```yaml
+nginx_sites:
+  - name: 'app.example.com'
+    server_names:
+      - 'app.example.com'
+    type: 'proxy'
+    proxy_pass: 'http://127.0.0.1:3000'
+    locations:
+      - path: '/api/'
+        proxy_headers: true
+        config: |
+          proxy_pass http://127.0.0.1:4000;
+```
+
+`X-Forwarded-For` defaults to `$proxy_add_x_forwarded_for`, which keeps an
+`X-Forwarded-For` the client sent and appends the client address. A backend
+that takes the left-most entry as the client address (Express with
+`trust proxy` enabled, for instance) then sees an address the client chose,
+in its logs, rate limits and fail2ban. Give such a backend the client
+address alone:
+
+```yaml
+nginx_sites:
+  - name: 'app.example.com'
+    server_names:
+      - 'app.example.com'
+    type: 'proxy'
+    proxy_pass: 'http://127.0.0.1:3000'
+    proxy_headers:
+      X-Forwarded-For: '$remote_addr'
+      X-Forwarded-Port: ''
+      # RFC 7239 for IPv4 clients (IPv6 needs for="[addr]"); the value
+      # is quoted, so ';' and variables work
+      Forwarded: 'for=$remote_addr;proto=$scheme'
+```
+
+Header names may contain letters, digits, `-`, `_` and `.`; a value is a
+string or number on one line, in `nginx_proxy_headers` as well as in
+`proxy_headers`. Anything else (`null` and `true` included), a name given
+twice in different case, or a `proxy_headers` or `nginx_proxy_headers` that is
+not a mapping fails the run before any change. So does an empty `Host` in
+either (in `nginx_proxy_headers` also `'""'` and `"''"`): nginx does not
+pass a header with an empty value, so the request would reach the backend
+without a `Host` header. To send the host of
+`proxy_pass` instead of the one the client asked for, set `Host:
+'$proxy_host'`.
+
+### Authentik Forward Auth
+
+| Variable / site key            | Default                     | Description                                  |
+| ------------------------------ | --------------------------- | -------------------------------------------- |
+| `nginx_authentik_default_url`  | `''`                        | URL of the authentik outpost                 |
+| `nginx_authentik_outpost_path` | `'/outpost.goauthentik.io'` | Path of the outpost endpoints                |
+| `authentik` (site)             | –                           | `enabled`, `url`, `outpost_path` of the site |
+| `authentik` (`locations`)      | `true`                      | `false` leaves the location without login    |
+
+A site with `authentik.enabled` asks the authentik outpost before every
+request (nginx `auth_request`), following the
+[nginx setup of authentik](https://docs.goauthentik.io/add-secure-apps/providers/proxy/server_nginx/).
+A request without a valid session is sent to the sign-in of authentik, and
+after login the backend receives the user in the `X-authentik-*` headers
+(`username`, `groups`, `entitlements`, `email`, `name`, `uid`, `jwt` and
+the `meta-*` headers of the outpost). The outpost location
+(`outpost_path`, default `nginx_authentik_outpost_path`) proxies to `url`
+(default `nginx_authentik_default_url`) and stays reachable without login,
+as do the ACME challenge location and `nginx_global_locations`. The outpost
+location is a `^~` prefix, so no regex location takes its requests.
+
+The forward auth applies to every location the role builds for the site
+type (`location /` of `static`, `php` and `proxy` sites, the PHP location of
+`php` sites and the static asset location of `static` sites) and to every
+entry of `locations`. A `custom` site builds no location of its own: there
+the forward auth is set on the server level, so it also covers a request
+no location matches and the locations of `extra_config` (see below). The
+role passes the `X-authentik-*` headers with
+`proxy_set_header` in `location /` of a proxy site and in every entry of
+`locations`, and as `HTTP_X_AUTHENTIK_*` with `fastcgi_param` in the PHP
+location. Both replace a header of the same name the client sent, so the
+backend sees the values of authentik only. A location that needs no login,
+such as a health check or an API with a token of its own, sets
+`authentik: false`; the role then drops the `X-authentik-*` headers the
+client sent with `proxy_set_header` instead, so a backend behind
+`proxy_pass` cannot be given a forged user:
+
+```yaml
+nginx_sites:
+  - name: 'app.example.com'
+    server_names:
+      - 'app.example.com'
+    type: 'proxy'
+    proxy_pass: 'http://127.0.0.1:3000'
+    authentik:
+      enabled: true
+      url: 'http://127.0.0.1:9000'
+    locations:
+      # Requires login, like location /
+      - path: '/admin/'
+        proxy_headers: true
+        config: |
+          proxy_pass http://127.0.0.1:3001;
+      # Reachable without login
+      - path: '= /health'
+        authentik: false
+        config: |
+          proxy_pass http://127.0.0.1:3000;
+```
+
+The key `authentik` of a location is `true` or `false` and is accepted on
+sites with `authentik.enabled` only; anything else fails the run before any
+change.
+
+A request goes to the location nginx selects: a regex location wins over a
+prefix location without `^~`. On a `static` or `php` site a request below
+an opted-out prefix location for an asset (`.css`, `.png`, ...) or a `.php`
+file therefore still needs the login. The other way round, an opted-out
+regex location (`~* \.json$`) opens the matching requests below every
+protected prefix location as well. Open a static path with `^~` or `=`, as
+`^~ /open/` below; on a `php` site a `^~` location is not passed to the PHP
+location, so it needs a nested `location ~ \.php$` with its own
+`fastcgi_pass`, or else nginx sends the PHP files as they are:
+
+```yaml
+nginx_sites:
+  - name: 'www.example.com'
+    server_names:
+      - 'www.example.com'
+    root: '/var/www/example'
+    authentik:
+      enabled: true
+      url: 'http://127.0.0.1:9000'
+    locations:
+      - path: '^~ /open/'
+        authentik: false
+        config: |
+          try_files $uri =404;
+```
+
+nginx checks the login after the rewrite phase, so a `return` in the
+`config` of a location answers before the login is checked. The role writes
+`error_page 401` into each protected location, which ends the inheritance
+of the `error_page` lines of the server level (from `extra_config`) there;
+such a location sets its own error pages in its `config`. On a `php` site a
+request that `location /` passes on to `/index.php` is checked again in the
+PHP location, so the outpost gets two requests for it. Static assets of a
+site with authentik are sent with `Cache-Control: private`, so a shared
+cache does not hand them to clients without login. A nested
+location in the `config` inherits the forward auth and the `X-authentik-*`
+headers, but `proxy_set_header` lines of its own end the inheritance of
+the headers: there the `X-authentik-*` headers the client sent reach the
+backend. On a site of another type than `custom`, a location in
+`extra_config` gets no forward auth. In an entry of
+`locations` the role writes `proxy_set_header` only, so a `config` that
+passes the request with `fastcgi_pass`, `uwsgi_pass`, `scgi_pass` or
+`grpc_pass` sets the `X-authentik-*` headers for its backend itself
+(`fastcgi_param HTTP_X_AUTHENTIK_USERNAME $authentik_username;` and so on,
+or an empty value in an opted-out location); otherwise the headers the
+client sent reach that backend. `basic_auth` and authentik do not combine
+on one site: the 401 of the basic auth goes to the sign-in of authentik.
+
+On a `custom` site the role writes the forward auth (`auth_request`,
+`error_page 401`, `auth_request_set`) and `proxy_set_header` lines for the
+`X-authentik-*` headers on the server level, and `auth_request off;` into
+the outpost, the ACME challenge, the `deny_patterns` and the
+`nginx_global_locations` locations and into the entries of `locations` with
+`authentik: false`. The locations of `extra_config` inherit these lines
+with the nginx rules of inheritance, so each of them needs a look:
+
+- A location with `proxy_set_header` lines of its own does not inherit the
+  `X-authentik-*` lines; it repeats them
+  (`proxy_set_header X-authentik-username $authentik_username;` and so on
+  for every header listed above), or else the headers the client sent
+  reach its backend. The same holds for `fastcgi_pass`, `uwsgi_pass`,
+  `scgi_pass` and `grpc_pass`, which need the matching parameter lines.
+- A location with an `error_page` of its own does not inherit the
+  redirect to the sign-in and answers a request without login with a bare
+  401; it adds `error_page 401 = @goauthentik_proxy_signin;`.
+- A location that must stay open, such as an own ACME challenge location
+  (with which the role leaves its own out), sets `auth_request off;`.
+- The server-level `proxy_set_header` lines end the inheritance of the
+  `proxy_set_header` lines of the `http` level (a `conf.d` file or an
+  include); a location that relies on them repeats them.
 
 ### ACME / Let's Encrypt
 
@@ -515,8 +833,26 @@ which provides `semanage`.
 
 `type` accepts `httpd_sys_rw_content_t`, `httpd_sys_ra_content_t` (append
 only), `httpd_log_t` and `httpd_cache_t`. A `path` consists of letters,
-digits and `.`, `_`, `@`, `-`; it becomes part of the file context regex,
-with the dots escaped.
+digits and `.`, `_`, `@`, `-`, and `*` as a whole component; it becomes part
+of the file context regex, with the dots escaped.
+
+A `*` component matches exactly one component, for a writable directory whose
+path changes with every release (`/srv/app/builds/*/cache`); it becomes
+`[^/]+` in the file context. At least two components precede the first
+`*` (`/var/www/*/cache`), so a context never covers every directory below a
+top level directory (`/*`, `/var/*` and `/*/data` are rejected). The role
+creates no directory for such an entry, so `owner`, `group` and `mode` are
+rejected with it, as is a `*` inside a component (`release-*`). On every run the role checks the label of
+every existing match and restores the labels below a match whose label
+differs. A directory the deployment creates later inherits the type of its
+parent, like any new directory; the deployment runs `restorecon -R` on it
+right after creating it. The file context makes that the right label and
+keeps it when the file system is relabeled:
+
+```bash
+mkdir -p /srv/app/builds/2026-12-08/cache
+restorecon -R /srv/app/builds/2026-12-08/cache
+```
 
 With `owner`, `group` or `mode` set, the role creates the directory on every
 platform and enforces all three on every run. Missing parent directories are
@@ -545,7 +881,7 @@ nginx_writable_paths:
 
 Removing an entry leaves the directory and its file context in place. Remove
 the context by hand with `semanage fcontext -d '<path>(/.*)?'` (dots escaped
-as `\.`) and run `restorecon -R <path>`.
+as `\.`, `*` written as `[^/]+`) and run `restorecon -R <path>`.
 
 ```yaml
 nginx_writable_paths:
@@ -554,6 +890,8 @@ nginx_writable_paths:
     owner: 'nginx'
     group: 'nginx'
     mode: '0750'
+  # Cache of every release, labeled only
+  - path: '/srv/app/builds/*/cache'
   # Log directory below /var/log
   - path: '/var/log/app'
     type: 'httpd_log_t'
@@ -595,18 +933,14 @@ Stream connections are not logged: the `stream` context of nginx has no
 access log by default and the role has no variable for one. Errors still go
 to the error log.
 
-The stream module is a dynamic module on all supported platforms. Install it
-with `nginx_modules: ['stream']` and load it with `nginx_extra_config`; the
-role's `nginx.conf` does not include the module snippets of the distribution
-packages. The module path is the same for stable and mainline on Arch Linux.
-Bind a stream server to the address it serves rather than to all interfaces;
-see [Firewall](#firewall) for opening its port.
+The stream module is a dynamic module on all supported platforms; the role
+installs and loads it with `nginx_modules: ['stream']`. Bind a stream server
+to the address it serves rather than to all interfaces; see
+[Firewall](#firewall) for opening its port.
 
 ```yaml
 nginx_modules:
   - 'stream'
-# Arch Linux and Debian; EL: /usr/lib64/nginx/modules/ngx_stream_module.so
-nginx_extra_config: 'load_module /usr/lib/nginx/modules/ngx_stream_module.so;'
 nginx_stream_enabled: true
 nginx_stream_upstreams:
   - name: 'mysql_backend'

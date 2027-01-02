@@ -111,9 +111,25 @@ provisioner:
         postfixadmin_db_type: 'postgresql'
         postfixadmin_db_password: 'test-db-Password-42'
         postfixadmin_db_create: true
+        # The postfix user with SELECT on the columns of the lookups only
         postfixadmin_db_readers:
           - name: 'postfix'
             password: 'postfix-Reader-42'
+            select_columns:
+              - 'domain.domain'
+              - 'domain.active'
+              - 'domain.backupmx'
+              - 'mailbox.username'
+              - 'mailbox.maildir'
+              - 'mailbox.domain'
+              - 'mailbox.active'
+              - 'alias.address'
+              - 'alias.goto'
+              - 'alias.domain'
+              - 'alias.active'
+              - 'alias_domain.alias_domain'
+              - 'alias_domain.target_domain'
+              - 'alias_domain.active'
           - name: 'dovecot'
             password: 'dovecot-Reader-42'
         # Dovecot with the defaults of the mail stack contract: unix

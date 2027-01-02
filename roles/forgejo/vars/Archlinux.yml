@@ -1,0 +1,19 @@
+---
+#
+# forgejo — Arch Linux
+#
+
+# Packages Forgejo needs besides its binary
+__forgejo_packages:
+  - git
+
+# Package of the package method
+__forgejo_package: 'forgejo'
+
+# Socket of a MariaDB server of the distribution
+__forgejo_mariadb_socket: '/run/mysqld/mysqld.sock'
+
+# Service user of the binary method when forgejo_user is empty. The git
+# package creates a system user git of its own (git daemon user, home /,
+# git-shell), so Forgejo takes the name of the package method instead
+__forgejo_default_user: 'forgejo'

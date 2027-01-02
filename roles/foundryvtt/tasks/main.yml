@@ -1,0 +1,643 @@
+---
+- name: Main | Load OS-specific variables
+  ansible.builtin.include_vars: '{{ item }}'
+  with_first_found:
+    - files:
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}-{{ ansible_facts["distribution_major_version"] }}.yml'
+        - '{{ ansible_facts["distribution"] }}.yml'
+        - '{{ ansible_facts["os_family"] }}.yml'
+      paths:
+        - 'vars'
+  tags:
+    - always
+
+# Every validation collects one message per failed check, so a run names
+# exactly what is wrong. The checks run before any change.
+- name: Main | Validate the general settings
+  ansible.builtin.assert:
+    that:
+      - __foundryvtt_errors | length == 0
+    fail_msg: '{{ __foundryvtt_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __foundryvtt_errors: >-
+      {{ [
+           ("foundryvtt_install_root must be an absolute path of at least two components of letters, digits "
+            ~ "and . _ @ + -, no '.', '..', '//' or trailing '/', not a directory of the system (got '"
+            ~ foundryvtt_install_root ~ "').")
+             if not (foundryvtt_install_root is string
+                     and foundryvtt_install_root is match(__foundryvtt_path_regex)
+                     and foundryvtt_install_root is match(__foundryvtt_deep_path_regex)
+                     and foundryvtt_install_root not in __foundryvtt_system_dirs
+                     and foundryvtt_install_root is not match(__foundryvtt_protected_regex)) else '',
+           ("foundryvtt_data_root must be an absolute path of at least two components of letters, digits "
+            ~ "and . _ @ + -, no '.', '..', '//' or trailing '/', not a directory of the system (got '"
+            ~ foundryvtt_data_root ~ "').")
+             if not (foundryvtt_data_root is string
+                     and foundryvtt_data_root is match(__foundryvtt_path_regex)
+                     and foundryvtt_data_root is match(__foundryvtt_deep_path_regex)
+                     and foundryvtt_data_root not in __foundryvtt_system_dirs
+                     and foundryvtt_data_root is not match(__foundryvtt_protected_regex)) else '',
+           ("foundryvtt_install_root must not lie in or below " ~ (__foundryvtt_data_system_roots | join(', '))
+            ~ ": the role sets owner and mode of the directory and of the release directories in it (got '"
+            ~ foundryvtt_install_root ~ "').")
+             if foundryvtt_install_root is string
+                and foundryvtt_install_root is match(__foundryvtt_data_system_regex) else '',
+           ("foundryvtt_data_root must not lie in or below " ~ (__foundryvtt_data_system_roots | join(', '))
+            ~ ", except the default /var/lib/foundryvtt: the role takes over empty directories in it as data "
+            ~ "directories (got '" ~ foundryvtt_data_root ~ "').")
+             if foundryvtt_data_root is string and foundryvtt_data_root != '/var/lib/foundryvtt'
+                and foundryvtt_data_root is match(__foundryvtt_data_system_regex) else '',
+           ("foundryvtt_install_root and foundryvtt_data_root must not contain each other (got '"
+            ~ foundryvtt_install_root ~ "' and '" ~ foundryvtt_data_root ~ "').")
+             if foundryvtt_install_root is string and foundryvtt_data_root is string
+                and ((foundryvtt_install_root ~ '/') is match((foundryvtt_data_root ~ '/') | regex_escape)
+                     or (foundryvtt_data_root ~ '/') is match((foundryvtt_install_root ~ '/') | regex_escape))
+             else '',
+           ("foundryvtt_node_binary must be an absolute path of letters, digits and . _ @ + - (got '"
+            ~ foundryvtt_node_binary ~ "').")
+             if not (foundryvtt_node_binary is string
+                     and foundryvtt_node_binary is match(__foundryvtt_path_regex)) else '',
+           ("foundryvtt_start_timeout must be a number of seconds of at least 1 (got '"
+            ~ foundryvtt_start_timeout ~ "').")
+             if not (foundryvtt_start_timeout | string is match('^[0-9]+\Z')
+                     and foundryvtt_start_timeout | int >= 1) else '',
+           ("foundryvtt_source_file_pattern must be a file name with {version} (got '"
+            ~ foundryvtt_source_file_pattern ~ "').")
+             if not (foundryvtt_source_file_pattern is string and '{version}' in foundryvtt_source_file_pattern
+                     and '/' not in foundryvtt_source_file_pattern) else '',
+           ('foundryvtt_node_versions must be a non-empty list of mappings with min and below, '
+            ~ "e.g. [{min: '24.22.3', below: '25'}] (got " ~ (foundryvtt_node_versions | to_json) ~ ').')
+             if not (foundryvtt_node_versions is sequence and foundryvtt_node_versions is not string
+                     and foundryvtt_node_versions | length > 0
+                     and foundryvtt_node_versions | reject('mapping') | list | length == 0
+                     and foundryvtt_node_versions | selectattr('min', 'undefined') | list | length == 0
+                     and foundryvtt_node_versions | selectattr('below', 'undefined') | list | length == 0)
+             else '',
+           ('foundryvtt_instances must be a list (got ' ~ (foundryvtt_instances | type_debug) ~ ').')
+             if not (foundryvtt_instances is sequence and foundryvtt_instances is not string
+                     and foundryvtt_instances is not mapping) else '',
+           ('foundryvtt_shared_dirs must be a list (got ' ~ (foundryvtt_shared_dirs | type_debug) ~ ').')
+             if not (foundryvtt_shared_dirs is sequence and foundryvtt_shared_dirs is not string
+                     and foundryvtt_shared_dirs is not mapping) else ''
+         ] | select | list }}
+  when: foundryvtt_enabled | bool
+  tags:
+    - always
+
+# The loop runs over the indexes, so neither the loop item nor the result
+# carries an administrator password and the failure message stays visible.
+- name: Main | Validate the instances
+  ansible.builtin.assert:
+    that:
+      - __foundryvtt_errors | length == 0
+    fail_msg: 'foundryvtt_instances entry {{ __foundryvtt_index }}: {{ __foundryvtt_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __foundryvtt_entry: '{{ foundryvtt_instances[__foundryvtt_index] }}'
+    __foundryvtt_present: "{{ __foundryvtt_entry.state | default('present') == 'present' }}"
+    __foundryvtt_errors: >-
+      {{ (['is not a mapping with name, version and port.'] if __foundryvtt_entry is not mapping else [
+           ('has unknown keys: ' ~ (__foundryvtt_entry | list | difference(__foundryvtt_instance_keys) | join(', '))
+            ~ '. Known keys: ' ~ (__foundryvtt_instance_keys | join(', ')) ~ '.')
+             if __foundryvtt_entry | list | difference(__foundryvtt_instance_keys) | length > 0 else '',
+           ("name must match " ~ __foundryvtt_name_regex ~ " (lower case letters, digits, '-' and '_', "
+            ~ "at most 21 characters; got '" ~ __foundryvtt_entry.name | default('') ~ "').")
+             if not (__foundryvtt_entry.name | default('') is string
+                     and __foundryvtt_entry.name | default('') is match(__foundryvtt_name_regex)) else '',
+           ("version must be a quoted release version such as '14.371' (got '"
+            ~ __foundryvtt_entry.version | default('') ~ "'; YAML reads an unquoted 14.360 as the number 14.36).")
+             if not (__foundryvtt_entry.version | default('') is string
+                     and __foundryvtt_entry.version | default('') is match(__foundryvtt_version_regex)) else '',
+           ("port must be 1024-65535; the service runs without privileges (got '"
+            ~ __foundryvtt_entry.port | default('') ~ "').")
+             if not (__foundryvtt_entry.port | default('') | string is match('^[0-9]+\Z')
+                     and __foundryvtt_entry.port | int >= 1024 and __foundryvtt_entry.port | int <= 65535) else '',
+           ("state must be 'present' or 'absent' (got '" ~ __foundryvtt_entry.state | default('') ~ "').")
+             if __foundryvtt_entry.state | default('present') not in ['present', 'absent'] else '',
+           ("data_dir must be an absolute path of at least two components of letters, digits and . _ @ + -, "
+            ~ "no '.', '..', '//' or trailing '/', not a directory of the system and not below "
+            ~ (__foundryvtt_protected_roots | join(', ')) ~ " (got '" ~ __foundryvtt_entry.data_dir | default('')
+            ~ "').")
+             if __foundryvtt_entry.data_dir is defined
+                and not (__foundryvtt_entry.data_dir is string
+                         and __foundryvtt_entry.data_dir is match(__foundryvtt_path_regex)
+                         and __foundryvtt_entry.data_dir is match(__foundryvtt_deep_path_regex)
+                         and __foundryvtt_entry.data_dir not in __foundryvtt_system_dirs
+                         and __foundryvtt_entry.data_dir is not match(__foundryvtt_protected_regex)) else '',
+           ("data_dir must not lie below " ~ (__foundryvtt_data_system_roots | join(', '))
+            ~ " other than below foundryvtt_data_root " ~ foundryvtt_data_root
+            ~ "; the instance user would own it (got '" ~ __foundryvtt_entry.data_dir ~ "').")
+             if __foundryvtt_entry.data_dir is defined
+                and __foundryvtt_entry.data_dir is string
+                and __foundryvtt_entry.data_dir is match(__foundryvtt_data_system_regex)
+                and __foundryvtt_entry.data_dir is not match((foundryvtt_data_root ~ '/') | regex_escape)
+                and __foundryvtt_entry.data_dir != foundryvtt_data_root else '',
+           'needs admin_password (from the vault): every present instance gets an administrator password.'
+             if __foundryvtt_present | bool
+                and not (__foundryvtt_entry.admin_password | default('') is string
+                         and __foundryvtt_entry.admin_password | default('') | length > 0) else '',
+           'password_salt must be a string.'
+             if __foundryvtt_entry.password_salt | default('') is not string else '',
+           'hostname and route_prefix must be strings without whitespace.'
+             if [__foundryvtt_entry.hostname | default(''), __foundryvtt_entry.route_prefix | default('')]
+                | reject('string') | list | length > 0
+                or [__foundryvtt_entry.hostname | default(''), __foundryvtt_entry.route_prefix | default('')]
+                   | select('string') | select('search', '\s') | list | length > 0 else '',
+           ("proxy_ssl must be true or false (got '" ~ __foundryvtt_entry.proxy_ssl | default('') ~ "').")
+             if __foundryvtt_entry.proxy_ssl is defined and __foundryvtt_entry.proxy_ssl is not boolean else '',
+           ("proxy_port must be 1-65535 (got '" ~ __foundryvtt_entry.proxy_port | default('') ~ "').")
+             if __foundryvtt_entry.proxy_port is defined
+                and not (__foundryvtt_entry.proxy_port | string is match('^[0-9]+\Z')
+                         and __foundryvtt_entry.proxy_port | int >= 1
+                         and __foundryvtt_entry.proxy_port | int <= 65535) else '',
+           'options must be a mapping of options.json keys.'
+             if __foundryvtt_entry.options | default({}) is not mapping else '',
+           ('options must not set ' ~ (__foundryvtt_entry.options | list | intersect(__foundryvtt_reserved_options)
+                                       | join(', '))
+            ~ ': the role sets them from port, hostname, route_prefix, proxy_ssl, proxy_port and password_salt, '
+            ~ 'and the service passes --dataPath.')
+             if __foundryvtt_entry.options | default({}) is mapping
+                and __foundryvtt_entry.options | default({}) | list | intersect(__foundryvtt_reserved_options)
+                    | length > 0 else '',
+           ('shared_dirs must be a list (got ' ~ (__foundryvtt_entry.shared_dirs | type_debug)
+            ~ '); [] links no shared directory.')
+             if __foundryvtt_entry.shared_dirs is defined
+                and not (__foundryvtt_entry.shared_dirs is sequence and __foundryvtt_entry.shared_dirs is not string
+                         and __foundryvtt_entry.shared_dirs is not mapping) else ''
+         ]) | select | list }}
+  loop: '{{ range(foundryvtt_instances | length) | list }}'
+  loop_control:
+    loop_var: __foundryvtt_index
+    label: >-
+      {{ foundryvtt_instances[__foundryvtt_index].name | default('(no name)')
+         if foundryvtt_instances[__foundryvtt_index] is mapping else '(not a mapping)' }}
+  when: foundryvtt_enabled | bool
+  tags:
+    - always
+
+# Facts outlive the role: a second run in the same play starts empty
+- name: Main | Reset the instance, restart, configured and shared lists
+  ansible.builtin.set_fact:
+    __foundryvtt_instance_list: []
+    __foundryvtt_restart: []
+    __foundryvtt_applied: []
+    # Problems with the links of the shared directories, reported after the
+    # services (instance.yml)
+    __foundryvtt_shared_errors: []
+    # Set by configure.yml; without the configuration tasks every pending
+    # restart counts as one of an earlier run (service.yml)
+    __foundryvtt_restart_carried: null
+  when: foundryvtt_enabled | bool
+  tags:
+    - always
+
+# One entry per instance with the defaults filled in, the options.json
+# keys the role sets and its shared directories (shared_dirs_own: from the
+# instance, not from foundryvtt_shared_dirs). The administrator password
+# stays out of it: the configuration helper (instance.yml) reads it from
+# foundryvtt_instances by the index.
+- name: Main | Build the instance list
+  ansible.builtin.set_fact:
+    __foundryvtt_instance_list: >-
+      {{ __foundryvtt_instance_list + [{
+           'index': __foundryvtt_index,
+           'name': __foundryvtt_entry.name,
+           'version': __foundryvtt_entry.version,
+           'port': __foundryvtt_entry.port | int,
+           'state': __foundryvtt_entry.state | default('present'),
+           'user': __foundryvtt_user_prefix ~ __foundryvtt_entry.name,
+           'data_dir': __foundryvtt_entry.data_dir | default(foundryvtt_data_root ~ '/' ~ __foundryvtt_entry.name,
+                                                             true),
+           'options': (__foundryvtt_entry.options | default({}))
+                      | combine({'port': __foundryvtt_entry.port | int, 'upnp': false})
+                      | combine({'hostname': __foundryvtt_entry.hostname}
+                                if __foundryvtt_entry.hostname | default('') | length > 0 else {})
+                      | combine({'routePrefix': __foundryvtt_entry.route_prefix}
+                                if __foundryvtt_entry.route_prefix | default('') | length > 0 else {})
+                      | combine({'proxySSL': __foundryvtt_entry.proxy_ssl}
+                                if __foundryvtt_entry.proxy_ssl is defined else {})
+                      | combine({'proxyPort': __foundryvtt_entry.proxy_port | int}
+                                if __foundryvtt_entry.proxy_port is defined else {})
+                      | combine({'passwordSalt': __foundryvtt_entry.password_salt}
+                                if __foundryvtt_entry.password_salt | default('') | length > 0 else {}),
+           'shared_dirs': __foundryvtt_entry.shared_dirs | default(foundryvtt_shared_dirs),
+           'shared_dirs_own': __foundryvtt_entry.shared_dirs is defined
+         }] }}
+  vars:
+    __foundryvtt_entry: '{{ foundryvtt_instances[__foundryvtt_index] }}'
+  loop: '{{ range(foundryvtt_instances | length) | list }}'
+  loop_control:
+    loop_var: __foundryvtt_index
+    label: '{{ foundryvtt_instances[__foundryvtt_index].name }}'
+  when: foundryvtt_enabled | bool
+  tags:
+    - always
+
+- name: Main | Record the present instances and their versions
+  ansible.builtin.set_fact:
+    __foundryvtt_present_instances: "{{ __foundryvtt_list | selectattr('state', 'eq', 'present') | list }}"
+    __foundryvtt_absent_instances: "{{ __foundryvtt_list | selectattr('state', 'eq', 'absent') | list }}"
+    __foundryvtt_versions: >-
+      {{ __foundryvtt_list | selectattr('state', 'eq', 'present') | map(attribute='version') | unique | list }}
+  vars:
+    __foundryvtt_list: '{{ __foundryvtt_instance_list | default([]) }}'
+  when: foundryvtt_enabled | bool
+  tags:
+    - always
+
+# Names select the unit and the user, so they are unique across all
+# entries, absent ones included. Ports and data directories only need to be
+# unique among the running instances; the data directory of an absent
+# instance stays where it is.
+- name: Main | Validate unique names and ports
+  ansible.builtin.assert:
+    that:
+      - __foundryvtt_errors | length == 0
+    fail_msg: '{{ __foundryvtt_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __foundryvtt_names: "{{ __foundryvtt_instance_list | default([]) | map(attribute='name') | list }}"
+    __foundryvtt_ports: "{{ __foundryvtt_present_instances | map(attribute='port') | list }}"
+    __foundryvtt_errors: >-
+      {{ [
+           ('foundryvtt_instances names must be unique (used more than once: '
+            ~ (__foundryvtt_names | community.general.counter | dict2items | selectattr('value', 'gt', 1)
+               | map(attribute='key') | join(', ')) ~ ').')
+             if __foundryvtt_names | length != __foundryvtt_names | unique | length else '',
+           ('foundryvtt_instances ports must be unique among the present instances (used more than once: '
+            ~ (__foundryvtt_ports | community.general.counter | dict2items | selectattr('value', 'gt', 1)
+               | map(attribute='key') | join(', ')) ~ ').')
+             if __foundryvtt_ports | length != __foundryvtt_ports | unique | length else ''
+         ] | select | list }}
+  when: foundryvtt_enabled | bool
+  tags:
+    - always
+
+# Foundry Virtual Tabletop refuses a data path inside the application
+# directory. Two instances in one directory, or one inside the other, would
+# share or overwrite their worlds; the loop reports every pair at the outer
+# directory. A data directory that holds foundryvtt_data_root would hold the
+# default data directories of other instances. Paths compare with a
+# trailing slash, so /srv/a does not contain /srv/ab.
+- name: Main | Validate the data directories
+  ansible.builtin.assert:
+    that:
+      - __foundryvtt_errors | length == 0
+    fail_msg: 'Instance {{ __foundryvtt_instance.name }}: {{ __foundryvtt_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __foundryvtt_dir: '{{ __foundryvtt_instance.data_dir ~ "/" }}'
+    __foundryvtt_inner_dirs: >-
+      {{ __foundryvtt_present_instances | rejectattr('name', 'eq', __foundryvtt_instance.name)
+         | map(attribute='data_dir') | map('regex_replace', '$', '/')
+         | select('match', __foundryvtt_dir | regex_escape) | list }}
+    __foundryvtt_errors: >-
+      {{ [
+           ('data directory ' ~ __foundryvtt_instance.data_dir ~ ' is or contains the data directory of another '
+            ~ 'present instance (' ~ (__foundryvtt_inner_dirs | map('regex_replace', '/$', '') | join(', ')) ~ ').')
+             if __foundryvtt_inner_dirs | length > 0 else '',
+           ('data directory ' ~ __foundryvtt_instance.data_dir ~ ' must not be inside foundryvtt_install_root '
+            ~ foundryvtt_install_root ~ ': Foundry Virtual Tabletop refuses a data path inside the application.')
+             if __foundryvtt_dir is match((foundryvtt_install_root ~ '/') | regex_escape) else '',
+           ('data directory ' ~ __foundryvtt_instance.data_dir ~ ' must not be or contain foundryvtt_install_root '
+            ~ foundryvtt_install_root ~ '.')
+             if (foundryvtt_install_root ~ '/') is match(__foundryvtt_dir | regex_escape) else '',
+           ('data directory ' ~ __foundryvtt_instance.data_dir ~ ' must not be or contain foundryvtt_data_root '
+            ~ foundryvtt_data_root ~ ', the parent of the default data directories.')
+             if (foundryvtt_data_root ~ '/') is match(__foundryvtt_dir | regex_escape) else ''
+         ] | select | list }}
+  loop: '{{ __foundryvtt_present_instances }}'
+  loop_control:
+    loop_var: __foundryvtt_instance
+    label: '{{ __foundryvtt_instance.name }}'
+  when: foundryvtt_enabled | bool
+  tags:
+    - always
+
+# foundryvtt_shared_dirs, and shared_dirs of every present instance, which
+# replaces it for that instance. The services only read a shared directory:
+# it must lie where they see it (not hidden by ProtectHome or PrivateTmp,
+# not on a tmpfs), outside the directories of the system, whose files the
+# instances would serve, and outside every directory the role or an
+# instance writes (data directories of all instances, absent ones too, the
+# data root and the release root), both ways, and outside every other
+# shared directory (one message per nested pair, at the inner path, across
+# all lists; the same path in several entries is fine). The name is a
+# relative path below Data, not one of the folders Foundry Virtual Tabletop
+# writes into nor below one whose subfolders are packages, and no name of a
+# list equals or lies below another. One message per invalid setting of an
+# entry; a nested loop over the entries, so the result is a string.
+- name: Main | Validate the shared directories
+  ansible.builtin.assert:
+    that:
+      - __foundryvtt_errors | trim | length == 0
+    fail_msg: '{{ __foundryvtt_errors | trim }}'
+    quiet: true
+  vars:
+    __foundryvtt_prefix: >-
+      {{ 'foundryvtt_shared_dirs' if __foundryvtt_list.name is none
+         else 'Instance ' ~ __foundryvtt_list.name ~ ': shared_dirs' }}
+    __foundryvtt_data_dirs: "{{ __foundryvtt_instance_list | map(attribute='data_dir') | unique | list }}"
+    # Every shared path on the host: foundryvtt_shared_dirs and the lists of
+    # the present instances
+    __foundryvtt_shared_paths: >-
+      {{ ([foundryvtt_shared_dirs]
+          + (__foundryvtt_present_instances | selectattr('shared_dirs_own') | map(attribute='shared_dirs') | list))
+         | flatten(levels=1) | select('mapping') | selectattr('path', 'defined') | map(attribute='path')
+         | select('string') | unique | list }}
+    __foundryvtt_names: >-
+      {{ __foundryvtt_list.shared_dirs | select('mapping') | selectattr('name', 'defined')
+         | map(attribute='name') | map('string') | list }}
+    __foundryvtt_errors: >-
+      {%- set ns = namespace(errors=[]) -%}
+      {%- for entry in __foundryvtt_list.shared_dirs -%}
+      {%- set p = __foundryvtt_prefix ~ ' entry ' ~ loop.index0 ~ ': ' -%}
+      {%- if entry is not mapping -%}
+      {%- set ns.errors = ns.errors + [p ~ 'is not a mapping with name and path.'] -%}
+      {%- else -%}
+      {%- set unknown = entry | list | difference(__foundryvtt_shared_dir_keys) -%}
+      {%- if unknown | length > 0 -%}
+      {%- set ns.errors = ns.errors + [p ~ 'has unknown keys: ' ~ (unknown | join(', ')) ~ '. Known keys: '
+                                       ~ (__foundryvtt_shared_dir_keys | join(', ')) ~ '.'] -%}
+      {%- endif -%}
+      {%- if not (entry.name is defined and entry.name is string
+                  and entry.name is match(__foundryvtt_shared_name_regex)) -%}
+      {%- set ns.errors = ns.errors + [p ~ "name must be a relative path below Data of one to four folder names "
+                                       ~ "joined by '/', each of letters, digits and . _ @ + -, at most 100 "
+                                       ~ "characters, not starting with '.' or '-'; no '.', '..', '//', leading "
+                                       ~ "or trailing '/' (got '" ~ entry.name | default('') ~ "')."] -%}
+      {%- elif entry.name in __foundryvtt_data_folders -%}
+      {%- set ns.errors = ns.errors + [p ~ 'name must not be ' ~ (__foundryvtt_data_folders | join(', '))
+                                       ~ ': Foundry Virtual Tabletop writes a README.txt into these folders of Data '
+                                       ~ "on every start, a read-only link in their place stops it; put the link "
+                                       ~ "below assets, e.g. assets/shared (got '" ~ entry.name ~ "')."] -%}
+      {%- elif entry.name.split('/') | first in __foundryvtt_package_folders -%}
+      {%- set ns.errors = ns.errors + [p ~ 'name must not lie below ' ~ (__foundryvtt_package_folders | join(', '))
+                                       ~ ': Foundry Virtual Tabletop treats their subfolders as packages and writes '
+                                       ~ "into them when it installs or updates one (got '" ~ entry.name ~ "')."] -%}
+      {%- else -%}
+      {%- for other in __foundryvtt_names | unique -%}
+      {%- if other != entry.name and (entry.name ~ '/') is match((other ~ '/') | regex_escape) -%}
+      {%- set ns.errors = ns.errors + [p ~ 'name ' ~ entry.name ~ ' lies below the link ' ~ other
+                                       ~ ' of the same list: no link may lie inside another.'] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- set path = entry.path | default('') -%}
+      {%- if not (path is string and path is match(__foundryvtt_path_regex)
+                  and path is match(__foundryvtt_deep_path_regex)) -%}
+      {%- set ns.errors = ns.errors + [p ~ "path must be an absolute path of at least two components of letters, "
+                                       ~ "digits and . _ @ + -, no '.', '..', '//' or trailing '/' (got '"
+                                       ~ path ~ "')."] -%}
+      {%- else -%}
+      {%- if path is match(__foundryvtt_protected_regex) -%}
+      {%- set ns.errors = ns.errors + [p ~ 'path must not lie below ' ~ (__foundryvtt_protected_roots | join(', '))
+                                       ~ ': the services run with ProtectHome=true and PrivateTmp=true and do not '
+                                       ~ "see /home, /root, /run/user, /tmp or /var/tmp, /run is a tmpfs, and /proc, "
+                                       ~ "/sys, /dev and /boot are no place for shared files (got '"
+                                       ~ path ~ "')."] -%}
+      {%- endif -%}
+      {%- if path is match(__foundryvtt_data_system_regex) -%}
+      {%- set ns.errors = ns.errors + [p ~ 'path must not lie in or below '
+                                       ~ (__foundryvtt_data_system_roots | join(', '))
+                                       ~ ": the instances would serve files of the system (got '" ~ path ~ "')."] -%}
+      {%- endif -%}
+      {%- for root in [{'var': 'foundryvtt_install_root', 'path': foundryvtt_install_root},
+                       {'var': 'foundryvtt_data_root', 'path': foundryvtt_data_root}] -%}
+      {%- if (path ~ '/') is match((root.path ~ '/') | regex_escape)
+             or (root.path ~ '/') is match((path ~ '/') | regex_escape) -%}
+      {%- set ns.errors = ns.errors + [p ~ 'path must not be, contain or lie inside ' ~ root.var ~ ' ' ~ root.path
+                                       ~ " (got '" ~ path ~ "')."] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set overlap = namespace(dirs=[]) -%}
+      {%- for data_dir in __foundryvtt_data_dirs -%}
+      {%- if (path ~ '/') is match((data_dir ~ '/') | regex_escape)
+             or (data_dir ~ '/') is match((path ~ '/') | regex_escape) -%}
+      {%- set overlap.dirs = overlap.dirs + [data_dir] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if overlap.dirs | length > 0 -%}
+      {%- set ns.errors = ns.errors + [p ~ 'path must not be, contain or lie inside the data directory of an instance ('
+                                       ~ (overlap.dirs | join(', ')) ~ "; got '" ~ path ~ "')."] -%}
+      {%- endif -%}
+      {%- for other in __foundryvtt_shared_paths -%}
+      {%- if other != path and (path ~ '/') is match((other ~ '/') | regex_escape) -%}
+      {%- set ns.errors = ns.errors + [p ~ 'path ' ~ path ~ ' lies inside the shared directory ' ~ other
+                                       ~ ': shared directories must not nest, root would create one inside a '
+                                       ~ 'directory of another owner.'] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- for key in ['owner', 'group'] -%}
+      {%- if entry[key] is defined
+             and not ((entry[key] is string or entry[key] is integer)
+                      and entry[key] | string is match(__foundryvtt_account_regex)) -%}
+      {%- set ns.errors = ns.errors + [p ~ key ~ " must be a name or a numeric ID (got '" ~ entry[key] ~ "')."] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- if entry.mode is defined and not (entry.mode is string and entry.mode is match(__foundryvtt_mode_regex)) -%}
+      {%- set ns.errors = ns.errors + [p ~ "mode must be a quoted octal mode such as '0755' (got '" ~ entry.mode
+                                       ~ "'; YAML reads an unquoted 0755 as the number 493)."] -%}
+      {%- elif entry.mode is defined and entry.mode[-1] != '5' -%}
+      {%- set ns.errors = ns.errors + [p ~ "mode must give others read and execute but not write (last digit 5), "
+                                       ~ "such as '0755': every instance reads the directory as a user of its own, "
+                                       ~ "and no other user may change it (got '" ~ entry.mode ~ "')."] -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- set duplicates = __foundryvtt_names | community.general.counter | dict2items
+                           | selectattr('value', 'gt', 1) | map(attribute='key') | list -%}
+      {%- if duplicates | length > 0 -%}
+      {%- set ns.errors = ns.errors + [__foundryvtt_prefix ~ ' names must be unique (used more than once: '
+                                       ~ (duplicates | join(', ')) ~ ').'] -%}
+      {%- endif -%}
+      {{ ns.errors | join(' ') }}
+  loop: >-
+    {{ [{'name': none, 'shared_dirs': foundryvtt_shared_dirs}]
+       + (__foundryvtt_present_instances | selectattr('shared_dirs_own') | list) }}
+  loop_control:
+    loop_var: __foundryvtt_list
+    label: "{{ __foundryvtt_list.name | default('foundryvtt_shared_dirs', true) }}"
+  when: foundryvtt_enabled | bool
+  tags:
+    - always
+
+# The script and the units are deployed with the backup off as well, so the
+# settings are checked on every run. The backup directory belongs to root:
+# it follows the path rules of foundryvtt_install_root (root sets its owner
+# and mode) and must not be, contain or lie inside a directory an instance
+# writes or reads (the data directories of all instances, absent ones too,
+# the data root, the release root and the shared directories), so no
+# instance user reaches the copies and no copy lands in a mirrored folder.
+- name: Main | Validate the backup settings
+  ansible.builtin.assert:
+    that:
+      - __foundryvtt_errors | length == 0
+    fail_msg: '{{ __foundryvtt_errors | join(" ") }}'
+    quiet: true
+  vars:
+    __foundryvtt_valid_dir: >-
+      {{ foundryvtt_backup_dir is string
+         and foundryvtt_backup_dir is match(__foundryvtt_path_regex)
+         and foundryvtt_backup_dir is match(__foundryvtt_deep_path_regex)
+         and foundryvtt_backup_dir not in __foundryvtt_system_dirs
+         and foundryvtt_backup_dir is not match(__foundryvtt_protected_regex) }}
+    __foundryvtt_used_paths: >-
+      {{ ([foundryvtt_data_root, foundryvtt_install_root]
+          + (__foundryvtt_instance_list | default([]) | map(attribute='data_dir') | list)
+          + (([foundryvtt_shared_dirs]
+              + (__foundryvtt_present_instances | default([]) | selectattr('shared_dirs_own')
+                 | map(attribute='shared_dirs') | list))
+             | flatten(levels=1) | select('mapping') | selectattr('path', 'defined') | map(attribute='path')
+             | list))
+         | select('string') | unique | list }}
+    # One string, like the errors of the shared directories
+    __foundryvtt_overlaps: >-
+      {%- set ns = namespace(paths=[]) -%}
+      {%- if __foundryvtt_valid_dir | bool -%}
+      {%- for path in __foundryvtt_used_paths -%}
+      {%- if (path ~ '/') is match((foundryvtt_backup_dir ~ '/') | regex_escape)
+             or (foundryvtt_backup_dir ~ '/') is match((path ~ '/') | regex_escape) -%}
+      {%- set ns.paths = ns.paths + [path] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {{ ns.paths | join(', ') }}
+    __foundryvtt_errors: >-
+      {{ [
+           ("foundryvtt_backup_dir must be an absolute path of at least two components of letters, digits "
+            ~ "and . _ @ + -, no '.', '..', '//' or trailing '/', not a directory of the system and not below "
+            ~ (__foundryvtt_protected_roots | join(', ')) ~ " (got '" ~ foundryvtt_backup_dir ~ "').")
+             if not __foundryvtt_valid_dir | bool else '',
+           ("foundryvtt_backup_dir must not lie in or below " ~ (__foundryvtt_data_system_roots | join(', '))
+            ~ ": the role sets owner and mode of the directory (got '" ~ foundryvtt_backup_dir ~ "').")
+             if foundryvtt_backup_dir is string
+                and foundryvtt_backup_dir is match(__foundryvtt_data_system_regex) else '',
+           ("foundryvtt_backup_dir must not be, contain or lie inside a directory of the instances (data "
+            ~ "directories, foundryvtt_data_root, foundryvtt_install_root, shared directories: "
+            ~ __foundryvtt_overlaps ~ "; got '" ~ foundryvtt_backup_dir ~ "').")
+             if __foundryvtt_overlaps | trim | length > 0 else '',
+           ("foundryvtt_backup_on_calendar must be a systemd OnCalendar expression on one line (got '"
+            ~ foundryvtt_backup_on_calendar ~ "').")
+             if not (foundryvtt_backup_on_calendar is string and foundryvtt_backup_on_calendar | trim | length > 0
+                     and foundryvtt_backup_on_calendar is not search('[\n\r]')) else ''
+         ] | select | list }}
+  when: foundryvtt_enabled | bool
+  tags:
+    - always
+
+# The release checks the major version of Node.js itself and exits; the
+# role checks the full range of the release before any change, so an
+# unsupported Node.js fails the run instead of the services.
+- name: Main | Read the Node.js version
+  ansible.builtin.command:
+    argv:
+      - '{{ foundryvtt_node_binary }}'
+      - '--version'
+  register: __foundryvtt_node_version
+  changed_when: false
+  # A missing or broken binary is reported by the assert below, with the
+  # accepted versions
+  failed_when: false
+  check_mode: false
+  when:
+    - foundryvtt_enabled | bool
+    - __foundryvtt_present_instances | length > 0
+  tags:
+    - always
+
+- name: Main | Assert a supported Node.js version
+  ansible.builtin.assert:
+    that:
+      - __foundryvtt_node_version.rc | default(1) == 0
+      - __foundryvtt_node is match('^[0-9]+[.][0-9]+[.][0-9]+\Z')
+      - >-
+        foundryvtt_node_versions
+        | selectattr('min', 'version', __foundryvtt_node, '<=')
+        | selectattr('below', 'version', __foundryvtt_node, '>')
+        | list | length > 0
+    fail_msg: >-
+      {{ (foundryvtt_node_binary ~ " not found or not executable. Install Node.js first, e.g. with "
+          ~ "marcstraube.common.nodejs (nodejs_version: '24' or '26').")
+         if __foundryvtt_node_version.rc | default(1) != 0
+         else ('Node.js ' ~ (__foundryvtt_node | default('?', true)) ~ ' is not supported; accepted: '
+               ~ (foundryvtt_node_versions | map(attribute='min') | zip(foundryvtt_node_versions
+                  | map(attribute='below')) | map('join', ' or newer, below ') | join('; '))
+               ~ ' (foundryvtt_node_versions).') }}
+    quiet: true
+  vars:
+    __foundryvtt_node: "{{ __foundryvtt_node_version.stdout | default('') | trim | regex_replace('^v', '') }}"
+  when:
+    - foundryvtt_enabled | bool
+    - __foundryvtt_present_instances | length > 0
+  tags:
+    - always
+
+# A version directory carries the marker once the release was unpacked and
+# checked; such a version needs no release file on the controller.
+- name: Main | Check the unpacked releases
+  ansible.builtin.stat:
+    path: '{{ foundryvtt_install_root }}/{{ __foundryvtt_version }}/{{ __foundryvtt_marker_file }}'
+    get_checksum: false
+  loop: '{{ __foundryvtt_versions }}'
+  loop_control:
+    loop_var: __foundryvtt_version
+  register: __foundryvtt_marker_stat
+  when: foundryvtt_enabled | bool
+  tags:
+    - always
+
+- name: Main | Record the unpacked releases
+  ansible.builtin.set_fact:
+    __foundryvtt_unpacked_versions: >-
+      {{ __foundryvtt_marker_stat.results | default([]) | selectattr('stat', 'defined')
+         | selectattr('stat.exists') | map(attribute='__foundryvtt_version') | list }}
+  when: foundryvtt_enabled | bool
+  tags:
+    - always
+
+- name: Main | Import install tasks
+  ansible.builtin.import_tasks: install.yml
+  when: foundryvtt_enabled | bool
+  tags:
+    - foundryvtt
+    - foundryvtt:install
+
+- name: Main | Import configure tasks
+  ansible.builtin.import_tasks: configure.yml
+  when: foundryvtt_enabled | bool
+  tags:
+    - foundryvtt
+    - foundryvtt:configure
+
+- name: Main | Import service tasks
+  ansible.builtin.import_tasks: service.yml
+  when: foundryvtt_enabled | bool
+  tags:
+    - foundryvtt
+    - foundryvtt:service
+
+- name: Main | Import backup tasks
+  ansible.builtin.import_tasks: backup.yml
+  when: foundryvtt_enabled | bool
+  tags:
+    - foundryvtt
+    - foundryvtt:backup
+
+# A path in the way of a link or a shared directory the instance user cannot
+# read fails the run only here: the other links, the other instances and
+# their restarts are done first
+- name: Main | Assert the shared directories are linked
+  ansible.builtin.assert:
+    that:
+      - __foundryvtt_shared_errors | length == 0
+    fail_msg: '{{ __foundryvtt_shared_errors | join(" ") }}'
+    quiet: true
+  when: foundryvtt_enabled | bool
+  tags:
+    - foundryvtt
+    - foundryvtt:configure

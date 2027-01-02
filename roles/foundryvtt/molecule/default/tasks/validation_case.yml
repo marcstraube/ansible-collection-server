@@ -1,0 +1,44 @@
+---
+# Runs the role with the settings of one validation case (__case.vars over
+# vars/converge.yml) and records the failure under __case.key. Every setting
+# a case may change is passed through here. __case.setup and
+# __case.teardown are commands (argv lists) that plant a state on the host
+# before the run and restore it afterwards.
+- name: Side Effect | Plant the state of the case
+  ansible.builtin.command:
+    argv: '{{ __command }}'
+  loop: '{{ __case.setup | default([]) }}'
+  loop_control:
+    loop_var: __command
+  changed_when: true
+
+- name: Side Effect | Run the role with invalid settings
+  block:
+    - name: Side Effect | Include foundryvtt role with invalid settings  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        foundryvtt_instances: '{{ __case.vars.foundryvtt_instances | default(__side_effect_converge_instances) }}'
+        foundryvtt_shared_dirs: '{{ __case.vars.foundryvtt_shared_dirs | default(__side_effect_converge_shared_dirs) }}'
+        foundryvtt_install_root: "{{ __case.vars.foundryvtt_install_root | default('/opt/foundryvtt') }}"
+        foundryvtt_data_root: "{{ __case.vars.foundryvtt_data_root | default('/var/lib/foundryvtt') }}"
+        foundryvtt_backup_dir: "{{ __case.vars.foundryvtt_backup_dir | default('/var/backups/foundryvtt') }}"
+        foundryvtt_backup_on_calendar: "{{ __case.vars.foundryvtt_backup_on_calendar | default('*-01-01 03:33:33') }}"
+        foundryvtt_node_versions: >-
+          {{ __case.vars.foundryvtt_node_versions
+             | default([{'min': '24.22.3', 'below': '25'}, {'min': '26.13.1', 'below': '27'}]) }}
+  rescue:
+    # Recorded as JSON: the instance checks loop, and their messages are in
+    # the item results
+    - name: Side Effect | Record the failure of the case
+      ansible.builtin.set_fact:
+        __side_effect_failures: >-
+          {{ __side_effect_failures | default({}) | combine({__case.key: ansible_failed_result | to_json}) }}
+  always:
+    - name: Side Effect | Restore the state of the case
+      ansible.builtin.command:
+        argv: '{{ __command }}'
+      loop: '{{ __case.teardown | default([]) }}'
+      loop_control:
+        loop_var: __command
+      changed_when: true

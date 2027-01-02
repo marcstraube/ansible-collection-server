@@ -1,0 +1,10 @@
+{{ ansible_managed | comment }}
+# Replaces the tmpfiles.d entry of the forgejo package (same file name):
+# the same directories, but app.ini read-only for the forgejo group.
+d {{ __forgejo_work_dir }} {{ __forgejo_work_dir_mode }} {{ __forgejo_user }} {{ __forgejo_group }}
+d {{ __forgejo_data_dir }} 0750 {{ __forgejo_user }} {{ __forgejo_group }}
+d {{ __forgejo_custom_dir }} 0750 {{ __forgejo_user }} {{ __forgejo_group }}
+Z {{ __forgejo_work_dir }} - {{ __forgejo_user }} {{ __forgejo_group }}
+d /var/log/forgejo 0750 {{ __forgejo_user }} {{ __forgejo_group }}
+z {{ __forgejo_config_dir }} 0750 root {{ __forgejo_group }}
+z {{ __forgejo_config_file }} 0640 root {{ __forgejo_group }}

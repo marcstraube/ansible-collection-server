@@ -558,6 +558,282 @@
         name: nginx
         state: reloaded
 
+# Before the role loaded the modules of nginx_modules, the README had them
+# loaded with a load_module line in nginx_extra_config. nginx refuses a
+# module loaded twice, so the role leaves such a module to that line: the
+# run passes the configuration test and nginx.conf loads the module once.
+# The same holds for two load_module directives on one line and for an
+# included single module snippet of a package, or the snippets a narrow
+# wildcard matches; an include of every snippet ('*.conf') loads every
+# module. nginx -T shows that the effective configuration still loads each
+# module. A newly installed module package restarts nginx, so this play runs
+# before the rollback, whose restarts verify.yml counts, and removes the
+# module packages converge.yml does not install.
+- name: Side Effect | Module loaded in nginx_extra_config
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __side_effect_stream_module: >-
+      {{ '/usr/lib64/nginx/modules/ngx_stream_module.so'
+         if ansible_facts['os_family'] == 'RedHat'
+         else '/usr/lib/nginx/modules/ngx_stream_module.so' }}
+    __side_effect_mail_module: "{{ __side_effect_stream_module | replace('stream', 'mail') }}"
+    __side_effect_module_snippets: >-
+      {{ {'RedHat': '/usr/share/nginx/modules/*.conf',
+          'Debian': '/etc/nginx/modules-enabled/*.conf'}[ansible_facts['os_family']]
+         | default('modules.d/*.conf') }}
+    __side_effect_module_snippet: >-
+      {{ {'RedHat': '/usr/share/nginx/modules/mod-stream.conf',
+          'Debian': '/etc/nginx/modules-enabled/50-mod-stream.conf'}[ansible_facts['os_family']]
+         | default('modules.d/10-stream.conf') }}
+    __side_effect_module_snippets_narrow: >-
+      {{ {'RedHat': '/usr/share/nginx/modules/mod-http-*.conf',
+          'Debian': '/etc/nginx/modules-enabled/50-mod-http-*.conf'}[ansible_facts['os_family']]
+         | default('modules.d/20-*.conf') }}
+
+  tasks:
+    - name: Side Effect | Include nginx role with the module loaded in nginx_extra_config  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        nginx_enabled: true
+        nginx_modules:
+          - 'stream'
+        nginx_extra_config: 'load_module {{ __side_effect_stream_module }};'
+
+    - name: Side Effect | Reload nginx with the module loaded in nginx_extra_config
+      ansible.builtin.meta: flush_handlers
+
+    - name: Side Effect | Read nginx.conf with the module loaded in nginx_extra_config
+      ansible.builtin.slurp:
+        src: /etc/nginx/nginx.conf
+      register: __side_effect_module_conf
+
+    - name: Side Effect | Assert nginx.conf loads the module once, through nginx_extra_config
+      ansible.builtin.assert:
+        that:
+          - __side_effect_module_lines == ['load_module ' ~ __side_effect_stream_module ~ ';']
+        fail_msg: 'Unexpected load_module lines in nginx.conf: {{ __side_effect_module_lines | to_json }}'
+        success_msg: 'A module nginx_extra_config loads is loaded once'
+      vars:
+        __side_effect_module_lines: >-
+          {{ (__side_effect_module_conf.content | b64decode).splitlines()
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    - name: Side Effect | Include nginx role with two modules loaded on one line  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        nginx_enabled: true
+        nginx_modules:
+          - 'stream'
+          - 'mail'
+        nginx_extra_config: >-
+          load_module {{ __side_effect_stream_module }}; load_module {{ __side_effect_mail_module }};
+
+    - name: Side Effect | Reload nginx with two modules loaded on one line
+      ansible.builtin.meta: flush_handlers
+
+    - name: Side Effect | Read nginx.conf with two modules loaded on one line
+      ansible.builtin.slurp:
+        src: /etc/nginx/nginx.conf
+      register: __side_effect_module_conf
+
+    - name: Side Effect | Assert nginx.conf loads both modules once, through nginx_extra_config
+      ansible.builtin.assert:
+        that:
+          - >-
+            __side_effect_module_lines == ['load_module ' ~ __side_effect_stream_module
+            ~ '; load_module ' ~ __side_effect_mail_module ~ ';']
+        fail_msg: 'Unexpected load_module lines in nginx.conf: {{ __side_effect_module_lines | to_json }}'
+        success_msg: 'Two modules loaded on one line of nginx_extra_config are loaded once'
+      vars:
+        __side_effect_module_lines: >-
+          {{ (__side_effect_module_conf.content | b64decode).splitlines()
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    - name: Side Effect | Read the effective configuration with two modules loaded on one line
+      ansible.builtin.command:
+        cmd: nginx -T
+      register: __side_effect_module_effective
+      changed_when: false
+
+    - name: Side Effect | Assert the effective configuration loads stream and mail with two modules loaded on one line
+      ansible.builtin.assert:
+        that:
+          - __side_effect_module_effective_lines | select('search', 'ngx_stream_module\.so') | list | length > 0
+          - __side_effect_module_effective_lines | select('search', 'ngx_mail_module\.so') | list | length > 0
+        fail_msg: 'Unexpected load_module lines of nginx -T: {{ __side_effect_module_effective_lines | to_json }}'
+        success_msg: 'The effective configuration loads stream and mail with two modules loaded on one line'
+      vars:
+        __side_effect_module_effective_lines: >-
+          {{ __side_effect_module_effective.stdout_lines
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    - name: Side Effect | Include nginx role with the module snippets included  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        nginx_enabled: true
+        nginx_modules:
+          - 'stream'
+          - 'mail'
+        nginx_extra_config: 'include {{ __side_effect_module_snippets }};'
+
+    - name: Side Effect | Reload nginx with the module snippets included
+      ansible.builtin.meta: flush_handlers
+
+    - name: Side Effect | Read nginx.conf with the module snippets included
+      ansible.builtin.slurp:
+        src: /etc/nginx/nginx.conf
+      register: __side_effect_module_conf
+
+    - name: Side Effect | Assert nginx.conf leaves the modules to the snippets
+      ansible.builtin.assert:
+        that:
+          - __side_effect_module_lines | length == 0
+          - ('include ' ~ __side_effect_module_snippets ~ ';') in __side_effect_module_conf_text
+        fail_msg: 'Unexpected load_module lines in nginx.conf: {{ __side_effect_module_lines | to_json }}'
+        success_msg: 'With the module snippets included the role loads no module itself'
+      vars:
+        __side_effect_module_conf_text: '{{ __side_effect_module_conf.content | b64decode }}'
+        __side_effect_module_lines: >-
+          {{ __side_effect_module_conf_text.splitlines()
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    - name: Side Effect | Read the effective configuration with the module snippets included
+      ansible.builtin.command:
+        cmd: nginx -T
+      register: __side_effect_module_effective
+      changed_when: false
+
+    - name: Side Effect | Assert the effective configuration loads stream and mail with the module snippets included
+      ansible.builtin.assert:
+        that:
+          - __side_effect_module_effective_lines | select('search', 'ngx_stream_module\.so') | list | length > 0
+          - __side_effect_module_effective_lines | select('search', 'ngx_mail_module\.so') | list | length > 0
+        fail_msg: 'Unexpected load_module lines of nginx -T: {{ __side_effect_module_effective_lines | to_json }}'
+        success_msg: 'The effective configuration loads stream and mail with the module snippets included'
+      vars:
+        __side_effect_module_effective_lines: >-
+          {{ __side_effect_module_effective.stdout_lines
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    - name: Side Effect | Include nginx role with a single module snippet included  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        nginx_enabled: true
+        nginx_modules:
+          - 'stream'
+          - 'mail'
+        nginx_extra_config: 'include {{ __side_effect_module_snippet }};'
+
+    - name: Side Effect | Reload nginx with a single module snippet included
+      ansible.builtin.meta: flush_handlers
+
+    - name: Side Effect | Read nginx.conf with a single module snippet included
+      ansible.builtin.slurp:
+        src: /etc/nginx/nginx.conf
+      register: __side_effect_module_conf
+
+    - name: Side Effect | Assert nginx.conf loads only the module the snippet does not
+      ansible.builtin.assert:
+        that:
+          - __side_effect_module_lines == ['load_module ' ~ __side_effect_mail_module ~ ';']
+        fail_msg: 'Unexpected load_module lines in nginx.conf: {{ __side_effect_module_lines | to_json }}'
+        success_msg: 'With the stream snippet included the role loads mail only'
+      vars:
+        __side_effect_module_lines: >-
+          {{ (__side_effect_module_conf.content | b64decode).splitlines()
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    - name: Side Effect | Read the effective configuration with a single module snippet included
+      ansible.builtin.command:
+        cmd: nginx -T
+      register: __side_effect_module_effective
+      changed_when: false
+
+    - name: Side Effect | Assert the effective configuration loads stream and mail with a single module snippet included
+      ansible.builtin.assert:
+        that:
+          - __side_effect_module_effective_lines | select('search', 'ngx_stream_module\.so') | list | length > 0
+          - __side_effect_module_effective_lines | select('search', 'ngx_mail_module\.so') | list | length > 0
+        fail_msg: 'Unexpected load_module lines of nginx -T: {{ __side_effect_module_effective_lines | to_json }}'
+        success_msg: 'The effective configuration loads stream and mail with a single module snippet included'
+      vars:
+        __side_effect_module_effective_lines: >-
+          {{ __side_effect_module_effective.stdout_lines
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    - name: Side Effect | Include nginx role with a narrow wildcard of module snippets  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        nginx_enabled: true
+        nginx_modules:
+          - 'stream'
+          - 'http_image_filter'
+        nginx_extra_config: 'include {{ __side_effect_module_snippets_narrow }};'
+
+    - name: Side Effect | Reload nginx with a narrow wildcard of module snippets
+      ansible.builtin.meta: flush_handlers
+
+    - name: Side Effect | Read nginx.conf with a narrow wildcard of module snippets
+      ansible.builtin.slurp:
+        src: /etc/nginx/nginx.conf
+      register: __side_effect_module_conf
+
+    - name: Side Effect | Assert nginx.conf loads only the module the wildcard does not match
+      ansible.builtin.assert:
+        that:
+          - __side_effect_module_lines == ['load_module ' ~ __side_effect_stream_module ~ ';']
+        fail_msg: 'Unexpected load_module lines in nginx.conf: {{ __side_effect_module_lines | to_json }}'
+        success_msg: 'With the http module snippets included the role loads stream only'
+      vars:
+        __side_effect_module_lines: >-
+          {{ (__side_effect_module_conf.content | b64decode).splitlines()
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    - name: Side Effect | Read the effective configuration with a narrow wildcard of module snippets
+      ansible.builtin.command:
+        cmd: nginx -T
+      register: __side_effect_module_effective
+      changed_when: false
+
+    - name: Side Effect | Assert the effective configuration loads stream and image_filter
+      ansible.builtin.assert:
+        that:
+          - __side_effect_module_effective_lines | select('search', 'ngx_stream_module\.so') | list | length > 0
+          - >-
+            __side_effect_module_effective_lines
+            | select('search', 'ngx_http_image_filter_module\.so') | list | length > 0
+        fail_msg: 'Unexpected load_module lines of nginx -T: {{ __side_effect_module_effective_lines | to_json }}'
+        success_msg: 'The effective configuration loads stream and image_filter with a narrow wildcard'
+      vars:
+        __side_effect_module_effective_lines: >-
+          {{ __side_effect_module_effective.stdout_lines
+             | select('match', '\s*load_module\s') | map('trim') | list }}
+
+    # The include of the snippets that remains in nginx.conf matches none
+    # once the packages are gone; the next run of the role replaces it.
+    - name: Side Effect | Remove the module packages converge.yml does not install
+      ansible.builtin.package:
+        name: "{{ __side_effect_extra_module_packages[ansible_facts['os_family']] }}"
+        state: absent
+      vars:
+        __side_effect_extra_module_packages:
+          RedHat:
+            - 'nginx-mod-mail'
+            - 'nginx-mod-http-image-filter'
+          Debian:
+            - 'libnginx-mod-mail'
+            - 'libnginx-mod-http-image-filter'
+          Archlinux:
+            - 'nginx-mod-mail'
+            - 'nginx-mod-image-filter'
+
 # Targeted update: the next play rolls the nginx packages back to an older
 # build. A minimum the repository does not offer must fail before any
 # change, a mapping without a key for the host must fail, and on Debian a
@@ -1132,6 +1408,95 @@
                  | selectattr('failed', 'defined') | selectattr('failed')
                  | map(attribute='msg') | first | default('') }}
 
+    - name: Side Effect | Run with '*' inside a component
+      block:
+        - name: Side Effect | Include nginx role with '*' inside a component  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_writable_paths:
+              - path: '/var/www/release-*/cache'
+      rescue:
+        - name: Side Effect | Record the error for '*' inside a component
+          ansible.builtin.set_fact:
+            __side_effect_writable_errors: >-
+              {{ __side_effect_writable_errors | default({})
+                 | combine({'partial': __side_effect_writable_error}) }}
+          vars:
+            # The assert loops over the entries; the message is in the item
+            __side_effect_writable_error: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | first | default('') }}
+
+    - name: Side Effect | Run with '*' and an owner
+      block:
+        - name: Side Effect | Include nginx role with '*' and an owner  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_writable_paths:
+              - path: '/var/www/builds/*/cache'
+                owner: 'root'
+      rescue:
+        - name: Side Effect | Record the error for '*' and an owner
+          ansible.builtin.set_fact:
+            __side_effect_writable_errors: >-
+              {{ __side_effect_writable_errors | default({})
+                 | combine({'wildcard_owner': __side_effect_writable_error}) }}
+          vars:
+            # The assert loops over the entries; the message is in the item
+            __side_effect_writable_error: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | first | default('') }}
+
+    - name: Side Effect | Run with a top level wildcard
+      block:
+        - name: Side Effect | Include nginx role with a top level wildcard  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_writable_paths:
+              - path: '/*'
+      rescue:
+        - name: Side Effect | Record the error for a top level wildcard
+          ansible.builtin.set_fact:
+            __side_effect_writable_errors: >-
+              {{ __side_effect_writable_errors | default({})
+                 | combine({'root_wildcard': __side_effect_writable_error}) }}
+          vars:
+            # The assert loops over the entries; the message is in the item
+            __side_effect_writable_error: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | first | default('') }}
+
+    - name: Side Effect | Run with a wildcard after one component
+      block:
+        - name: Side Effect | Include nginx role with a wildcard after one component  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_writable_paths:
+              - path: '/var/*'
+      rescue:
+        - name: Side Effect | Record the error for a wildcard after one component
+          ansible.builtin.set_fact:
+            __side_effect_writable_errors: >-
+              {{ __side_effect_writable_errors | default({})
+                 | combine({'short_wildcard': __side_effect_writable_error}) }}
+          vars:
+            # The assert loops over the entries; the message is in the item
+            __side_effect_writable_error: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | first | default('') }}
+
     - name: Side Effect | Assert every invalid writable path failed the validation
       ansible.builtin.assert:
         that:
@@ -1141,7 +1506,11 @@
           - __errors['nopath'] | default('') is search('needs a path')
           - __errors['type'] | default('') is search('must be one of')
           - __errors['mode'] | default('') is search('must be a quoted octal string')
-        fail_msg: 'Unexpected validation results: {{ __errors }}'
+          - __errors['partial'] | default('') is search('must be absolute')
+          - __errors['wildcard_owner'] | default('') is search('is only labeled')
+          - __errors['root_wildcard'] | default('') is search('at least two components')
+          - __errors['short_wildcard'] | default('') is search('at least two components')
+        fail_msg: 'Unexpected validation results: {{ __errors | to_json }}'
         success_msg: 'The validation rejects every invalid writable path'
       vars:
         __errors: '{{ __side_effect_writable_errors | default({}) }}'
@@ -1223,6 +1592,517 @@
           (errors: {{ __side_effect_http2_error | default('none') }};
           {{ __side_effect_http2_default_error | default('none') }})
         success_msg: 'A per-site http2 that is not a boolean or a typo in the default fails the run'
+
+- name: Side Effect | Proxy header validation
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    - name: Side Effect | Run with invalid proxy headers
+      block:
+        - name: Side Effect | Include nginx role with invalid proxy headers  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_sites:
+              - name: 'test-headers-list'
+                server_names:
+                  - 'headers-list.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                proxy_headers:
+                  - 'X-Forwarded-For'
+              - name: 'test-headers-name'
+                server_names:
+                  - 'headers-name.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                proxy_headers:
+                  'X-Forwarded-For:': '$remote_addr'
+                  'X Test': 'value'
+                  "X-Trail\n": 'value'
+              - name: 'test-headers-twice'
+                server_names:
+                  - 'headers-twice.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                proxy_headers:
+                  X-Test: 'one'
+                  x-test: 'two'
+                  X-Other: 'three'
+              - name: 'test-headers-value'
+                server_names:
+                  - 'headers-value.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                proxy_headers:
+                  X-Bool: true
+                  X-Lines: "one\ntwo"
+              - name: 'test-headers-host'
+                server_names:
+                  - 'headers-host.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                proxy_headers:
+                  host: ''
+              # Connection and Upgrade are the role's on a websocket site;
+              # the empty Upgrade only drops a global one and passes
+              - name: 'test-headers-websocket'
+                server_names:
+                  - 'headers-websocket.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                websocket: true
+                proxy_headers:
+                  connection: 'keep-alive'
+                  Upgrade: ''
+                  X-Other: 'value'
+              - name: 'test-headers-authentik'
+                server_names:
+                  - 'headers-authentik.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                authentik:
+                  enabled: true
+                  url: 'https://authentik.example.com'
+                proxy_headers:
+                  X-Authentik-Uid: 'forged'
+                  X-Authentik-Other: 'value'
+              # Without websocket and authentik the names are free
+              - name: 'test-headers-plain'
+                server_names:
+                  - 'headers-plain.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                proxy_headers:
+                  Connection: ''
+                  X-authentik-uid: 'value'
+      rescue:
+        - name: Side Effect | Record the proxy header validation failures
+          ansible.builtin.set_fact:
+            __side_effect_proxy_headers_errors: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | list }}
+
+    - name: Side Effect | Assert invalid proxy headers failed the validation
+      ansible.builtin.assert:
+        that:
+          - __side_effect_proxy_headers_errors | default([]) | length == 7
+          - __side_effect_proxy_headers_errors[0] is search("site 'test-headers-list' must be a mapping")
+          - __side_effect_proxy_headers_errors[0] is search('got a list')
+          - __side_effect_proxy_headers_errors[0] is not search('X-Forwarded-For')
+          - __side_effect_proxy_headers_errors[1] is search("site 'test-headers-name' has invalid header names")
+          - __side_effect_proxy_headers_errors[1] is search('X-Forwarded-For:')
+          - __side_effect_proxy_headers_errors[1] is search('X Test')
+          - __side_effect_proxy_headers_errors[1] is search('X-Trail')
+          - __side_effect_proxy_headers_errors[2] is search("site 'test-headers-twice' names a header more than once")
+          - __side_effect_proxy_headers_errors[2] is not search('X-Other')
+          - __side_effect_proxy_headers_errors[3] is search("site 'test-headers-value' has values that are not")
+          - __side_effect_proxy_headers_errors[3] is search('X-Bool')
+          - __side_effect_proxy_headers_errors[3] is search('X-Lines')
+          - __side_effect_proxy_headers_errors[4] is search("site 'test-headers-host' sets Host to ''")
+          - __side_effect_proxy_headers_errors[5] is search("site 'test-headers-websocket' names headers")
+          - >-
+            'the role sets itself for websocket: ["connection"]'
+            in __side_effect_proxy_headers_errors[5]
+          - __side_effect_proxy_headers_errors[6] is search("site 'test-headers-authentik' names headers")
+          - >-
+            'the role sets itself for authentik: ["X-Authentik-Uid"]'
+            in __side_effect_proxy_headers_errors[6]
+        fail_msg: >-
+          Invalid proxy headers did not fail as expected
+          (errors: {{ __side_effect_proxy_headers_errors | default('none') }})
+        success_msg: >-
+          A proxy_headers that is no mapping, a bad name or value, a name given twice, an empty Host
+          or a header of websocket or authentik fails the run
+
+    - name: Side Effect | Run with invalid global proxy headers
+      ansible.builtin.include_tasks:
+        file: tasks/proxy_headers_global.yml
+      loop:
+        - headers:
+            Host: '$host'
+            X-Real-IP: '$remote_addr'
+            x-real-ip: '$remote_addr'
+          error: >-
+            nginx_proxy_headers names a header more than once (names compare without case):
+            ["X-Real-IP", "x-real-ip"]
+        - headers:
+            Host: '$host'
+            X-Null: null
+            X-Bool: false
+            X-Port: 8080
+          error: 'nginx_proxy_headers has values that are not a string or number on one line for ["X-Null", "X-Bool"]'
+        - headers:
+            HOST: ''
+            X-Real-IP: '$remote_addr'
+          error: "nginx_proxy_headers sets Host to ''"
+        - headers:
+            Host: '""'
+          error: "nginx_proxy_headers sets Host to ''"
+        - headers:
+            - 'Host'
+          error: 'nginx_proxy_headers must be a mapping of header name to value, got a list'
+      loop_control:
+        loop_var: __side_effect_global_case
+        label: '{{ __side_effect_global_case.error }}'
+
+    - name: Side Effect | Run with an invalid proxy_headers switch of a location
+      block:
+        - name: Side Effect | Include nginx role with an invalid proxy_headers switch  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_sites:
+              - name: 'test-location-string'
+                server_names:
+                  - 'location-string.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                locations:
+                  - path: '/api/'
+                    proxy_headers: 'yes'
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+                  - path: '/other/'
+                    proxy_headers: true
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+              - name: 'test-location-static'
+                server_names:
+                  - 'location-static.example.com'
+                root: '/var/www/html'
+                locations:
+                  - path: '/api/'
+                    proxy_headers: true
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+                  - path: '/off/'
+                    proxy_headers: false
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+      rescue:
+        - name: Side Effect | Record the proxy_headers switch validation failures
+          ansible.builtin.set_fact:
+            __side_effect_location_headers_errors: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | list }}
+
+    - name: Side Effect | Assert an invalid proxy_headers switch failed the validation
+      ansible.builtin.assert:
+        that:
+          - __side_effect_location_headers_errors | default([]) | length == 2
+          - __side_effect_location_headers_errors[0] is search("site 'test-location-string'")
+          - >-
+            'other than true or false: ["/api/"]' in __side_effect_location_headers_errors[0]
+          - __side_effect_location_headers_errors[1] is search("site 'test-location-static'")
+          - >-
+            'which needs a site of type proxy: ["/api/"]' in __side_effect_location_headers_errors[1]
+        fail_msg: >-
+          An invalid proxy_headers switch did not fail as expected
+          (errors: {{ __side_effect_location_headers_errors | default('none') }})
+        success_msg: 'A proxy_headers switch that is no boolean, or true on a site of another type, fails the run'
+
+    - name: Side Effect | Run with an invalid authentik switch of a location
+      block:
+        - name: Side Effect | Include nginx role with an invalid authentik switch  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_sites:
+              - name: 'test-location-authentik-string'
+                server_names:
+                  - 'location-authentik-string.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                authentik:
+                  enabled: true
+                  url: 'http://127.0.0.1:9000'
+                locations:
+                  - path: '/health'
+                    authentik: 'false'
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+                  - path: '/count'
+                    authentik: 0
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+                  - path: '/other/'
+                    authentik: false
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+              - name: 'test-location-authentik-off'
+                server_names:
+                  - 'location-authentik-off.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                authentik:
+                  enabled: false
+                locations:
+                  - path: '/health'
+                    authentik: false
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+              - name: 'test-location-authentik-none'
+                server_names:
+                  - 'location-authentik-none.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                locations:
+                  - path: '/health'
+                    authentik: true
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+                  - path: '/plain/'
+                    config: 'proxy_pass http://127.0.0.1:8081;'
+              # Valid: the key on a static site with authentik
+              - name: 'test-location-authentik-static'
+                server_names:
+                  - 'location-authentik-static.example.com'
+                root: '/var/www/html'
+                authentik:
+                  enabled: true
+                  url: 'http://127.0.0.1:9000'
+                locations:
+                  - path: '^~ /open/'
+                    authentik: false
+                    config: 'alias /var/www/html/;'
+      rescue:
+        - name: Side Effect | Record the authentik switch validation failures
+          ansible.builtin.set_fact:
+            __side_effect_location_authentik_errors: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | list }}
+
+    - name: Side Effect | Assert an invalid authentik switch failed the validation
+      ansible.builtin.assert:
+        that:
+          - __side_effect_location_authentik_errors | default([]) | length == 3
+          - __side_effect_location_authentik_errors[0] is search("site 'test-location-authentik-string'")
+          - >-
+            "other than true or false: '/health' (str 'false'), '/count' (int '0')"
+            in __side_effect_location_authentik_errors[0]
+          - __side_effect_location_authentik_errors[0] is not search('/other/')
+          - __side_effect_location_authentik_errors[1] is search("site 'test-location-authentik-off'")
+          - >-
+            'needs a site with authentik.enabled: ["/health"]'
+            in __side_effect_location_authentik_errors[1]
+          - __side_effect_location_authentik_errors[2] is search("site 'test-location-authentik-none'")
+          - >-
+            'needs a site with authentik.enabled: ["/health"]'
+            in __side_effect_location_authentik_errors[2]
+        fail_msg: >-
+          An invalid authentik switch did not fail as expected
+          (errors: {{ __side_effect_location_authentik_errors | default('none') }})
+        success_msg: >-
+          An authentik switch of a location that is no boolean, or on a site without
+          authentik.enabled, fails the run
+
+    - name: Side Effect | Run with an unknown site type
+      block:
+        - name: Side Effect | Include nginx role with an unknown site type  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_sites:
+              - name: 'test-type-typo'
+                server_names:
+                  - 'type-typo.example.com'
+                root: '/var/www/html'
+                type: 'Proxy'
+              - name: 'test-type-custom'
+                server_names:
+                  - 'type-custom.example.com'
+                type: 'custom'
+                extra_config: 'return 204;'
+      rescue:
+        - name: Side Effect | Record the site type validation failures
+          ansible.builtin.set_fact:
+            __side_effect_site_type_errors: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | list }}
+
+    - name: Side Effect | Assert an unknown site type failed the validation
+      ansible.builtin.assert:
+        that:
+          - __side_effect_site_type_errors | default([]) | length == 1
+          - >-
+            "type of site 'test-type-typo' must be 'static', 'proxy', 'php' or 'custom', got str 'Proxy'"
+            in __side_effect_site_type_errors[0]
+        fail_msg: >-
+          An unknown site type did not fail as expected
+          (errors: {{ __side_effect_site_type_errors | default('none') }})
+        success_msg: 'A site type other than static, proxy, php or custom fails the run'
+
+# Switches: the global ones take the bool strings ('off' renders off,
+# 'build' for server_tokens), the per-entry ones booleans only; anything
+# else fails before any change.
+- name: Side Effect | Switch validation
+  hosts: all
+  gather_facts: true
+
+  tasks:
+    - name: Side Effect | Run with invalid global switches
+      block:
+        - name: Side Effect | Include nginx role with invalid global switches  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_sendfile: 'maybe'
+            nginx_hsts_preload: 2
+            nginx_server_tokens: 'build'
+      rescue:
+        - name: Side Effect | Record the global switch validation failure
+          ansible.builtin.set_fact:
+            __side_effect_global_switch_error: '{{ ansible_failed_result.msg | default("") }}'
+
+    - name: Side Effect | Run with invalid switches of the sites
+      block:
+        - name: Side Effect | Include nginx role with invalid site switches  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_sites:
+              - name: 'test-switch-strings'
+                server_names:
+                  - 'switch-strings.example.com'
+                root: '/var/www/html'
+                http_redirect: 'false'
+                www_redirect: 'nonwww'
+                ssl:
+                  enabled: 'yes'
+                  certificate: '/etc/nginx/ssl/test.crt'
+                  certificate_key: '/etc/nginx/ssl/test.key'
+              - name: 'test-switch-booleans'
+                server_names:
+                  - 'switch-booleans.example.com'
+                type: 'proxy'
+                proxy_pass: 'http://127.0.0.1:8080'
+                enabled: true
+                websocket: false
+                www_redirect: 'non-www'
+                rate_limit:
+                  zone: 'general'
+                  nodelay: true
+      rescue:
+        - name: Side Effect | Record the site switch validation failures
+          ansible.builtin.set_fact:
+            __side_effect_site_switch_errors: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | list }}
+
+    - name: Side Effect | Run with invalid switches of upstream and stream servers
+      block:
+        - name: Side Effect | Include nginx role with invalid server switches  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_upstreams:
+              - name: 'switch_backend'
+                servers:
+                  - address: '127.0.0.1:18001'
+                    backup: 'no'
+                  - address: '127.0.0.1:18002'
+                    down: false
+            nginx_stream_enabled: true
+            nginx_stream_servers:
+              - listen: 18053
+                udp: 'true'
+                proxy_pass: '127.0.0.1:53'
+      rescue:
+        - name: Side Effect | Record the server switch validation failures
+          ansible.builtin.set_fact:
+            __side_effect_server_switch_errors: >-
+              {{ ansible_failed_result.results | default([ansible_failed_result])
+                 | selectattr('failed', 'defined') | selectattr('failed')
+                 | map(attribute='msg') | list }}
+
+    - name: Side Effect | Run with 'on' as access log
+      block:
+        - name: Side Effect | Include nginx role with 'on' as access log  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+          vars:
+            nginx_enabled: true
+            nginx_access_log: 'on'
+      rescue:
+        - name: Side Effect | Record the access log validation failure
+          ansible.builtin.set_fact:
+            __side_effect_access_log_error: '{{ ansible_failed_result.msg | default("") }}'
+
+    - name: Side Effect | Assert invalid switches failed the validation
+      ansible.builtin.assert:
+        that:
+          - >-
+            "nginx_sendfile must be true or false, got str 'maybe'"
+            in __side_effect_global_switch_error | default('')
+          - >-
+            "nginx_hsts_preload must be true or false, got int '2'"
+            in __side_effect_global_switch_error | default('')
+          - __side_effect_global_switch_error | default('') is not search('nginx_server_tokens')
+          - __side_effect_site_switch_errors | default([]) | length == 1
+          - >-
+            "http_redirect of site 'test-switch-strings' must be true or false (without quotes), got str 'false'"
+            in __side_effect_site_switch_errors[0]
+          - __side_effect_site_switch_errors[0] is search("ssl.enabled of site 'test-switch-strings'")
+          - >-
+            "www_redirect of site 'test-switch-strings' must be true, false, 'www' or 'non-www', got str 'nonwww'"
+            in __side_effect_site_switch_errors[0]
+          - >-
+            "nginx_access_log must be an absolute path, a syslog: destination or false, got str 'on'"
+            == __side_effect_access_log_error | default('')
+          - __side_effect_server_switch_errors | default([]) | length == 2
+          - >-
+            __side_effect_server_switch_errors[0]
+            is search("nginx_upstreams: backup of server '127.0.0.1:18001' of upstream 'switch_backend' must be")
+          - __side_effect_server_switch_errors[0] is not search('18002')
+          - >-
+            "nginx_stream_servers: udp of stream server '18053' must be true or false (without quotes), got str 'true'"
+            in __side_effect_server_switch_errors[1]
+        fail_msg: >-
+          Invalid switches did not fail as expected
+          (global: {{ __side_effect_global_switch_error | default('none') }};
+          sites: {{ __side_effect_site_switch_errors | default('none') }};
+          servers: {{ __side_effect_server_switch_errors | default('none') }};
+          access log: {{ __side_effect_access_log_error | default('none') }})
+        success_msg: 'Global switches with a typo and quoted per-entry switches fail the run'
+
+    # -e passes strings; 'off', 'no' and 'false' must switch the directives
+    # and the access log off, 'Build' renders server_tokens build
+    - name: Side Effect | Include nginx role with strings as global switches  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        nginx_enabled: true
+        nginx_sendfile: 'off'
+        nginx_tcp_nodelay: 'no'
+        nginx_gzip_vary: 'false'
+        nginx_ssl_stapling_verify: '0'
+        nginx_server_tokens: 'Build'
+        nginx_access_log: 'Off'
+
+    - name: Side Effect | Read nginx.conf rendered with strings as switches
+      ansible.builtin.slurp:
+        src: /etc/nginx/nginx.conf
+      register: __side_effect_switch_conf
+
+    - name: Side Effect | Assert the strings switched the directives off
+      ansible.builtin.assert:
+        that:
+          - (__side_effect_switch_conf.content | b64decode) is search('(?m)^\s*sendfile off;$')
+          - (__side_effect_switch_conf.content | b64decode) is search('(?m)^\s*tcp_nodelay off;$')
+          - (__side_effect_switch_conf.content | b64decode) is search('(?m)^\s*gzip_vary off;$')
+          - (__side_effect_switch_conf.content | b64decode) is search('(?m)^\s*ssl_stapling_verify off;$')
+          - (__side_effect_switch_conf.content | b64decode) is search('(?m)^\s*server_tokens build;$')
+          - (__side_effect_switch_conf.content | b64decode) is search('(?m)^\s*tcp_nopush on;$')
+          - (__side_effect_switch_conf.content | b64decode) is search('(?m)^\s*access_log off;$')
+        fail_msg: "nginx.conf with strings as switches: {{ __side_effect_switch_conf.content | b64decode }}"
+        success_msg: >-
+          'off', 'no', 'false' and '0' switch a directive or the access log off;
+          'Build' renders server_tokens build
 
 # A site with http2: false on port 443, which the default site and
 # test-redirect-default share with HTTP/2 on. From nginx 1.25.1 the

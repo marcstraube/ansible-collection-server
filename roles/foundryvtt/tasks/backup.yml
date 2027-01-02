@@ -1,0 +1,71 @@
+---
+# Deploys the backup script with the oneshot service and the timer that run
+# it. The script and the units are deployed on every run; the toggles only
+# decide whether the timer runs it on a schedule. rsync comes with the
+# backup only; the script reports a missing rsync itself.
+
+- name: Backup | Packages
+  ansible.builtin.package:
+    name: '{{ __foundryvtt_backup_packages }}'
+    state: present
+  retries: 3
+  delay: 5
+  when: foundryvtt_backup_enabled | bool
+
+# Root-only: the copies hold the worlds, the user accounts of the worlds and
+# the licensed packages of every instance
+- name: Backup | Create backup directory
+  ansible.builtin.file:
+    path: '{{ foundryvtt_backup_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Backup | Deploy backup script
+  ansible.builtin.template:
+    src: foundryvtt-backup.sh.j2
+    dest: '{{ __foundryvtt_backup_script }}'
+    owner: root
+    group: root
+    mode: '0750'
+
+# Check mode does not write the unit files, so the timer is only managed
+# where its unit exists or a real run deploys it
+- name: Backup | Check for the backup timer unit
+  ansible.builtin.stat:
+    path: '/etc/systemd/system/{{ __foundryvtt_backup_timer_name }}'
+    get_checksum: false
+    get_mime: false
+  register: __foundryvtt_backup_timer_unit
+
+- name: Backup | Deploy backup service file
+  ansible.builtin.template:
+    src: foundryvtt-backup.service.j2
+    dest: '/etc/systemd/system/{{ __foundryvtt_backup_service_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload Foundry Virtual Tabletop systemd units
+
+- name: Backup | Deploy backup timer file
+  ansible.builtin.template:
+    src: foundryvtt-backup.timer.j2
+    dest: '/etc/systemd/system/{{ __foundryvtt_backup_timer_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload Foundry Virtual Tabletop systemd units
+    - Restart Foundry Virtual Tabletop backup timer
+
+- name: Backup | Manage backup timer
+  ansible.builtin.systemd_service:
+    name: '{{ __foundryvtt_backup_timer_name }}'
+    enabled: '{{ __foundryvtt_backup_timer_active }}'
+    state: "{{ __foundryvtt_backup_timer_active | ternary('started', 'stopped') }}"
+    daemon_reload: true
+  vars:
+    __foundryvtt_backup_timer_active: >-
+      {{ foundryvtt_backup_enabled | bool and foundryvtt_backup_timer_enabled | bool }}
+  when: not (ansible_check_mode and not __foundryvtt_backup_timer_unit.stat.exists)

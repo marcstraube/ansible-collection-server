@@ -1,0 +1,306 @@
+---
+- name: Verify — Installation and configuration
+  hosts: all
+  gather_facts: true
+
+  vars_files:
+    - vars/converge.yml
+
+  tasks:
+    - name: Verify | Read the keepalived configuration
+      ansible.builtin.slurp:
+        src: /etc/keepalived/keepalived.conf
+      register: __verify_config_raw
+
+    - name: Verify | Assert the configuration
+      ansible.builtin.assert:
+        that:
+          - __verify_config is search('(?m)^\\s+router_id ' ~ inventory_hostname ~ '$')
+          - "'enable_script_security' in __verify_config"
+          - "'script_user keepalived_script' in __verify_config"
+          - "'vrrp_check_unicast_src' in __verify_config"
+          - "'vrrp_strict' not in __verify_config"
+          - "'authentication' not in __verify_config"
+          - >-
+            __verify_config is search('vrrp_track_process molecule_app \\{\\s+process python3\\s+'
+            ~ 'weight 0\\s+quorum 1\\s+delay 1\\s+\\}')
+          - >-
+            __verify_config is search('vrrp_script chk_app \\{\\s+'
+            ~ 'script "/usr/libexec/keepalived/check-molecule-app"\\s+interval 1\\s+timeout 2\\s+'
+            ~ 'weight 0\\s+fall 2\\s+rise 2\\s+\\}')
+          - >-
+            __verify_config is search('vrrp_instance VI_TEST \\{\\s+state BACKUP\\s+nopreempt\\s+'
+            ~ 'interface eth0\\s+virtual_router_id 51\\s+priority ' ~ __test_priority ~ '\\s+'
+            ~ 'advert_int 1\\s+unicast_src_ip ' ~ (ansible_facts['default_ipv4']['address'] | regex_escape) ~ '\\s+'
+            ~ 'unicast_peer \\{\\s+' ~ (__verify_peers | first | regex_escape) ~ '\\s+\\}')
+          - >-
+            __verify_config is search('virtual_ipaddress \\{\\s+192\\.0\\.2\\.100/32\\s+\\}\\s+'
+            ~ 'track_interface \\{\\s+lo\\s+\\}\\s+track_script \\{\\s+chk_app\\s+\\}')
+        fail_msg: "Unexpected keepalived.conf:\n{{ __verify_config }}"
+        quiet: true
+      vars:
+        __verify_config: '{{ __verify_config_raw.content | b64decode }}'
+        __verify_peers: >-
+          {{ groups['all'] | reject('eq', inventory_hostname)
+             | map('extract', hostvars, ['ansible_facts', 'default_ipv4', 'address']) | list }}
+
+    - name: Verify | Stat the configuration, the script and the directories
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /etc/keepalived/keepalived.conf
+        - /usr/libexec/keepalived
+        - /usr/libexec/keepalived/check-molecule-app
+        - /etc/keepalived/auth_hmac
+      register: __verify_stats
+
+    - name: Verify | Assert owners and modes
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == 'root'
+          - item.stat.gr_name == 'root'
+          - item.stat.mode == __verify_modes[item.item]
+        fail_msg: >-
+          {{ item.item }}: {{ item.stat.pw_name | default('missing') }}:{{ item.stat.gr_name | default('') }}
+          {{ item.stat.mode | default('') }}, expected root:root {{ __verify_modes[item.item] }}
+        quiet: true
+      loop: '{{ __verify_stats.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+      vars:
+        __verify_modes:
+          /etc/keepalived/keepalived.conf: '0644'
+          /usr/libexec/keepalived: '0755'
+          /usr/libexec/keepalived/check-molecule-app: '0755'
+          /etc/keepalived/auth_hmac: '0700'
+
+    - name: Verify | Look up the script user
+      ansible.builtin.getent:
+        database: passwd
+        key: keepalived_script
+
+    - name: Verify | Assert the script user cannot log in
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['getent_passwd']['keepalived_script'][5] is search('nologin$')
+        fail_msg: "keepalived_script has the shell {{ ansible_facts['getent_passwd']['keepalived_script'][5] }}"
+        quiet: true
+
+    - name: Verify | Test the deployed configuration
+      ansible.builtin.command:
+        argv: [keepalived, --config-test]
+      changed_when: false
+
+    - name: Verify | Read the state of the keepalived service
+      ansible.builtin.systemd_service:
+        name: keepalived
+      register: __verify_service
+
+    - name: Verify | Assert keepalived is enabled and running
+      ansible.builtin.assert:
+        that:
+          - __verify_service.status.ActiveState == 'active'
+          - __verify_service.status.UnitFileState == 'enabled'
+        fail_msg: >-
+          keepalived is {{ __verify_service.status.ActiveState }} and
+          {{ __verify_service.status.UnitFileState }}
+        quiet: true
+
+    # After the targeted update in side_effect.yml keepalived runs the
+    # installed binary, not a replaced one
+    - name: Verify | Read the binary of the running keepalived
+      ansible.builtin.command:
+        argv: [readlink, '/proc/{{ __verify_service.status.MainPID }}/exe']
+      register: __verify_exe
+      changed_when: false
+
+    - name: Verify | Assert keepalived runs the installed binary
+      ansible.builtin.assert:
+        that:
+          - __verify_exe.stdout is not search(' \(deleted\)$')
+        fail_msg: 'keepalived still runs a replaced binary: {{ __verify_exe.stdout }}'
+        quiet: true
+
+    # side_effect.yml replaced the binary of the running keepalived; the
+    # package or the role restarts it, never both
+    - name: Verify | Read the start of the update
+      ansible.builtin.stat:
+        path: /var/tmp/molecule-keepalived-update
+      register: __verify_update_stat
+
+    - name: Verify | Read the keepalived starts since the update
+      ansible.builtin.command:
+        argv:
+          - journalctl
+          - '--unit=keepalived'
+          # Fractions too: a start in the second before the mark must not count
+          - "--since=@{{ '%.6f' | format(__verify_update_stat.stat.mtime) }}"
+          - '--output=cat'
+          - '--no-pager'
+      register: __verify_update_journal
+      changed_when: false
+      when: __verify_update_stat.stat.exists
+
+    - name: Verify | Assert the update started keepalived exactly once
+      ansible.builtin.assert:
+        that:
+          - __verify_update_stat.stat.exists
+          - __verify_update_starts | length == 1
+        fail_msg: >-
+          keepalived started {{ __verify_update_starts | length }} times after its binary was
+          replaced, expected once: {{ __verify_update_starts }}
+        quiet: true
+      vars:
+        __verify_update_starts: >-
+          {{ __verify_update_journal.stdout_lines | default([]) | select('match', '^Started ') | list }}
+
+#
+# Failover
+#
+# The address sits on one node, moves when keepalived or the checked
+# service stops there and stays on the new node after the recovery
+# (nopreempt). Every node waits for the state it should reach; advert_int is
+# 1 second, so a node declares the master down after about 3 seconds.
+#
+
+- name: Verify — Failover
+  hosts: all
+  gather_facts: false
+
+  vars_files:
+    - vars/converge.yml
+
+  vars:
+    __verify_has_vip: "{{ (__test_vip ~ '/') in __verify_addr.stdout }}"
+
+  tasks:
+    - name: Verify | Give the election time to settle
+      ansible.builtin.pause:
+        seconds: 6
+
+    - name: Verify | Read the addresses
+      ansible.builtin.command:
+        argv: [ip, -4, -o, addr, show, dev, eth0]
+      register: __verify_addr
+      changed_when: false
+
+    - name: Verify | Record the node that holds the address
+      ansible.builtin.set_fact:
+        __verify_holds: '{{ __verify_has_vip | bool }}'
+
+    - name: Verify | Name the holder and the other node
+      ansible.builtin.set_fact:
+        __verify_holder: "{{ __verify_holders | first | default('') }}"
+        __verify_other: "{{ ansible_play_hosts | reject('in', __verify_holders) | first | default('') }}"
+        __verify_holder_count: '{{ __verify_holders | length }}'
+      vars:
+        __verify_holders: >-
+          {{ ansible_play_hosts | map('extract', hostvars) | selectattr('__verify_holds')
+             | map(attribute='inventory_hostname') | list }}
+
+    - name: Verify | Assert exactly one node holds the address
+      ansible.builtin.assert:
+        that:
+          - __verify_holder_count | int == 1
+        fail_msg: '{{ __verify_holder_count }} nodes hold {{ __test_vip }}'
+        quiet: true
+
+    # Stopping keepalived on the master sends a priority 0 advert and
+    # removes the address
+    - name: Verify | Stop keepalived on the holder
+      ansible.builtin.systemd_service:
+        name: keepalived
+        state: stopped
+      when: inventory_hostname == __verify_holder
+
+    - name: Verify | Wait for the address to move to the other node
+      ansible.builtin.command:
+        argv: [ip, -4, -o, addr, show, dev, eth0]
+      register: __verify_addr
+      changed_when: false
+      until: (__verify_has_vip | bool) == (inventory_hostname == __verify_other)
+      retries: 15
+      delay: 1
+
+    - name: Verify | Start keepalived on the former holder
+      ansible.builtin.systemd_service:
+        name: keepalived
+        state: started
+      when: inventory_hostname == __verify_holder
+
+    - name: Verify | Give the recovered node time to preempt
+      ansible.builtin.pause:
+        seconds: 8
+
+    - name: Verify | Read the addresses after the recovery of keepalived
+      ansible.builtin.command:
+        argv: [ip, -4, -o, addr, show, dev, eth0]
+      register: __verify_addr
+      changed_when: false
+
+    - name: Verify | Assert the address stays on the other node
+      ansible.builtin.assert:
+        that:
+          - (__verify_has_vip | bool) == (inventory_hostname == __verify_other)
+        fail_msg: >-
+          After the recovery of keepalived on {{ __verify_holder }} the address is
+          {{ 'on' if __verify_has_vip | bool else 'not on' }} {{ inventory_hostname }}
+        quiet: true
+
+    # The check script requests the service; two failures (fall 2) put the
+    # instance into FAULT
+    - name: Verify | Stop the checked service on the new holder
+      ansible.builtin.systemd_service:
+        name: molecule-app.service
+        state: stopped
+      when: inventory_hostname == __verify_other
+
+    - name: Verify | Wait for the address to move back to the first node
+      ansible.builtin.command:
+        argv: [ip, -4, -o, addr, show, dev, eth0]
+      register: __verify_addr
+      changed_when: false
+      until: (__verify_has_vip | bool) == (inventory_hostname == __verify_holder)
+      retries: 15
+      delay: 1
+
+    - name: Verify | Start the checked service again
+      ansible.builtin.systemd_service:
+        name: molecule-app.service
+        state: started
+      when: inventory_hostname == __verify_other
+
+    - name: Verify | Give the recovered node time to preempt
+      ansible.builtin.pause:
+        seconds: 8
+
+    - name: Verify | Read the addresses after the recovery of the service
+      ansible.builtin.command:
+        argv: [ip, -4, -o, addr, show, dev, eth0]
+      register: __verify_addr
+      changed_when: false
+
+    - name: Verify | Assert the address stays on the first node
+      ansible.builtin.assert:
+        that:
+          - (__verify_has_vip | bool) == (inventory_hostname == __verify_holder)
+        fail_msg: >-
+          After the recovery of the service on {{ __verify_other }} the address is
+          {{ 'on' if __verify_has_vip | bool else 'not on' }} {{ inventory_hostname }}
+        quiet: true
+
+    - name: Verify | Read the state changes of keepalived
+      ansible.builtin.command:
+        argv: [journalctl, --unit=keepalived, --output=cat, --no-pager]
+      register: __verify_journal
+      changed_when: false
+
+    - name: Verify | Assert the check script failure caused the move
+      ansible.builtin.assert:
+        that:
+          - __verify_journal.stdout is search('Script\(chk_app\) failed')
+          - __verify_journal.stdout is search('\(VI_TEST\) entering FAULT state', ignorecase=True)
+        fail_msg: "No FAULT state from the check script on {{ inventory_hostname }}:\n{{ __verify_journal.stdout }}"
+        quiet: true
+      when: inventory_hostname == __verify_other

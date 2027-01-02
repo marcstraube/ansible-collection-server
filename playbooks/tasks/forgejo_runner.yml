@@ -1,0 +1,47 @@
+---
+# =============================================================================
+# Forgejo Runner Tasks
+# =============================================================================
+# Task file for the Forgejo Actions runner — single source of truth.
+# Import it from a play with `ansible.builtin.import_tasks`.
+#
+# Stack: podman or docker (forgejo_runner_backend), forgejo_runner.
+#
+# The runner connects to its Forgejo instances as a client; with
+# marcstraube.server.forgejo the instance registers the runner from
+# forgejo_actions_runners with the secret the runner shares. Run the
+# forgejo play first, so the runner finds itself registered at its start.
+# The firewall stays with marcstraube.common.firewalld (see the role
+# README for rules that keep the jobs away from the local network).
+#
+# Roles are imported statically (import_role) so their internal sub-tags are
+# exposed to --tags / --list-tags. Run `ansible-playbook … --list-tags` to see
+# the full set. Dynamic include_role would hide sub-tags behind the include.
+# =============================================================================
+
+- name: Forgejo Runner | Import podman role
+  ansible.builtin.import_role:
+    name: marcstraube.common.podman
+  tags:
+    - forgejo-runner
+    - podman
+  when:
+    - forgejo_runner_enabled | bool
+    - forgejo_runner_backend | default('podman') == 'podman'
+
+- name: Forgejo Runner | Import docker role
+  ansible.builtin.import_role:
+    name: marcstraube.common.docker
+  tags:
+    - forgejo-runner
+    - docker
+  when:
+    - forgejo_runner_enabled | bool
+    - forgejo_runner_backend | default('podman') == 'docker'
+
+- name: Forgejo Runner | Import forgejo_runner role
+  ansible.builtin.import_role:
+    name: marcstraube.server.forgejo_runner
+  tags:
+    - forgejo-runner
+  when: forgejo_runner_enabled | bool

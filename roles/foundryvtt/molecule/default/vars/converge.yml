@@ -1,0 +1,58 @@
+---
+# Settings of converge.yml, shared with prepare.yml, side_effect.yml and
+# verify.yml. alpha and beta run two versions; gamma shares the version of
+# beta and has a data directory outside foundryvtt_data_root; the release
+# of omega is missing, so omega is skipped with a notice. The password of
+# alpha ends with a line break that the hash must keep.
+#
+# Shared directories: alpha uses foundryvtt_shared_dirs, a new directory of
+# the administrator and an existing one of prepare.yml (its link in Data
+# points elsewhere and is replaced), the latter once more below assets,
+# whose folder the role creates and the stub then writes into; beta has a
+# list of its own, gamma an empty one.
+foundryvtt_enabled: true
+foundryvtt_service_enabled: true
+# verify.yml starts the backup service itself; the timer only has to run.
+# Once a year, so it never stops the instances in the middle of a test.
+foundryvtt_backup_enabled: true
+foundryvtt_backup_on_calendar: '*-01-01 03:33:33'
+foundryvtt_source_dir: "{{ lookup('env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/foundryvtt-releases"
+foundryvtt_instances:
+  - name: 'alpha'
+    version: '14.360'
+    port: 30000
+    admin_password: "alpha secret\n"
+    hostname: 'vtt.example.com'
+    route_prefix: 'alpha'
+    proxy_ssl: true
+    proxy_port: 443
+    options:
+      language: 'de.core'
+  - name: 'beta'
+    version: '14.371'
+    port: 30001
+    admin_password: 'beta-secret'
+    password_salt: 'molecule-salt'
+    shared_dirs:
+      - name: 'beta-maps'
+        path: '/srv/foundryvtt-beta-maps'
+  - name: 'gamma'
+    version: '14.371'
+    port: 30002
+    admin_password: 'gamma-secret'
+    data_dir: '/srv/foundryvtt-gamma'
+    shared_dirs: []
+  - name: 'omega'
+    version: '14.999'
+    port: 30003
+    admin_password: 'omega-secret'
+foundryvtt_shared_dirs:
+  - name: 'shared-assets'
+    path: '/srv/foundryvtt-shared/assets'
+    owner: 'molecule-admin'
+    group: 'molecule-admin'
+    mode: '0755'
+  - name: 'pool'
+    path: '/srv/foundryvtt-pool'
+  - name: 'assets/shared'
+    path: '/srv/foundryvtt-pool'

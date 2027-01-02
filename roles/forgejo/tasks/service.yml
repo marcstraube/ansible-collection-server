@@ -1,0 +1,208 @@
+---
+# Deploys the unit (binary method) or a drop-in for the unit of the
+# package, starts Forgejo and waits for /api/healthz. After a version
+# change or a restore it runs the doctor checks. The start, the wait and
+# the checks carry forgejo:install as well, so a run limited to that tag
+# finishes the update it starts.
+
+# The unit name depends on the packages: postgresql.service from the
+# distribution, postgresql-<version>.service from PGDG on Rocky Linux.
+- name: Service | List the database units
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - list-unit-files
+      - --type=service
+      - --no-legend
+      - --plain
+      - '{{ __forgejo_db_unit_globs[forgejo_db_type] }}'
+  register: __forgejo_db_unit_files
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - __forgejo_db_local | bool
+    - forgejo_db_service | length == 0
+
+- name: Service | Set database unit fact
+  ansible.builtin.set_fact:
+    __forgejo_db_service: >-
+      {{ forgejo_db_service if forgejo_db_service | length > 0
+         else (__forgejo_db_units | first if __forgejo_db_units | length == 1 else '') }}
+  vars:
+    __forgejo_db_units: >-
+      {{ __forgejo_db_unit_files.stdout_lines | default([])
+         | map('split') | map('first')
+         | select('match', __forgejo_db_unit_patterns[forgejo_db_type] | default('^$')) | list }}
+  when: __forgejo_db_local | bool
+
+# In check mode on a new host the database role has not installed the
+# server yet, so a missing unit is only an error in a real run.
+- name: Service | Validate the database unit
+  ansible.builtin.assert:
+    that:
+      - __forgejo_db_service | length > 0
+    fail_msg: |
+      forgejo_db_host points to this host, but no single {{ forgejo_db_type }} unit was
+      found ({{ __forgejo_db_unit_files.stdout_lines | default([]) | join(', ') or 'none' }}).
+      Run the marcstraube.server.{{ forgejo_db_type }} role before this role, or set
+      forgejo_db_service to the unit Forgejo depends on.
+  when:
+    - __forgejo_db_local | bool
+    - not ansible_check_mode
+
+- name: Service | Deploy systemd service file
+  ansible.builtin.template:
+    src: forgejo.service.j2
+    dest: '{{ __forgejo_unit_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: forgejo_install_method == 'binary'
+  notify:
+    - Reload Forgejo systemd units
+    - Restart Forgejo
+
+- name: Service | Create the drop-in directory of the package unit
+  ansible.builtin.file:
+    path: '{{ __forgejo_dropin_file | dirname }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: forgejo_install_method == 'package'
+
+- name: Service | Deploy the drop-in for the package unit
+  ansible.builtin.template:
+    src: forgejo-dropin.conf.j2
+    dest: '{{ __forgejo_dropin_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: forgejo_install_method == 'package'
+  notify:
+    - Reload Forgejo systemd units
+    - Restart Forgejo
+
+# A run limited to forgejo:install on a host the role never configured has
+# neither the role's unit (binary) or drop-in (package) nor its app.ini
+# yet: the start and the checks wait for a full run. The package brings an
+# app.ini of its own, so the drop-in decides for that method.
+- name: Service | Check for the unit and app.ini
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    get_checksum: false
+  loop:
+    - "{{ __forgejo_unit_file if forgejo_install_method == 'binary' else __forgejo_dropin_file }}"
+    - '{{ __forgejo_config_file }}'
+  register: __forgejo_deployed_files
+  tags:
+    - forgejo:install
+
+- name: Service | Set the deployed fact
+  ansible.builtin.set_fact:
+    __forgejo_deployed: "{{ __forgejo_deployed_files.results | map(attribute='stat.exists') | min }}"
+  tags:
+    - forgejo:install
+
+- name: Service | Flush handlers to apply pending restarts
+  ansible.builtin.meta: flush_handlers
+  tags:
+    - forgejo:install
+
+- name: Service | Manage Forgejo service
+  ansible.builtin.systemd_service:
+    name: '{{ __forgejo_service_name }}'
+    enabled: "{{ forgejo_service_enabled | bool }}"
+    state: "{{ forgejo_service_enabled | bool | ternary('started', 'stopped') }}"
+    daemon_reload: true
+  when: __forgejo_deployed | bool
+  tags:
+    - forgejo:install
+
+# /api/healthz answers once the database is connected and migrated. The
+# wait verifies the deployment, which a check run does not perform.
+- name: Service | Wait for Forgejo to be ready
+  ansible.builtin.uri:
+    url: >-
+      {{ 'http://localhost/api/healthz' if forgejo_http_socket_enabled | bool
+         else 'http://' ~ __forgejo_local_http_host ~ ':' ~ forgejo_http_port ~ '/api/healthz' }}
+    unix_socket: "{{ __forgejo_http_socket if forgejo_http_socket_enabled | bool else omit }}"
+    status_code: 200
+    timeout: 10
+  register: __forgejo_ready
+  until: __forgejo_ready.status | default(0) == 200
+  retries: '{{ ((forgejo_ready_timeout | int) / 5) | round(0, "ceil") | int }}'
+  delay: 5
+  when:
+    - forgejo_service_enabled | bool
+    - __forgejo_deployed | bool
+    - not ansible_check_mode
+  tags:
+    - forgejo:install
+
+# Scheduled sets may run again (update.yml set the marker)
+- name: Service | Remove the update marker
+  ansible.builtin.file:
+    path: '{{ __forgejo_update_marker }}'
+    state: absent
+  tags:
+    - forgejo:install
+
+# Upstream's check after an upgrade; it reports problems and fixes nothing
+- name: Service | Run the doctor checks after the version change or restore
+  ansible.builtin.command:
+    argv: "{{ __forgejo_cli + ['doctor', 'check', '--all'] }}"
+  register: __forgejo_doctor
+  changed_when: false
+  failed_when: false
+  when:
+    - __forgejo_version_changed | default(false) | bool or forgejo_update_restore | length > 0
+    - forgejo_service_enabled | bool
+    - __forgejo_deployed | bool
+    - not ansible_check_mode
+  tags:
+    - forgejo:install
+
+# The exit status only reflects the checks that abort the run: every check
+# prints '[<n>] <title>', its findings and a closing line 'OK', 'ERROR' or
+# 'FAIL' (FAIL aborts), and a database that cannot be opened ends the run
+# early with exit status 0. Without the closing 'All done' line the checks
+# did not run through. --all includes 'Garbage collect LFS', which reports
+# ERROR whenever LFS is off; that one only counts with forgejo_lfs_enabled.
+- name: Service | Assert the doctor checks pass
+  ansible.builtin.assert:
+    that:
+      - __forgejo_doctor.rc == 0
+      - __forgejo_failed_checks | length == 0
+      - "__forgejo_lines | select('match', '^All done \\(checks: [0-9]+\\)\\.$') | list | length > 0"
+    fail_msg: |
+      forgejo doctor check --all failed after
+      {{ 'the restore of ' ~ forgejo_update_restore if forgejo_update_restore | length > 0
+         else 'the update from ' ~ __forgejo_installed_version ~ ' to ' ~ forgejo_version }}
+      (exit status {{ __forgejo_doctor.rc }}; failed checks:
+      {{ __forgejo_failed_checks | join(', ') or 'none' }}). The pre-update backup set is in
+      {{ forgejo_backup_dir }}.
+      {{ __forgejo_doctor.stdout }}
+      {{ __forgejo_doctor.stderr }}
+  vars:
+    # Some lines carry color codes
+    __forgejo_lines: >-
+      {{ __forgejo_doctor.stdout_lines | map('regex_replace', '\x1b\[[0-9;]*m', '') | map('trim') | list }}
+    # Title of every check whose closing line is ERROR or FAIL
+    __forgejo_check_results: >-
+      {%- set ns = namespace(title='', failed=[]) -%}
+      {%- for line in __forgejo_lines -%}
+      {%- if line is match('^\[[0-9]+\] ') -%}
+      {%- set ns.title = line | regex_replace('^\[[0-9]+\] ', '') -%}
+      {%- elif line in ['ERROR', 'FAIL'] -%}
+      {%- set ns.failed = ns.failed + [ns.title] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.failed | to_json }}
+    __forgejo_failed_checks: >-
+      {{ __forgejo_check_results | from_json
+         | reject('in', [] if forgejo_lfs_enabled | bool else ['Garbage collect LFS']) | list }}
+  when: __forgejo_doctor is not skipped and __forgejo_doctor.rc is defined
+  tags:
+    - forgejo:install

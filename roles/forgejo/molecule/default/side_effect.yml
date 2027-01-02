@@ -1,0 +1,215 @@
+---
+# The check run with the role default left everything as it was, then
+# scheduled backup sets with rotation, then:
+# - binary instances: the update from the converged release to the role
+#   default (pre-update set, flushed queues, doctor checks), then a
+#   downgrade with the restore of the pre-update set
+# - package instance: the restore of the scheduled set
+# A repository created after the set the restore reads must be gone
+# afterwards (verify.yml).
+- name: Side Effect
+  hosts: all
+  gather_facts: true
+
+  vars:
+    __molecule_api: >-
+      {{ 'http://localhost/api/v1' if forgejo_http_socket_enabled | default(false) | bool
+         else 'http://127.0.0.1:3000/api/v1' }}
+    __molecule_socket: >-
+      {{ '/run/forgejo/forgejo.sock' if forgejo_http_socket_enabled | default(false) | bool else omit }}
+    __molecule_binary: "{{ forgejo_install_method | default('binary') == 'binary' }}"
+
+  tasks:
+    #
+    # The check run with the role default (molecule check) changed nothing
+    #
+
+    - name: Side Effect | Read the version after the check run
+      ansible.builtin.command:
+        argv: [/usr/local/bin/forgejo, --version]
+      register: __molecule_checked_version
+      changed_when: false
+      when: __molecule_binary | bool
+
+    - name: Side Effect | Find backup sets and the update marker after the check run
+      ansible.builtin.find:
+        paths: [/var/backups/forgejo, /run]
+        file_type: any
+        hidden: true
+        patterns: ['forgejo-*', '.partial-*', 'forgejo-update-in-progress']
+      register: __molecule_after_check
+
+    - name: Side Effect | Read the Forgejo state after the check run
+      ansible.builtin.command:
+        argv: [systemctl, is-active, forgejo.service]
+      register: __molecule_checked_state
+      changed_when: false
+
+    - name: Side Effect | Assert the check run left the installed release and took no set
+      ansible.builtin.assert:
+        that:
+          - not __molecule_binary | bool
+            or ('version ' ~ __molecule_previous_version ~ '+') in __molecule_checked_version.stdout
+          - __molecule_after_check.files | map(attribute='path') | map('basename')
+            | reject('equalto', 'forgejo-backup.lock') | list | length == 0
+          - __molecule_checked_state.stdout == 'active'
+        fail_msg: >-
+          Version: {{ __molecule_checked_version.stdout | default('') }};
+          files: {{ __molecule_after_check.files | map(attribute='path') | list }};
+          state: {{ __molecule_checked_state.stdout }}
+
+    #
+    # Scheduled backup sets
+    #
+
+    - name: Side Effect | Run the scheduled backup
+      ansible.builtin.systemd_service:
+        name: forgejo-backup.service
+        state: started
+
+    # Set names carry the second; the second run must not collide
+    - name: Side Effect | Wait a second between the backup runs
+      ansible.builtin.pause:
+        seconds: 2
+
+    - name: Side Effect | Run the scheduled backup again (rotation)
+      ansible.builtin.systemd_service:
+        name: forgejo-backup.service
+        state: started
+
+    - name: Side Effect | Find the scheduled set
+      ansible.builtin.find:
+        paths: /var/backups/forgejo
+        file_type: directory
+        patterns: 'forgejo-scheduled-*'
+      register: __molecule_scheduled_sets
+
+    - name: Side Effect | Assert the rotation left one scheduled set
+      ansible.builtin.assert:
+        that:
+          - __molecule_scheduled_sets.matched == 1
+
+    #
+    # Update (binary instances)
+    #
+
+    - name: Side Effect | Update to the role default  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      when: __molecule_binary | bool
+
+    - name: Side Effect | Read the version after the update
+      ansible.builtin.command:
+        argv: [/usr/local/bin/forgejo, --version]
+      register: __molecule_updated_version
+      changed_when: false
+      when: __molecule_binary | bool
+
+    - name: Side Effect | Find the pre-update set of the previous release
+      ansible.builtin.find:
+        paths: /var/backups/forgejo
+        file_type: directory
+        patterns: 'forgejo-{{ __molecule_previous_version }}-*'
+      register: __molecule_preupdate_sets
+      when: __molecule_binary | bool
+
+    - name: Side Effect | Assert the update
+      ansible.builtin.assert:
+        that:
+          - ('version ' ~ __molecule_default_version) in __molecule_updated_version.stdout
+          - __molecule_preupdate_sets.matched == 1
+      vars:
+        __molecule_default_version: >-
+          {{ (lookup('ansible.builtin.file', playbook_dir ~ '/../../defaults/main.yml') | from_yaml).forgejo_version }}
+      when: __molecule_binary | bool
+
+    #
+    # Restore
+    #
+
+    - name: Side Effect | Create a repository the restore removes
+      ansible.builtin.uri:
+        url: '{{ __molecule_api }}/user/repos'
+        unix_socket: '{{ __molecule_socket }}'
+        method: POST
+        url_username: 'molecule-admin'
+        url_password: 'molecule-admin-password'  # pragma: allowlist secret
+        force_basic_auth: true
+        body_format: json
+        body:
+          name: 'after-the-set'
+        status_code: 201
+
+    # A key added after the set: the restored database does not know it,
+    # so an authorized_keys file that kept it would stop Forgejo on start
+    - name: Side Effect | Read the public key of the test client
+      ansible.builtin.slurp:
+        src: /root/.ssh/molecule_forgejo.pub
+      register: __molecule_pubkey
+
+    - name: Side Effect | Add a key the restore removes
+      ansible.builtin.uri:
+        url: '{{ __molecule_api }}/user/keys'
+        unix_socket: '{{ __molecule_socket }}'
+        method: POST
+        url_username: 'molecule-admin'
+        url_password: 'molecule-admin-password'  # pragma: allowlist secret
+        force_basic_auth: true
+        body_format: json
+        body:
+          title: 'after-the-set'
+          key: '{{ __molecule_pubkey.content | b64decode | trim }}'
+        status_code: 201
+
+    - name: Side Effect | Restore the pre-update set with the previous release  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        forgejo_version: '{{ __molecule_previous_version }}'
+        forgejo_checksum: '{{ __molecule_previous_checksum }}'
+        forgejo_update_restore: '{{ __molecule_preupdate_sets.files[0].path | basename }}'
+      when: __molecule_binary | bool
+
+    - name: Side Effect | Restore the scheduled set  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        forgejo_update_restore: '{{ __molecule_scheduled_sets.files[0].path | basename }}'
+      when: not __molecule_binary | bool
+
+    #
+    # Package account with an sshd that runs UsePAM no
+    #
+
+    # The drop-in sorts before 50-forgejo.conf, and the first value wins;
+    # sshd -T reads it without a restart
+    - name: Side Effect | Run the role against an sshd with UsePAM no (package method)
+      when: not __molecule_binary | bool
+      block:
+        - name: Side Effect | Set UsePAM no in an sshd drop-in
+          ansible.builtin.copy:
+            content: "UsePAM no\n"
+            dest: /etc/ssh/sshd_config.d/00-molecule-usepam.conf
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Side Effect | Include forgejo role for the failure case  # noqa: role-name[path]
+          ansible.builtin.include_role:
+            name: '{{ playbook_dir }}/../..'
+
+        - name: Side Effect | Fail when the role passed
+          ansible.builtin.fail:
+            msg: 'The role passed: Run the role against an sshd with UsePAM no'
+      rescue:
+        - name: Side Effect | Assert the role failed for the expected reason
+          ansible.builtin.assert:
+            that:
+              - "'UsePAM yes' in ansible_failed_result.msg | default('')"
+              - "'forgejo_ssh_unlock_account' in ansible_failed_result.msg | default('')"
+            fail_msg: '{{ ansible_failed_result.msg | default(ansible_failed_result) }}'
+      always:
+        - name: Side Effect | Remove the UsePAM no drop-in
+          ansible.builtin.file:
+            path: /etc/ssh/sshd_config.d/00-molecule-usepam.conf
+            state: absent

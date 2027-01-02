@@ -16,7 +16,7 @@ nginx_service_enabled: true
 # Install nginx-mainline instead of stable (Arch only)
 nginx_mainline: false
 
-# Additional modules to install
+# Additional dynamic modules to install and load
 nginx_modules: []
 #   - 'http_geoip'
 #   - 'http_image_filter'
@@ -50,6 +50,16 @@ nginx_packages_state: 'present'
 # mixed hosts in one run; a host without a matching key fails:
 #   -e @nginx-minimum.yml
 nginx_packages_minimum: ''
+
+#
+# User
+#
+
+# Supplementary groups of the user nginx runs as, added to its existing ones;
+# the groups must exist. For files that belong to a shared group, e.g. the
+# group of the PHP-FPM workers.
+nginx_user_groups: []
+#   - 'apache'
 
 #
 # Worker Configuration
@@ -112,7 +122,7 @@ nginx_send_timeout: 60
 # Logging
 #
 
-# Access log path (false to disable)
+# Access log path or syslog: destination (false to disable)
 nginx_access_log: '/var/log/nginx/access.log'
 
 # Error log path
@@ -406,6 +416,9 @@ nginx_acme_webroot: "{{ certbot_webroot_path | default('/var/www/letsencrypt') }
 #     # Or use upstream:
 #     # proxy_pass: 'http://backend_app'
 #     websocket: true  # Enable WebSocket support
+#     # Merged over nginx_proxy_headers for this site; '' drops a header
+#     proxy_headers:
+#       X-Forwarded-For: '$remote_addr'
 #     ssl:
 #       enabled: true
 #       certificate: '/etc/letsencrypt/live/app.example.com/fullchain.pem'
@@ -456,7 +469,17 @@ nginx_acme_webroot: "{{ certbot_webroot_path | default('/var/www/letsencrypt') }
 #       zone: 'general'
 #       burst: 20
 #       nodelay: true
-#     locations: []  # Additional location blocks
+#     authentik:  # Forward auth for location / and the locations
+#       enabled: true
+#       url: 'http://127.0.0.1:9000'  # default: nginx_authentik_default_url
+#     locations:  # Additional location blocks
+#       - path: '/api/'
+#         # Proxy sites: send the headers of the site from here too
+#         proxy_headers: false  # default: false
+#         # Sites with authentik: false leaves the location without login
+#         authentik: true  # default: true
+#         config: |
+#           proxy_pass http://127.0.0.1:4000;
 #     extra_config: ''  # Raw config to add
 nginx_sites: []
 
@@ -560,23 +583,27 @@ nginx_create_directories: []
 #
 # Directories the applications write to (cache, uploads, logs). On RedHat with
 # SELinux enabled each path gets a persistent file context for '<path>(/.*)?'
-# and its labels are restored; elsewhere only the directory is created.
+# and its labels (of every match, for a path with '*') are restored;
+# elsewhere only the directory is created.
 
 # Directories the web server and its PHP-FPM workers write to. Keys:
 #   path:  absolute path without a trailing slash; letters, digits and
-#          '.', '_', '@', '-' only
+#          '.', '_', '@', '-' only, and '*' as a whole component, which
+#          matches exactly one component (one directory per release), after
+#          at least two components ('/var/www/*/cache', not '/var/*')
 #   type:  SELinux type, 'httpd_sys_rw_content_t' (default), 'httpd_log_t'
 #          for log directories, 'httpd_sys_ra_content_t' for append-only
 #          directories or 'httpd_cache_t'
 #   owner, group, mode: when any of them is set, the role creates the
 #          directory and enforces all three on every run; unset ones default
 #          to the nginx user, the nginx group and '0755'. Without them the
-#          path is only labeled.
+#          path is only labeled. Not allowed with '*' in the path.
 # Example:
 #   - path: '/var/www/app.example.com/var/cache'
 #     owner: 'nginx'
 #     group: 'nginx'
 #     mode: '0750'
+#   - path: '/srv/app/builds/*/cache'
 #   - path: '/var/log/app'
 #     type: 'httpd_log_t'
 #     owner: 'nginx'
@@ -598,7 +625,10 @@ nginx_proxy_buffer_size: '4k'
 nginx_proxy_buffers: '4 32k'
 nginx_proxy_busy_buffers_size: '64k'
 
-# Headers to pass to backend
+# Headers to pass to backend, written as they are (nginx syntax). A proxy
+# site overrides single headers with its proxy_headers key; an empty value
+# drops a header (not allowed for Host). Applies to the location / of a
+# proxy site and to its locations with proxy_headers: true.
 nginx_proxy_headers:
   Host: '$host'
   X-Real-IP: '$remote_addr'

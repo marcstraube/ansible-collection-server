@@ -18,6 +18,8 @@
         size: '10m'
         rate: '10r/s'
     nginx_acme_challenge_enabled: true
+    nginx_user_groups:
+      - 'webshare'
     nginx_upstreams:
       - name: 'test_backend'
         strategy: 'round_robin'
@@ -34,6 +36,12 @@
           - 'static.example.com'
         root: '/var/www/html'
         index: 'index.html'
+      # Document root readable through the supplementary group only
+      - name: 'test-group'
+        server_names:
+          - 'group.example.com'
+        root: '/srv/group-site'
+        index: 'shared.txt'
       - name: 'test-proxy'
         server_names:
           - 'proxy.example.com'
@@ -48,6 +56,135 @@
         authentik:
           enabled: true
           url: 'https://authentik.example.com'
+      # Backend of test-proxy-headers: answers with the request headers it
+      # received, on the port of test-redirect-port
+      - name: 'test-header-echo'
+        server_names:
+          - 'echo.example.com'
+        root: '/var/www/html'
+        listen: 8082
+        locations:
+          - path: '= /headers'
+            config: |
+              default_type text/plain;
+              set $echo "f=$http_x_forwarded_for|r=$http_x_real_ip|p=$http_x_forwarded_port";
+              return 200 "$echo|h=$host|t=$http_x_test_header";
+          # The X-authentik-* headers test-authentik-locations passes on
+          - path: '= /authentik'
+            config: |
+              default_type text/plain;
+              return 200 "u=$http_x_authentik_username|e=$http_x_authentik_entitlements";
+      # Stub of the authentik outpost for test-authentik-locations: a
+      # request with the cookie authentik_test=ok is signed in as alice,
+      # any other gets 401. It sets no X-authentik-entitlements, so a
+      # forged one must not reach the backend.
+      - name: 'test-authentik-outpost'
+        server_names:
+          - 'outpost.example.com'
+        root: '/var/www/html'
+        listen: 8008
+        locations:
+          - path: '= /outpost.goauthentik.io/auth/nginx'
+            config: |
+              if ($http_cookie ~ "authentik_test=ok") {
+                  add_header X-authentik-username "alice" always;
+                  return 200;
+              }
+              return 401;
+      # Forward auth with the stub outpost: location / and /protected/ need
+      # the login, = /open opts out; verify.yml sends forged X-authentik-*
+      # headers to all three
+      - name: 'test-authentik-locations'
+        server_names:
+          - 'authentik-locations.example.com'
+        type: 'proxy'
+        proxy_pass: 'http://127.0.0.1:8082/authentik'
+        proxy_headers:
+          Host: 'echo.example.com'
+        authentik:
+          enabled: true
+          url: 'http://127.0.0.1:8008'
+        locations:
+          - path: '/protected/'
+            proxy_headers: true
+            config: |
+              proxy_pass http://127.0.0.1:8082/authentik;
+          - path: '= /open'
+            authentik: false
+            config: |
+              proxy_set_header Host echo.example.com;
+              proxy_pass http://127.0.0.1:8082/authentik;
+      # Forward auth of a static site: location /, the asset location and
+      # /files/ need the login, ^~ /open/ opts out
+      - name: 'test-authentik-static'
+        server_names:
+          - 'authentik-static.example.com'
+        root: '/var/www/html'
+        authentik:
+          enabled: true
+          url: 'http://127.0.0.1:8008'
+        locations:
+          - path: '/files/'
+            config: |
+              alias /var/www/html/;
+          - path: '^~ /open/'
+            authentik: false
+            config: |
+              alias /var/www/html/;
+      # Forward auth of a PHP site: location / and the PHP location need the
+      # login, which nginx checks before it passes a request to PHP-FPM (not
+      # installed here)
+      - name: 'test-authentik-php'
+        server_names:
+          - 'authentik-php.example.com'
+        root: '/var/www/html'
+        type: 'php'
+        php:
+          socket: 'unix:/run/php-fpm/authentik-test.sock'
+        authentik:
+          enabled: true
+          url: 'http://127.0.0.1:8008'
+      # Forward auth of a custom site on the server level: a request no
+      # location matches and the location of extra_config need the login,
+      # ^~ /open/ opts out, the ACME challenge stays open
+      - name: 'test-authentik-custom'
+        server_names:
+          - 'authentik-custom.example.com'
+        root: '/var/www/html'
+        type: 'custom'
+        authentik:
+          enabled: true
+          url: 'http://127.0.0.1:8008'
+        locations:
+          - path: '^~ /open/'
+            authentik: false
+            config: |
+              alias /var/www/html/;
+        extra_config: |
+          location /extra/ {
+              alias /var/www/html/;
+          }
+      # Overrides X-Forwarded-For and Host (in other case than the global
+      # name), drops X-Forwarded-Port and adds a header of its own whose
+      # value holds a space, ';', '"' and '\'; verify.yml sends a forged
+      # X-Forwarded-For through it, to location / and to /located/
+      - name: 'test-proxy-headers'
+        server_names:
+          - 'headers.example.com'
+        type: 'proxy'
+        proxy_pass: 'http://127.0.0.1:8082'
+        proxy_headers:
+          X-Forwarded-For: '$remote_addr'
+          host: 'echo.example.com'
+          X-Forwarded-Port: ''
+          X-Test-Header: 'per site; say "hi" C:\new'
+        # A location of its own that proxies to the echo backend as well:
+        # with proxy_headers it sends the same headers as location /
+        locations:
+          - path: '/located/'
+            proxy_headers: true
+            config: |
+              proxy_pass http://127.0.0.1:8082/headers;
       # HTTPS on a port outside http_port_t: the redirect keeps the port
       - name: 'test-redirect-port'
         server_names:
@@ -145,7 +282,8 @@
           - path: '/.well-known/acme-challenge/'
             config: 'root /var/www/acme-own;'
     # Cache below a document root (owner and group default to the web server
-    # user), a log directory created below /var/log and a label-only path.
+    # user), a log directory created below /var/log, a label-only path and a
+    # path with one directory per release.
     nginx_writable_paths:
       - path: '/var/www/writable.example.local/var/cache'
         mode: '0750'
@@ -155,16 +293,14 @@
         group: 'root'
         mode: '0770'
       - path: '/var/www/writable.example.local/uploads'
+      - path: '/var/www/writable.example.local/builds/*/cache'
     nginx_stub_status_enabled: true
     nginx_stub_status_path: '/nginx_status'
     # TCP proxy on a port outside http_port_t to the static site on port
     # 80 (the backup server is never used while the first one answers), and
-    # a UDP proxy. The role installs the dynamic module but its nginx.conf
-    # does not include the distribution's module snippets, so it is loaded
-    # here.
+    # a UDP proxy. The role installs and loads the dynamic module.
     nginx_modules:
       - 'stream'
-    nginx_extra_config: 'load_module {{ __converge_stream_module[ansible_facts["os_family"]] }};'
     nginx_stream_enabled: true
     nginx_stream_upstreams:
       - name: 'test_stream_backend'
@@ -181,10 +317,6 @@
         udp: true
         proxy_pass: '127.0.0.1:53'
         proxy_timeout: '1s'
-    __converge_stream_module:
-      Archlinux: '/usr/lib/nginx/modules/ngx_stream_module.so'
-      Debian: '/usr/lib/nginx/modules/ngx_stream_module.so'
-      RedHat: '/usr/lib64/nginx/modules/ngx_stream_module.so'
 
   tasks:
     - name: Converge | Include nginx role  # noqa: role-name[path]

@@ -1,0 +1,48 @@
+{{ ansible_managed | comment }}
+# Foundry Virtual Tabletop, one instance per drop-in
+# (foundryvtt@<name>.service.d/{{ __foundryvtt_dropin_file }}: version and data directory)
+[Unit]
+Description=Foundry Virtual Tabletop (%i)
+Documentation=https://foundryvtt.com/kb/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={{ __foundryvtt_user_prefix }}%i
+Group={{ __foundryvtt_user_prefix }}%i
+ExecStart={{ foundryvtt_node_binary }} ${FOUNDRYVTT_APP_DIR}/main.js --dataPath=${FOUNDRYVTT_DATA_DIR} --noupdate --noupnp
+Restart=on-failure
+RestartSec=5
+UMask=0027
+
+# Sandboxing: the release is read-only, the data directory of the instance
+# (ReadWritePaths in the drop-in) is the only writable path. No
+# MemoryDenyWriteExecute: the JIT compiler of V8 needs writable and
+# executable memory.
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RemoveIPC=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

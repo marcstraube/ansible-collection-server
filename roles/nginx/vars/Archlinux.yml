@@ -24,3 +24,11 @@ __nginx_user: 'http'
 __nginx_group: 'http'
 __nginx_default_root: '/usr/share/nginx/html'
 __nginx_htpasswd_package: 'apache'
+
+# Module snippets of the packages (directory and file, the same for stable
+# and mainline), which a wildcard include in nginx_extra_config may match
+__nginx_module_snippet_files:
+  - 'modules.d/10-stream.conf'
+  - 'modules.d/20-geoip.conf'
+  - 'modules.d/20-image-filter.conf'
+  - 'modules.d/20-mail.conf'

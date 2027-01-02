@@ -1,0 +1,121 @@
+---
+name: Update Forgejo Runner Version
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'  # Weekly Monday 6:00 UTC
+  workflow_dispatch:       # Manual trigger
+
+# The job only reads the repository; the pull request is pushed and opened
+# with the release bot app token.
+permissions:
+  contents: read
+
+jobs:
+  update-forgejo-runner:
+    name: Check for new Forgejo Runner release
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      # The role default follows the highest stable release. Forgejo Runner
+      # keeps publishing fixes for the previous major version after a new
+      # one (v12.13.3 came out after v13.3.0), so the newest release by date
+      # is not always the highest. The role runs
+      # data.forgejo.org/forgejo/runner:<version>, so the bump waits until
+      # that image tag is published. Tags carry a 'v'.
+      - name: Get latest Forgejo Runner release
+        id: runner
+        run: |
+          set -euo pipefail
+          CURRENT=$(grep '^forgejo_runner_version:' roles/forgejo_runner/defaults/main.yml \
+            | sed "s/.*'\(.*\)'/\1/")
+          if ! [[ "$CURRENT" =~ ^([0-9]+)\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected forgejo_runner_version in the role defaults: '$CURRENT'"
+            exit 1
+          fi
+          CURRENT_MAJOR="${BASH_REMATCH[1]}"
+          RELEASES=$(curl -fsSL \
+            'https://code.forgejo.org/api/v1/repos/forgejo/runner/releases?draft=false&pre-release=false&limit=50')
+          LATEST=$(jq -r '.[].tag_name' <<< "$RELEASES" \
+            | sed -n 's/^v\([0-9]\+\.[0-9]\+\.[0-9]\+\)$/\1/p' \
+            | sort -V | tail -n 1)
+          if [[ -z "$LATEST" ]]; then
+            echo "::error::No Forgejo Runner release found"
+            exit 1
+          fi
+          NEWER=$(printf '%s\n%s\n' "$CURRENT" "$LATEST" | sort -V | tail -n 1)
+          if [[ "$LATEST" != "$CURRENT" && "$NEWER" == "$LATEST" ]]; then
+            if curl -fsSL -o /dev/null \
+                 -H 'Accept: application/vnd.oci.image.index.v1+json' \
+                 "https://data.forgejo.org/v2/forgejo/runner/manifests/${LATEST}"; then
+              UPDATE=true
+            else
+              UPDATE=false
+              echo "::warning::Image tag data.forgejo.org/forgejo/runner:${LATEST} not published yet"
+            fi
+          else
+            UPDATE=false
+          fi
+          if [[ "${LATEST%%.*}" != "$CURRENT_MAJOR" ]]; then
+            MAJOR=true
+          else
+            MAJOR=false
+          fi
+          {
+            echo "latest=$LATEST"
+            echo "current=$CURRENT"
+            echo "update=$UPDATE"
+            echo "major=$MAJOR"
+          } >> "$GITHUB_OUTPUT"
+          echo "Current: $CURRENT, Latest: $LATEST, update: $UPDATE, new major version: $MAJOR"
+
+      - name: Update defaults/main.yml
+        if: steps.runner.outputs.update == 'true'
+        run: |
+          sed -i \
+            "s/^forgejo_runner_version: '.*'/forgejo_runner_version: '${{ steps.runner.outputs.latest }}'/" \
+            roles/forgejo_runner/defaults/main.yml
+
+      # Pull requests opened with github.token do not trigger the CI
+      # workflow; the release bot app token lets the bump PR run the
+      # forgejo_runner molecule matrix, which runs a workflow on the new
+      # release.
+      - name: Generate release bot token
+        if: steps.runner.outputs.update == 'true'
+        uses: actions/create-github-app-token@v3
+        id: app-token
+        with:
+          client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+
+      - name: Create Pull Request
+        if: steps.runner.outputs.update == 'true'
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          commit-message: >-
+            chore(forgejo_runner): update Forgejo Runner version
+            ${{ steps.runner.outputs.current }} →
+            ${{ steps.runner.outputs.latest }}
+          branch: chore/update-forgejo-runner-${{ steps.runner.outputs.latest }}
+          title: >-
+            chore(forgejo_runner): update Forgejo Runner version to
+            ${{ steps.runner.outputs.latest }}
+          body: |
+            Automated update of `forgejo_runner_version` in `roles/forgejo_runner/defaults/main.yml`.
+
+            - **Previous:** `${{ steps.runner.outputs.current }}`
+            - **New:** `${{ steps.runner.outputs.latest }}`
+            ${{ steps.runner.outputs.major == 'true' && '- **New major version:** read the release notes for breaking changes in the configuration, the labels and the job containers before merging.' || '' }}
+
+            Release notes: https://code.forgejo.org/forgejo/runner/releases/tag/v${{ steps.runner.outputs.latest }}
+
+            The role pulls `data.forgejo.org/forgejo/runner:${{ steps.runner.outputs.latest }}` and restarts the runner on the next run.
+
+            ---
+            This PR was created automatically by the `update-forgejo-runner-version` workflow.
+          labels: dependencies
+          delete-branch: true

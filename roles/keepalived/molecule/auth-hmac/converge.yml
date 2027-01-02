@@ -1,0 +1,17 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: true
+
+  vars_files:
+    - ../default/vars/converge.yml
+
+  tasks:
+    - name: Converge | Include keepalived role  # noqa: role-name[path]
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../..'
+      vars:
+        keepalived_instances: >-
+          {{ __test_instances
+             | map('combine', {'auth_hmac': {'keys': __test_keys, 'active_key': 1}})
+             | list }}

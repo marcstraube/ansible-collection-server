@@ -174,6 +174,47 @@
     - ansible_facts['selinux']['status'] | default('disabled') == 'enabled'
     - item.ports | length > 0
 
+# Running workers keep their groups; a reload starts new ones with the current
+# set. Check mode creates neither the nginx user on a new host nor a group
+# another role adds in the same run, and the user module refuses a missing
+# group. The user module would create a missing home directory (Debian
+# /var/www, Arch Linux /srv/http) with the files of /etc/skel, so only the
+# groups change.
+- name: Configure | Look up the supplementary groups
+  ansible.builtin.getent:
+    database: group
+    key: '{{ item }}'
+    fail_key: false
+  loop: '{{ nginx_user_groups }}'
+  register: __nginx_user_groups_lookup
+  when: ansible_check_mode
+
+- name: Configure | Add the nginx user to supplementary groups
+  ansible.builtin.user:
+    name: '{{ __nginx_user }}'
+    groups: '{{ nginx_user_groups }}'
+    append: true
+    create_home: false
+  notify: Reload Nginx
+  when:
+    - nginx_user_groups | length > 0
+    - >-
+      not ansible_check_mode
+      or (__nginx_version_installed | length > 0
+          and __nginx_user_groups_missing | length == 0)
+
+# The real run fails on these groups unless something creates them first
+- name: Configure | Warn about missing supplementary groups (check mode)
+  ansible.builtin.debug:
+    msg: >-
+      nginx_user_groups lists {{ __nginx_user_groups_missing | join(', ') }},
+      which do not exist, so check mode skips adding the nginx user to the
+      groups.
+  when:
+    - ansible_check_mode
+    - __nginx_version_installed | length > 0
+    - __nginx_user_groups_missing | length > 0
+
 - name: Configure | Create required directories
   ansible.builtin.file:
     path: '{{ item.path }}'

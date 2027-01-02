@@ -1,0 +1,20 @@
+---
+#
+# forgejo — RedHat (EL 9, EL 10)
+#
+
+# Packages Forgejo needs besides its binary; the SELinux label of the
+# .ssh directory needs semanage (policycoreutils-python-utils)
+__forgejo_packages:
+  - git
+  - policycoreutils-python-utils
+
+# No distribution package (EPEL carries an outdated series): the binary
+# method only
+__forgejo_package: ''
+
+# Socket of a MariaDB server of the distribution
+__forgejo_mariadb_socket: '/var/lib/mysql/mysql.sock'
+
+# Service user of the binary method when forgejo_user is empty
+__forgejo_default_user: 'git'

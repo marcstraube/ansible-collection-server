@@ -1,0 +1,9 @@
+---
+# keepalived rereads keepalived.conf and the auth_hmac key files on SIGHUP
+# (ExecReload of the packaged unit on every platform); the addresses stay
+# where they are. The module starts a stopped unit instead of reloading it.
+- name: Reload keepalived
+  ansible.builtin.systemd_service:
+    name: '{{ __keepalived_service_name }}'
+    state: reloaded
+  when: keepalived_service_enabled | bool
