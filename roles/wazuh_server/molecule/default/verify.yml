@@ -110,6 +110,7 @@
     - name: Verify | Assert indexer node key is PKCS#8
       ansible.builtin.assert:
         that:
+          # pragma: allowlist nextline secret
           - (__verify_node_key.content | b64decode).startswith('-----BEGIN PRIVATE KEY-----')
         fail_msg: The indexer node key is not a PKCS#8 key
       no_log: true
@@ -286,7 +287,73 @@
       vars:
         __verify_plugin_config_default: >-
           {{ lookup('ansible.builtin.template', playbook_dir ~ '/../../templates/wazuh.yml.j2',
-                    template_vars={'wazuh_server_dashboard_enrollment_dns': ''}) }}
+                    template_vars={'wazuh_server_dashboard_enrollment_dns': '',
+                                   'wazuh_server_dashboard_run_as': true}) }}
+
+    # The scenario keeps the default of wazuh_server_dashboard_run_as
+    - name: Verify | Assert run_as in dashboard plugin configuration
+      ansible.builtin.assert:
+        that:
+          - __verify_plugin_config['hosts'][0]['default']['run_as'] is true
+        fail_msg: 'wazuh.yml does not set run_as to true'
+      vars:
+        __verify_plugin_config: '{{ __verify_dashboard_plugin_config.content | b64decode | from_yaml }}'
+
+    - name: Verify | Assert run_as false is rendered
+      ansible.builtin.assert:
+        that:
+          - (__verify_plugin_config_false | from_yaml)['hosts'][0]['default']['run_as'] is false
+        fail_msg: 'wazuh.yml does not render run_as false'
+      vars:
+        __verify_plugin_config_false: >-
+          {{ lookup('ansible.builtin.template', playbook_dir ~ '/../../templates/wazuh.yml.j2',
+                    template_vars={'wazuh_server_dashboard_run_as': false}) }}
+
+    # The API side of run_as, called directly: the login the dashboard
+    # performs with run_as (API user wazuh-wui, authinfo of an indexer user as
+    # context). The default rules give admin the administrator role; the
+    # indexer user kibanaserver has no mapping and stands in for such a user.
+    - name: Verify | Log in to the Wazuh API with the context of indexer users
+      ansible.builtin.uri:
+        url: 'https://127.0.0.1:55000/security/user/authenticate/run_as'
+        method: POST
+        url_username: 'wazuh-wui'
+        url_password: '{{ wazuh_server_api_wui_password }}'
+        force_basic_auth: true
+        body_format: json
+        body: '{{ item.json }}'
+        validate_certs: false
+      loop: '{{ __verify_indexer_auth.results }}'
+      loop_control:
+        label: '{{ item.item.name }}'
+      register: __verify_run_as_login
+      no_log: true
+
+    # List endpoints answer 200 with the items the token may see; the
+    # manager information has no items to filter and denies with 403
+    - name: Verify | Read the manager information with the token of the indexer users
+      ansible.builtin.uri:
+        url: 'https://127.0.0.1:55000/manager/info'
+        headers:
+          Authorization: 'Bearer {{ item.json.data.token }}'
+        validate_certs: false
+        status_code: [200, 403]
+      loop: '{{ __verify_run_as_login.results }}'
+      loop_control:
+        label: '{{ item.item.item.name }}'
+      register: __verify_run_as_info
+      no_log: true
+
+    - name: Verify | Assert the role mapping decides the API permissions
+      ansible.builtin.assert:
+        that:
+          - "__verify_run_as_status == {'admin': 200, 'kibanaserver': 403}"
+        fail_msg: 'API status per indexer user: {{ __verify_run_as_status | to_json }}'
+      vars:
+        __verify_run_as_status: >-
+          {{ dict(__verify_run_as_info.results
+                  | map(attribute='item.item.item.name')
+                  | zip(__verify_run_as_info.results | map(attribute='status'))) }}
 
     # Enrollment requests in the wazuh-authd protocol; the CA check of the
     # TLS connection fails unless the manager serves the node certificate

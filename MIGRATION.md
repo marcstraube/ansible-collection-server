@@ -374,6 +374,22 @@ postfixadmin_db_readers:
     tables: ['domain', 'mailbox', 'vacation']
 ```
 
+### `wazuh_server` — the dashboard applies the API role mapping
+
+The dashboard plugin configuration sets `run_as: true`
+(`wazuh_server_dashboard_run_as`), so the manager API maps the logged-in
+dashboard user to its roles instead of granting the full permissions of the
+API user `wazuh-wui` to everyone. The indexer user `admin` keeps the
+`administrator` role through the default rules of the API. Other dashboard
+users get no API permissions until they have a role mapping
+(Server management > Security > Roles mapping).
+
+To keep the previous behavior:
+
+```yaml
+wazuh_server_dashboard_run_as: false
+```
+
 ## v1.2.0 - 2026-12-04
 
 ### `nginx` — the role serves the ACME challenge on hosts with certbot
