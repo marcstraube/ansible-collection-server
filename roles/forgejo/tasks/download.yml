@@ -1,0 +1,28 @@
+---
+# Binary method: downloads the release of forgejo_version and checks it
+# against forgejo_checksum, before update.yml stops the service for a
+# version change. A wrong checksum fails here, with nothing changed.
+
+- name: Download | Create the release directory
+  ansible.builtin.file:
+    path: '{{ __forgejo_release_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  register: __forgejo_release_dir_result
+
+# A check run on a fresh host has not created the directory; a check run
+# with a new forgejo_version reports the download without performing it
+- name: Download | Release binary
+  ansible.builtin.get_url:
+    url: '{{ forgejo_download_url }}/v{{ forgejo_version }}/{{ __forgejo_release_file }}'
+    dest: '{{ __forgejo_release_dir }}/{{ __forgejo_release_file }}'
+    checksum: '{{ forgejo_checksum[__forgejo_arch] }}'
+    owner: root
+    group: root
+    mode: '0755'
+  register: __forgejo_download
+  retries: 5
+  delay: 10
+  when: not (ansible_check_mode and __forgejo_release_dir_result is changed)

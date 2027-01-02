@@ -7,8 +7,9 @@
 ## Description
 
 Ansible roles for self-hosted server infrastructure: web servers, Let's
-Encrypt certificates, PostgreSQL, MariaDB, and n8n and Activepieces workflow
-automation. The roles build on
+Encrypt certificates, PostgreSQL, MariaDB, n8n and Activepieces workflow
+automation, Foundry Virtual Tabletop, the Forgejo Git forge, Forgejo
+Actions runners and keepalived failover. The roles build on
 [marcstraube.common](https://github.com/marcstraube/ansible-collection-common)
 for the base system (podman, pki, firewalld, fail2ban).
 
@@ -26,6 +27,10 @@ for the base system (podman, pki, firewalld, fail2ban).
 - Collections: `marcstraube.common`, `community.crypto`, `community.general`
   (13.4.0 or later), `community.postgresql`, `ansible.mariadb`, `containers.podman`,
   `ansible.posix` (installed automatically with the collection)
+- `foundryvtt`: Node.js 24.22.3+ or 26.13.1+ for Foundry Virtual Tabletop
+  V14 (`marcstraube.common.nodejs`), and the licensed release files,
+  downloaded by hand onto the controller (see the
+  [role README](roles/foundryvtt/README.md))
 
 ## Included Roles
 
@@ -59,10 +64,19 @@ for the base system (podman, pki, firewalld, fail2ban).
 
 ### Applications
 
-| Role             | Description                                                     |
-| ---------------- | --------------------------------------------------------------- |
-| **n8n**          | n8n workflow automation as a rootless Podman container          |
-| **activepieces** | Activepieces workflow automation as a rootless Podman container |
+| Role               | Description                                                     |
+| ------------------ | --------------------------------------------------------------- |
+| **n8n**            | n8n workflow automation as a rootless Podman container          |
+| **activepieces**   | Activepieces workflow automation as a rootless Podman container |
+| **foundryvtt**     | Foundry Virtual Tabletop instances, each on its own release     |
+| **forgejo**        | Forgejo Git forge: LTS binary, backup, update, Actions runners  |
+| **forgejo_runner** | Forgejo Actions runner on rootless Podman or Docker             |
+
+### High Availability
+
+| Role           | Description                                                   |
+| -------------- | ------------------------------------------------------------- |
+| **keepalived** | Floating addresses with keepalived (VRRP) and health checks   |
 
 ### Security
 
@@ -102,14 +116,17 @@ of the stack in the required order and, on Arch Linux, a full system
 upgrade first, so a rolling release never installs packages on an outdated
 package database. Other platforms skip the upgrade.
 
-| Playbook                             | Host group             | Stack                                        |
-| ------------------------------------ | ---------------------- | -------------------------------------------- |
-| `marcstraube.server.web_server`      | `web_servers`          | nginx or apache, certbot                     |
-| `marcstraube.server.database_server` | `db_servers`           | pki, postgresql, mariadb                     |
-| `marcstraube.server.mail_server`     | `mail_servers`         | pki, certbot, the mail roles (below)         |
-| `marcstraube.server.n8n`             | `n8n_servers`          | podman, postgresql, pki, n8n, nginx          |
-| `marcstraube.server.activepieces`    | `activepieces_servers` | podman, postgresql, pki, activepieces, nginx |
-| `marcstraube.server.wazuh_server`    | `wazuh_servers`        | pki, wazuh_server                            |
+| Playbook                             | Host group               | Stack                                        |
+| ------------------------------------ | ------------------------ | -------------------------------------------- |
+| `marcstraube.server.web_server`      | `web_servers`            | nginx or apache, certbot                     |
+| `marcstraube.server.database_server` | `db_servers`             | pki, postgresql, mariadb                     |
+| `marcstraube.server.mail_server`     | `mail_servers`           | pki, certbot, the mail roles (below)         |
+| `marcstraube.server.n8n`             | `n8n_servers`            | podman, postgresql, pki, n8n, nginx          |
+| `marcstraube.server.activepieces`    | `activepieces_servers`   | podman, postgresql, pki, activepieces, nginx |
+| `marcstraube.server.foundryvtt`      | `foundryvtt_servers`     | nodejs, foundryvtt, nginx                    |
+| `marcstraube.server.forgejo`         | `forgejo_servers`        | postgresql or mariadb, pki, forgejo, nginx   |
+| `marcstraube.server.forgejo_runner`  | `forgejo_runner_servers` | podman or docker, forgejo_runner             |
+| `marcstraube.server.wazuh_server`    | `wazuh_servers`          | pki, wazuh_server                            |
 
 Every role in a stack is gated on its `<role>_enabled` toggle, so the
 inventory decides which parts of a stack run on a host:
@@ -129,7 +146,13 @@ The roles are imported statically, so their sub-tags stay visible to
 `--tags` and `--list-tags`. A play of your own can import the task files
 under `playbooks/tasks/` instead: `system_update.yml` for the upgrade and
 `web_server.yml`, `database_server.yml`, `mail_server.yml`, `n8n.yml`,
-`activepieces.yml` or `wazuh_server.yml` for the stack.
+`activepieces.yml`, `foundryvtt.yml`, `forgejo.yml`, `forgejo_runner.yml`
+or `wazuh_server.yml` for the stack.
+
+`keepalived` belongs to no stack and has no playbook of its own: it runs
+next to the service it protects, for example on the hosts of the
+`web_server` play. Include it in a play of your own (see the
+[role README](https://github.com/marcstraube/ansible-collection-server/blob/main/roles/keepalived/README.md)).
 
 ### Mail Server
 

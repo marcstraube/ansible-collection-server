@@ -1,0 +1,32 @@
+---
+- name: Reload Forgejo systemd units
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: forgejo_enabled | bool
+  # Container-safety for molecule (a container without systemd as PID 1
+  # cannot reload); allowed for daemon_reload handlers by the role
+  # conventions. The tasks that start units reload with daemon_reload: true
+  # and fail visibly.
+  failed_when: false
+
+# A check run cannot restart a unit the run has not deployed yet; report
+# the failure and continue so the remaining diffs show
+- name: Restart Forgejo
+  ansible.builtin.systemd_service:
+    name: '{{ __forgejo_service_name }}'
+    state: restarted
+  when:
+    - forgejo_service_enabled | bool
+    # service.yml: false while the role's unit or app.ini is missing (a
+    # run limited to forgejo:install on a new host)
+    - __forgejo_deployed | default(true) | bool
+  ignore_errors: '{{ ansible_check_mode }}'
+
+- name: Restart Forgejo backup timer
+  ansible.builtin.systemd_service:
+    name: '{{ __forgejo_backup_timer_name }}'
+    state: restarted
+  when:
+    - forgejo_backup_enabled | bool
+    - forgejo_backup_timer_enabled | bool
+  ignore_errors: '{{ ansible_check_mode }}'

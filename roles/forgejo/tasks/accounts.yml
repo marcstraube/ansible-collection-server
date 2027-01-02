@@ -1,0 +1,54 @@
+---
+# Creates the users of forgejo_admin_users that do not exist yet. The
+# password only applies on creation; `forgejo admin user create` takes it
+# on the command line only.
+
+- name: Accounts | List the users
+  ansible.builtin.command:
+    argv: "{{ __forgejo_cli + ['admin', 'user', 'list'] }}"
+  register: __forgejo_user_list
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode or __forgejo_binary_stat.stat.exists | default(false)
+
+# 'ID  Username  Email  IsActive  IsAdmin  2FA' and one line per user.
+# Forgejo compares user names without case (lower_name).
+- name: Accounts | Set the existing users fact
+  ansible.builtin.set_fact:
+    __forgejo_existing_users: >-
+      {{ __forgejo_user_list.stdout_lines | default([]) | select('match', '^[0-9]+\s')
+         | map('split') | map(attribute=1) | map('lower') | list }}
+
+- name: Accounts | Create the missing users
+  ansible.builtin.command:
+    argv: >-
+      {{ __forgejo_cli
+         + ['admin', 'user', 'create',
+            '--username', item.name, '--email', item.email, '--password', item.password]
+         + (['--admin'] if item.admin | default(true) | bool else [])
+         + (['--must-change-password=' ~ (item.must_change_password | bool | string | lower)]
+            if item.must_change_password is defined else []) }}
+  loop: '{{ forgejo_admin_users }}'
+  loop_control:
+    label: '{{ item.name }}'
+  when: item.name | lower not in __forgejo_existing_users
+  register: __forgejo_user_create
+  changed_when: true
+  failed_when: false
+  no_log: true
+
+# The results above are hidden (they carry the passwords); the error
+# output names the problem
+- name: Accounts | Assert the users were created
+  ansible.builtin.assert:
+    that:
+      - __forgejo_failed | length == 0
+    fail_msg: >-
+      Creating the Forgejo users failed:
+      {% for result in __forgejo_failed %}{{ result.item.name }}: {{ result.stderr | default('') }}
+      {% endfor %}
+    quiet: true
+  vars:
+    __forgejo_failed: >-
+      {{ __forgejo_user_create.results | default([]) | selectattr('rc', 'defined')
+         | rejectattr('rc', 'equalto', 0) | list }}

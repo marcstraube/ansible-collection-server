@@ -1,4 +1,7 @@
 {{ ansible_managed | comment }}
 #
-# mod_autoindex is not loaded (see apache_modules_enabled). The version of
-# this file shipped with httpd would stop Apache from starting.
+# httpd.conf hides dotfiles and backup files from directory listings
+# (IndexIgnore); further settings of mod_autoindex go into
+# apache_extra_config. The version of this file shipped with httpd would
+# apply its IndexOptions, icons and Alias /icons/ to every vhost, and stop
+# Apache from starting while mod_autoindex is not loaded.

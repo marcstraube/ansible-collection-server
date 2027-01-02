@@ -1,0 +1,57 @@
+---
+# Settings of the default scenario, shared by converge.yml, side_effect.yml
+# and verify.yml
+keepalived_enabled: true
+keepalived_router_id: '{{ inventory_hostname }}'
+
+# Rendered and accepted by keepalived --config-test, but not referenced by
+# the instance: process events do not reach a container (molecule.yml)
+__test_track_processes:
+  - name: 'molecule_app'
+    process: 'python3'
+    delay: 1
+
+# The HTTP check of the README against the test service of prepare.yml
+__test_script_files:
+  - name: 'check-molecule-app'
+    content: |
+      #!/bin/sh
+      exec curl --fail --silent --output /dev/null --max-time 2 http://127.0.0.1:8080/
+__test_scripts:
+  - name: 'chk_app'
+    script: '/usr/libexec/keepalived/check-molecule-app'
+    interval: 1
+    timeout: 2
+    fall: 2
+    rise: 2
+
+# Documentation address as the floating address; unicast between the
+# container addresses of the podman network
+__test_instances:
+  - name: 'VI_TEST'
+    interface: 'eth0'
+    virtual_router_id: 51
+    priority: '{{ __test_priority }}'
+    virtual_ipaddresses:
+      - '192.0.2.100/32'
+    unicast_src_ip: "{{ ansible_facts['default_ipv4']['address'] }}"
+    # reject keeps the order of the group; difference does not
+    unicast_peers: >-
+      {{ groups['all'] | reject('eq', inventory_hostname)
+         | map('extract', hostvars, ['ansible_facts', 'default_ipv4', 'address']) | list }}
+    # The own interface is tracked anyway (and rejected here); the
+    # loopback interface stands in for a second one
+    track_interfaces:
+      - 'lo'
+    track_scripts:
+      - 'chk_app'
+
+# The role variables point to the test settings, so a side effect can
+# replace one of them and keep the others
+keepalived_track_processes: '{{ __test_track_processes }}'
+keepalived_script_files: '{{ __test_script_files }}'
+keepalived_scripts: '{{ __test_scripts }}'
+keepalived_instances: '{{ __test_instances }}'
+
+# Address the verification looks for
+__test_vip: '192.0.2.100'

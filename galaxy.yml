@@ -7,8 +7,9 @@ authors:
   - Marc Straube <email@marcstraube.de>
 description: >-
   Ansible roles for self-hosted server infrastructure: nginx, Apache, Let's
-  Encrypt certificates, PostgreSQL, MariaDB, and n8n and Activepieces workflow
-  automation. Supports Arch Linux, Debian Trixie, and Rocky Linux 9/10. Built
+  Encrypt certificates, PostgreSQL, MariaDB, n8n and Activepieces workflow
+  automation, the Forgejo Git forge, Forgejo Actions runners and keepalived
+  failover. Supports Arch Linux, Debian Trixie, and Rocky Linux 9/10. Built
   for ansible-core 2.19+ on top of marcstraube.common.
 license_file: LICENSE
 tags:
@@ -26,6 +27,9 @@ tags:
   - mariadb
   - n8n
   - activepieces
+  - forgejo
+  - git
+  - keepalived
   - podman
 repository: https://github.com/marcstraube/ansible-collection-server
 documentation: https://github.com/marcstraube/ansible-collection-server

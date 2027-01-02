@@ -1,0 +1,10 @@
+{{ ansible_managed | comment }}
+#
+# Forgejo Runner configuration, see `forgejo-runner generate-config` for
+# all settings. The tokens of the connections are read from the files
+# named in token_url.
+
+{{ __forgejo_runner_config_base
+   | combine(forgejo_runner_config_extra, recursive=True)
+   | combine({'server': {'connections': __forgejo_runner_server_connections}})
+   | to_nice_yaml(indent=2, sort_keys=false) }}

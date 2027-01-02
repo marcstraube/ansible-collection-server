@@ -67,8 +67,21 @@ provisioner:
         postfixadmin_db_password: 'test-db-Password-42'
         postfixadmin_db_create: true
         postfixadmin_db_readers:
+          # The columns of the Postfix lookups; alias keeps table-level
+          # SELECT (no columns listed for it)
           - name: 'postfix_ro'
             password: 'postfix-Reader-42'
+            select_columns:
+              - 'domain.domain'
+              - 'domain.active'
+              - 'domain.backupmx'
+              - 'mailbox.username'
+              - 'mailbox.maildir'
+              - 'mailbox.domain'
+              - 'mailbox.active'
+              - 'alias_domain.alias_domain'
+              - 'alias_domain.target_domain'
+              - 'alias_domain.active'
           - name: 'sogo_ro'
             password: 'sogo-Reader-42'
             tables: ['sogo_users']

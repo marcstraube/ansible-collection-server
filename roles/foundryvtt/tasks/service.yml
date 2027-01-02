@@ -1,0 +1,331 @@
+---
+# An instance whose new version has no release yet keeps its drop-in and
+# with it the version it runs; a present instance without a drop-in has
+# never been configured and waits for its release, or for a run with the
+# configuration tasks. In check mode the instances configured by this run
+# have no drop-in yet.
+- name: Service | Read the drop-ins of the present instances
+  ansible.builtin.slurp:
+    src: >-
+      {{ __foundryvtt_dropin_dir | replace('{name}', __foundryvtt_instance.name) }}/{{ __foundryvtt_dropin_file }}
+  loop: '{{ __foundryvtt_present_instances }}'
+  loop_control:
+    loop_var: __foundryvtt_instance
+    label: '{{ __foundryvtt_instance.name }}'
+  register: __foundryvtt_dropins
+  # A missing drop-in: the instance waits for its release
+  failed_when: __foundryvtt_dropins is failed and 'not found' not in __foundryvtt_dropins.msg | default('')
+
+- name: Service | Record the configured instances
+  ansible.builtin.set_fact:
+    __foundryvtt_configured: >-
+      {{ ((__foundryvtt_dropins.results | selectattr('content', 'defined')
+           | map(attribute='__foundryvtt_instance.name') | list)
+          + __foundryvtt_applied)
+         | unique | list }}
+
+# Absent instances stop before the others start: a present instance may
+# take over the port of an absent one.
+- name: Service | Stop and disable absent instances
+  ansible.builtin.systemd_service:
+    name: 'foundryvtt@{{ __foundryvtt_instance.name }}.service'
+    enabled: false
+    state: stopped
+  loop: '{{ __foundryvtt_absent_instances }}'
+  loop_control:
+    loop_var: __foundryvtt_instance
+    label: '{{ __foundryvtt_instance.name }}'
+  when: not __foundryvtt_check_mode_install | default(false) | bool
+
+# Pending restarts from this run and from earlier runs that ended before
+# the restart (see instance.yml). A changed template unit restarts every
+# configured instance, also one that waits for its new release.
+- name: Service | Find the pending restarts
+  ansible.builtin.find:
+    paths: '{{ __foundryvtt_restart_dir }}'
+    file_type: file
+  register: __foundryvtt_restart_files
+
+# The daemon reload makes a changed drop-in take effect with the restart. A
+# stopped instance starts here and is enabled by the next task.
+- name: Service | Restart the changed instances
+  ansible.builtin.systemd_service:
+    name: 'foundryvtt@{{ __foundryvtt_name }}.service'
+    state: restarted
+    daemon_reload: true
+  loop: '{{ __foundryvtt_configured | select("in", __foundryvtt_pending) | list }}'
+  loop_control:
+    loop_var: __foundryvtt_name
+  vars:
+    __foundryvtt_pending: >-
+      {{ __foundryvtt_restart
+         + (__foundryvtt_restart_files.files | map(attribute='path') | map('basename') | list)
+         + (__foundryvtt_configured if __foundryvtt_unit_result | default({}) is changed else []) }}
+  register: __foundryvtt_restart_results
+  when:
+    - foundryvtt_service_enabled | bool
+    - not __foundryvtt_check_mode_install | default(false) | bool
+
+- name: Service | Manage Foundry Virtual Tabletop services
+  ansible.builtin.systemd_service:
+    name: 'foundryvtt@{{ __foundryvtt_name }}.service'
+    enabled: "{{ foundryvtt_service_enabled | bool }}"
+    state: "{{ foundryvtt_service_enabled | bool | ternary('started', 'stopped') }}"
+    daemon_reload: true
+  loop: '{{ __foundryvtt_configured }}'
+  loop_control:
+    loop_var: __foundryvtt_name
+  register: __foundryvtt_service_results
+  when: not __foundryvtt_check_mode_install | default(false) | bool
+
+# systemd reports a start once node runs; the instance may still fail on
+# its configuration. Every instance this run configured and started or
+# restarted has to listen on its port. An instance restarted on its old
+# configuration (its new release is missing) may use another port than the
+# inventory names, so it is not checked. Foundry Virtual Tabletop binds all
+# addresses.
+- name: Service | Wait for the started instances
+  ansible.builtin.wait_for:
+    host: '127.0.0.1'
+    port: '{{ (__foundryvtt_instance_list | selectattr("name", "eq", __foundryvtt_name) | first).port }}'
+    timeout: '{{ foundryvtt_start_timeout | int }}'
+    msg: >-
+      Instance {{ __foundryvtt_name }} does not listen on its port after
+      {{ foundryvtt_start_timeout }} seconds. See journalctl -u foundryvtt@{{ __foundryvtt_name }}.service.
+  loop: '{{ __foundryvtt_started }}'
+  loop_control:
+    loop_var: __foundryvtt_name
+  vars:
+    __foundryvtt_started: >-
+      {{ ((__foundryvtt_restart_results.results | default([]) | select('changed')
+           | map(attribute='__foundryvtt_name') | list)
+          + (__foundryvtt_service_results.results | default([]) | select('changed')
+             | map(attribute='__foundryvtt_name') | list))
+         | unique | select('in', __foundryvtt_applied) | list }}
+  register: __foundryvtt_wait_results
+  when:
+    - foundryvtt_service_enabled | bool
+    - not ansible_check_mode
+
+# A port that another process holds also answers: Foundry Virtual Tabletop
+# then exits (EADDRINUSE) and systemd restarts it every few seconds. The
+# listener must be the main process of the unit.
+- name: Service | Read the main process of the started instances
+  ansible.builtin.command:
+    argv:
+      - 'systemctl'
+      - 'show'
+      - '--property=MainPID'
+      - '--value'
+      - 'foundryvtt@{{ __foundryvtt_wait.__foundryvtt_name }}.service'
+  # Only the waits that ran report the time they took
+  loop: "{{ __foundryvtt_wait_results.results | default([]) | selectattr('elapsed', 'defined') | list }}"
+  loop_control:
+    loop_var: __foundryvtt_wait
+    label: '{{ __foundryvtt_wait.__foundryvtt_name }}'
+  register: __foundryvtt_started_pids
+  changed_when: false
+
+- name: Service | Read the listeners on the ports of the started instances
+  ansible.builtin.command:
+    argv:
+      - 'ss'
+      - '-Htlnp'
+      - 'sport = :{{ (__foundryvtt_instance_list | selectattr("name", "eq", __foundryvtt_name) | first).port }}'
+  vars:
+    __foundryvtt_name: '{{ __foundryvtt_pid.__foundryvtt_wait.__foundryvtt_name }}'
+  loop: '{{ __foundryvtt_started_pids.results }}'
+  loop_control:
+    loop_var: __foundryvtt_pid
+    label: '{{ __foundryvtt_pid.__foundryvtt_wait.__foundryvtt_name }}'
+  register: __foundryvtt_listeners
+  changed_when: false
+
+- name: Service | Assert the instances listen on their ports themselves
+  ansible.builtin.assert:
+    that:
+      - __foundryvtt_main_pid != '0'
+      - __foundryvtt_listener.stdout is search('pid=' ~ __foundryvtt_main_pid ~ ',')
+    fail_msg: >-
+      Instance {{ __foundryvtt_name }}: its port is held by another process
+      ({{ __foundryvtt_listener.stdout | regex_findall('users:[(][(][^)]*[)]') | join(', ') or 'none' }}),
+      not by the main process {{ __foundryvtt_main_pid }} of the unit. See
+      journalctl -u foundryvtt@{{ __foundryvtt_name }}.service.
+    quiet: true
+  vars:
+    __foundryvtt_name: '{{ __foundryvtt_listener.__foundryvtt_pid.__foundryvtt_wait.__foundryvtt_name }}'
+    __foundryvtt_main_pid: '{{ __foundryvtt_listener.__foundryvtt_pid.stdout | trim }}'
+  loop: '{{ __foundryvtt_listeners.results }}'
+  loop_control:
+    loop_var: __foundryvtt_listener
+    label: '{{ __foundryvtt_listener.__foundryvtt_pid.__foundryvtt_wait.__foundryvtt_name }}'
+
+#
+# Absent Instances
+#
+# The service stopped before the restarts above; the drop-in of the role
+# goes now. The data directory and the user stay, the user still owns the
+# data. Other files in the drop-in directory are not the role's and stay
+# with it.
+#
+
+- name: Service | Remove the drop-ins of absent instances
+  ansible.builtin.file:
+    path: >-
+      {{ __foundryvtt_dropin_dir | replace('{name}', __foundryvtt_instance.name) }}/{{ __foundryvtt_dropin_file }}
+    state: absent
+  loop: '{{ __foundryvtt_absent_instances }}'
+  loop_control:
+    loop_var: __foundryvtt_instance
+    label: '{{ __foundryvtt_instance.name }}'
+  notify: Reload Foundry Virtual Tabletop systemd units
+
+# Done:
+# - instances this run started or restarted and checked on their port
+# - instances this run restarted on their old configuration (their new
+#   release is missing), in a run with the configuration tasks: they
+#   restart once and are not checked, as the inventory may name another
+#   port than the one they use. The configuration they were to be checked
+#   on is not in use, so a file of an earlier run goes with this restart
+#   too; otherwise such an instance would restart on every run until its
+#   release arrives.
+# - instances stopped by design (foundryvtt_service_enabled false; they
+#   read the configuration at their next start), absent instances and those
+#   no longer in foundryvtt_instances
+# A configured instance this run did not check otherwise keeps its file,
+# also in a run of the service tasks alone.
+- name: Service | Remove the done pending restarts
+  ansible.builtin.file:
+    path: '{{ __foundryvtt_restart_dir }}/{{ __foundryvtt_name }}'
+    state: absent
+  loop: >-
+    {{ __foundryvtt_files
+       | select('in', __foundryvtt_checked + __foundryvtt_restarted_once
+                      + (__foundryvtt_configured if not foundryvtt_service_enabled | bool else [])
+                      + (__foundryvtt_absent_instances | map(attribute='name') | list))
+       | list
+       + (__foundryvtt_files | reject('in', __foundryvtt_instance_list | map(attribute='name') | list) | list) }}
+  vars:
+    __foundryvtt_files: "{{ __foundryvtt_restart_files.files | map(attribute='path') | map('basename') | list }}"
+    __foundryvtt_checked: >-
+      {{ __foundryvtt_listeners.results | default([]) | selectattr('stdout', 'defined')
+         | map(attribute='__foundryvtt_pid.__foundryvtt_wait.__foundryvtt_name') | list }}
+    __foundryvtt_restarted_once: >-
+      {{ __foundryvtt_restart_results.results | default([]) | select('changed')
+         | map(attribute='__foundryvtt_name')
+         | reject('in', __foundryvtt_applied)
+         | select('in', [] if __foundryvtt_restart_carried is none else __foundryvtt_files)
+         | list }}
+  loop_control:
+    loop_var: __foundryvtt_name
+  when: not __foundryvtt_check_mode_install | default(false) | bool
+
+#
+# Unused Releases
+#
+# A version directory with the marker stays while one of these uses it:
+# - a present instance whose release is unpacked (its version after this
+#   run)
+# - the drop-in of every instance that is not absent: an instance dropped
+#   from foundryvtt_instances keeps running, a present instance whose new
+#   release is missing keeps its version, and a run without the
+#   configuration tasks leaves the old version in the drop-in. In check
+#   mode the drop-ins of the instances this run configured count with
+#   their new version, so check mode reports the removal of the version
+#   they leave.
+# - a running process of an instance that is not absent, until its restart
+# Directories without the marker are not the role's and stay.
+#
+
+- name: Service | Find the instance drop-ins
+  ansible.builtin.find:
+    paths: '/etc/systemd/system'
+    # '?*': not the directory of the template unit (foundryvtt@.service.d,
+    # from systemctl edit foundryvtt@.service)
+    patterns: 'foundryvtt@?*.service.d'
+    file_type: directory
+  register: __foundryvtt_dropin_dirs
+
+- name: Service | Read the instance drop-ins
+  ansible.builtin.slurp:
+    src: '{{ __foundryvtt_path }}/{{ __foundryvtt_dropin_file }}'
+  loop: "{{ __foundryvtt_dropin_dirs.files | map(attribute='path') | list }}"
+  loop_control:
+    loop_var: __foundryvtt_path
+  register: __foundryvtt_all_dropins
+  # A drop-in directory without the role's file names no version
+  failed_when: __foundryvtt_all_dropins is failed and 'not found' not in __foundryvtt_all_dropins.msg | default('')
+
+- name: Service | Read the main process of every instance
+  ansible.builtin.command:
+    argv:
+      - 'systemctl'
+      - 'show'
+      - '--property=MainPID'
+      - '--value'
+      - 'foundryvtt@{{ __foundryvtt_name }}.service'
+  loop: >-
+    {{ __foundryvtt_dropin_dirs.files | map(attribute='path') | map('basename')
+       | map('regex_replace', '^foundryvtt@(.*)[.]service[.]d$', '\1') | list }}
+  loop_control:
+    loop_var: __foundryvtt_name
+  register: __foundryvtt_main_pids
+  changed_when: false
+  check_mode: false
+
+# The command line holds the release directory of the running process
+- name: Service | Read the command line of the running instances
+  ansible.builtin.slurp:
+    src: '/proc/{{ __foundryvtt_pid.stdout }}/cmdline'
+  loop: >-
+    {{ __foundryvtt_main_pids.results | selectattr('rc', 'eq', 0)
+       | rejectattr('stdout', 'in', ['', '0']) | list }}
+  loop_control:
+    loop_var: __foundryvtt_pid
+    label: '{{ __foundryvtt_pid.__foundryvtt_name }}'
+  register: __foundryvtt_cmdlines
+  # The process may have ended since
+  failed_when: __foundryvtt_cmdlines is failed and 'not found' not in __foundryvtt_cmdlines.msg | default('')
+
+- name: Service | Find the unpacked releases
+  ansible.builtin.find:
+    paths: '{{ foundryvtt_install_root }}'
+    patterns: '{{ __foundryvtt_marker_file }}'
+    hidden: true
+    recurse: true
+    depth: 2
+  register: __foundryvtt_release_markers
+
+- name: Service | Remove unused releases
+  ansible.builtin.file:
+    path: '{{ __foundryvtt_release_path }}'
+    state: absent
+  vars:
+    __foundryvtt_absent_names: "{{ __foundryvtt_absent_instances | map(attribute='name') | list }}"
+    __foundryvtt_current: >-
+      {{ __foundryvtt_present_instances | selectattr('version', 'in', __foundryvtt_unpacked_versions) | list }}
+    __foundryvtt_rewritten: '{{ __foundryvtt_applied if ansible_check_mode else [] }}'
+    # In check mode the restarts of this run did not happen
+    __foundryvtt_restarting: >-
+      {{ (__foundryvtt_restart + (__foundryvtt_restart_files.files | map(attribute='path') | map('basename') | list))
+         if ansible_check_mode else [] }}
+    __foundryvtt_versions_in_use: >-
+      {{ ((__foundryvtt_current | map(attribute='version') | list)
+          + (__foundryvtt_all_dropins.results | selectattr('content', 'defined')
+             | rejectattr('__foundryvtt_path', 'search',
+                          '/foundryvtt@(' ~ ((__foundryvtt_rewritten + __foundryvtt_absent_names)
+                                            | map('regex_escape') | join('|')) ~ ')[.]service[.]d$')
+             | map(attribute='content') | map('b64decode')
+             | map('regex_findall', '(?m)^Environment=FOUNDRYVTT_VERSION=(\S+)$') | flatten | list)
+          + (__foundryvtt_cmdlines.results | selectattr('content', 'defined')
+             | rejectattr('__foundryvtt_pid.__foundryvtt_name', 'in',
+                          __foundryvtt_absent_names + __foundryvtt_restarting)
+             | map(attribute='content') | map('b64decode')
+             | map('regex_findall', (foundryvtt_install_root | regex_escape) ~ '/([^/]+)/main[.]js') | flatten | list))
+         | unique | list }}
+  loop: >-
+    {{ __foundryvtt_release_markers.files | map(attribute='path') | map('dirname')
+       | reject('in', __foundryvtt_versions_in_use | map('regex_replace', '^', foundryvtt_install_root ~ '/') | list)
+       | list }}
+  loop_control:
+    loop_var: __foundryvtt_release_path

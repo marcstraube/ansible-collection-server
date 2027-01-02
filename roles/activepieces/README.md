@@ -288,6 +288,15 @@ without capabilities, so the role refuses them. The queue runs in memory
 | `activepieces_telemetry_enabled` | `false` | Send telemetry (`AP_TELEMETRY_ENABLED`) |
 | `activepieces_extra_env`         | `{}`    | Additional `AP_*` environment variables |
 
+Since Activepieces 0.95.0 the worker runs one flow at a time
+(`AP_WORKER_CONCURRENCY` defaults to `1`, before `5`); further flows wait
+in the queue. To run several flows at once, raise it:
+
+```yaml
+activepieces_extra_env:
+  AP_WORKER_CONCURRENCY: '5'
+```
+
 ### Reverse Proxy
 
 Activepieces serves its frontend, its API (`/api`) and the WebSocket of the

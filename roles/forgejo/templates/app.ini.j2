@@ -1,0 +1,19 @@
+{{ ansible_managed | comment(decoration='; ') }}
+;
+; Forgejo configuration (https://forgejo.org/docs/latest/admin/config-cheat-sheet/).
+; The secrets live in {{ __forgejo_secrets_dir }} and are referenced
+; through the *_URI options; this file is read-only for Forgejo.
+{% set config = __forgejo_config | combine(forgejo_config_extra, recursive=true) %}
+{% macro value(v) -%}
+{{ (v | string | lower) if v is boolean else v }}
+{%- endmacro %}
+{% for key, v in (config.DEFAULT | default({})).items() %}
+{{ key }} = {{ value(v) }}
+{% endfor %}
+{% for section, keys in config.items() if section != 'DEFAULT' %}
+
+[{{ section }}]
+{% for key, v in keys.items() %}
+{{ key }} = {{ value(v) }}
+{% endfor %}
+{% endfor %}
