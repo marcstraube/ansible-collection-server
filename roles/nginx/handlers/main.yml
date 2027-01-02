@@ -4,6 +4,7 @@
     name: '{{ __nginx_service_name }}'
     state: restarted
   when: nginx_service_enabled | bool
+  ignore_errors: '{{ ansible_check_mode }}'
 
 # Also subscribes to the 'Reload cert services' topic of the certbot role and
 # marcstraube.common.pki, so a new or renewed certificate takes effect in the
@@ -14,3 +15,4 @@
     state: reloaded
   listen: Reload cert services
   when: nginx_service_enabled | bool
+  ignore_errors: '{{ ansible_check_mode }}'

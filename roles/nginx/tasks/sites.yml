@@ -168,6 +168,25 @@
     - __nginx_default_site_self_signed | bool
     - not (ansible_check_mode and __nginx_default_site_key is changed)
 
+# A check run only reports a new site configuration, so its link target does
+# not exist yet. The links of these configurations are forced in check mode;
+# every other link keeps the refusals of the real run.
+- name: Sites | Find the site configurations a check run does not write
+  ansible.builtin.stat:
+    path: '{{ __nginx_sites_dir }}/{{ item }}.conf'
+    get_checksum: false
+  loop: >-
+    {{ (['default'] if nginx_default_site_enabled | bool else [])
+       + __nginx_sites_active | map(attribute='name') | list }}
+  register: __nginx_sites_conf_stat
+  when: ansible_check_mode
+
+- name: Sites | List the site configurations a check run does not write
+  ansible.builtin.set_fact:
+    __nginx_sites_conf_missing: >-
+      {{ __nginx_sites_conf_stat.results | rejectattr('stat.exists') | map(attribute='item') | list
+         if ansible_check_mode else [] }}
+
 - name: Sites | Deploy default site
   ansible.builtin.template:
     src: default-site.conf.j2
@@ -183,6 +202,7 @@
     src: '{{ __nginx_sites_dir }}/default.conf'
     dest: '{{ __nginx_sites_enabled_dir }}/default.conf'
     state: link
+    force: "{{ 'default' in __nginx_sites_conf_missing }}"
   when: nginx_default_site_enabled | bool
   notify: Reload Nginx
 
@@ -210,6 +230,7 @@
     src: '{{ __nginx_sites_dir }}/{{ item.name }}.conf'
     dest: '{{ __nginx_sites_enabled_dir }}/{{ item.name }}.conf'
     state: link
+    force: '{{ item.name in __nginx_sites_conf_missing }}'
   loop: '{{ __nginx_sites_active }}'
   loop_control:
     label: '{{ item.name }}'
